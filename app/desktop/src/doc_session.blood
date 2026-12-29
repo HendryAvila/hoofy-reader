@@ -40,11 +40,12 @@ pub fn fingerprint_path(path: str) -> str needs { std.sys.Fs } {
     hoofy.core.fingerprint_book(n, bytes.view_of()[0u64..head_len], bytes.view_of()[tail_start..n])
 }
 
-/// Open any supported book file (PDF, EPUB, MOBI, CBZ/ZIP, or Manga folder) from disk.
+/// Open any supported book file (PDF, EPUB, MOBI, CBZ/CBR/CB7/ZIP, or Manga folder) from disk.
 pub fn open_document_from_path(
     path: str,
+    cache_dir: str,
     now_s: i64,
-) -> (ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentMeta) needs { std.sys.Fs, hoofy.doc.pdf.PdfiumC } fails { hoofy.doc.DocError } {
+) -> (ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentMeta) needs { std.sys.Fs, std.sys.Process, hoofy.doc.pdf.PdfiumC } fails { hoofy.doc.DocError } {
     let fmt = hoofy.core.Format.detect_from_path(path) ?? .Manga
     let book_id = fingerprint_path(path)
 
@@ -65,7 +66,7 @@ pub fn open_document_from_path(
             (ActiveDoc.Pdf { doc: move doc }, move book, move meta)
         }
         .Manga => {
-            let doc = hoofy.doc.manga.MangaDoc.open_path(path)?
+            let doc = hoofy.doc.manga.open_manga_extended_path(path, cache_dir)?
             let meta = doc.meta()
             let book = hoofy.core.Book {
                 id: book_id

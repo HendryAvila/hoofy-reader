@@ -20,32 +20,32 @@ Este documento rastrea la evolución pública de **Hoofy Reader** desde su funda
 
 ---
 
-## v0.2 — Estudio de Lectura Completo (En progreso vía PRs a `develop`)
+## v0.2 — Estudio de Lectura Completo (Completado vía PRs #1–#18 a `develop`)
 
 ### Oleada 1 — Fundamentos Esenciales de Lectura y Conocimiento
-- [ ] **Búsqueda en libro (`Ctrl+F`) y búsqueda global FTS5** (`feat/search-fts5`)
-- [ ] **Subrayado exacto a nivel de frase + notas multilínea + `#etiquetas`** (`feat/inline-span-multiline-tags`)
-- [ ] **Diccionario offline y traducción rápida al seleccionar palabras** (`feat/dictionary-translate`)
-- [ ] **Persistencia fina de progreso, preferencias tipográficas y estadísticas de lectura** (`feat/progress-stats-prefs`)
-- [ ] **Estanterías, estados de lectura (*Leyendo/Por leer/Terminados*) y agrupación de series** (`feat/shelves-series-library`)
+- [x] **Búsqueda en libro (`Ctrl+F`) y búsqueda global FTS5** (`feat/search-fts5`, PR #1)
+- [x] **Subrayado exacto a nivel de frase + notas multilínea + `#etiquetas`** (`feat/inline-span-multiline-tags`, PR #2)
+- [x] **Diccionario offline y traducción rápida al seleccionar palabras** (`feat/dictionary-translate`, PR #3)
+- [x] **Persistencia fina de progreso, preferencias tipográficas y estadísticas de lectura** (`feat/progress-stats-prefs`, PR #4)
+- [x] **Estanterías, estados de lectura (*Leyendo/Por leer/Terminados*) y agrupación de series** (`feat/shelves-series-library`, PR #5)
 
 ### Oleada 2 — Potencia Profesional para PDF y Manga
-- [ ] **PDF avanzado: recorte automático de márgenes blancos y modo 2 columnas / texto limpio** (`feat/pdf-smart-layout`)
-- [ ] **Manga avanzado: Panel Zoom viñeta por viñeta, caché LRU y soporte `.cbr`/`.cb7`** (`feat/manga-panel-zoom-formats`)
-- [ ] **Exportación de PDF con anotaciones estándar incrustadas (PDFium)** (`feat/pdf-annotated-export`)
+- [x] **PDF avanzado: recorte automático de márgenes blancos y modo 2 columnas / texto limpio** (`feat/pdf-smart-layout`, PR #6)
+- [x] **Manga avanzado: Panel Zoom viñeta por viñeta, caché LRU y soporte `.cbr`/`.cb7`** (`feat/manga-panel-zoom-formats`, PR #7)
+- [x] **Exportación de PDF con anotaciones estándar incrustadas (PDFium)** (`feat/pdf-annotated-export`, PR #8)
 
 ### Oleada 3 — Superpoderes Editoriales Diferenciadores
-- [ ] **Portales / Vista dividida de referencia para EPUB + PDF + Manga** (`feat/portals-split-view`)
-- [ ] **Modo Vista Resumen (*Book Digest / Squeeze*)** (`feat/book-digest-squeeze`)
-- [ ] **Sincronización viva bidireccional con Obsidian / Markdown + deep-links `hoofy://`** (`feat/obsidian-live-sync`)
-- [ ] **Notas con recorte visual incrustado (*Snapshot Notes*) para PDF y Manga** (`feat/visual-snapshot-notes`)
+- [x] **Modo Vista Resumen (*Book Digest / Squeeze*)** (`feat/book-digest-squeeze`, PR #9)
+- [x] **Sincronización viva bidireccional con Obsidian / Markdown + deep-links `hoofy://`** (`feat/obsidian-live-sync`, PR #10)
+- [x] **Portales / Vista dividida de referencia para EPUB + PDF + Manga** (`feat/portals-split-view`, PR #11)
+- [x] **Notas con recorte visual incrustado (*Snapshot Notes*) para PDF y Manga** (`feat/visual-snapshot-notes`, PR #12)
 
 ### Oleada 4 — Segundo Cerebro, Inmersión y Local-First
-- [ ] **Conexión de notas entre libros distintos (`[[enlaces]]` cross-book + Backlinks)** (`feat/cross-book-links`)
-- [ ] **Glosario vivo privado (*Local X-Ray* de conceptos y personajes)** (`feat/local-xray-glossary`)
-- [ ] **Repaso Espaciado integrado (SM-2) + Cloze + exportación a Anki** (`feat/spaced-repetition-anki`)
-- [ ] **OCR offline en 1 clic sobre Manga y diagramas PDF (`tesseract`)** (`feat/offline-ocr`)
-- [ ] **Sincronización *local-first* por carpeta (Syncthing/Git) y perfiles inteligentes** (`feat/local-first-sync`)
+- [x] **Conexión de notas entre libros distintos (`[[enlaces]]` cross-book + Backlinks)** (`feat/cross-book-links`, PR #13)
+- [x] **Glosario vivo privado (*Local X-Ray* de conceptos y personajes)** (`feat/local-xray-glossary`, PR #14)
+- [x] **Repaso Espaciado integrado (SM-2) + Cloze + exportación a Anki** (`feat/spaced-repetition-anki`, PR #15)
+- [x] **OCR offline en 1 clic sobre Manga y diagramas PDF (`tesseract`)** (`feat/offline-ocr`, PR #16)
+- [x] **Sincronización *local-first* por carpeta (Syncthing/Git) y perfiles inteligentes** (`feat/local-first-sync`, PR #17)
 
 ---
 
