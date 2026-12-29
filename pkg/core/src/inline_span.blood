@@ -1,0 +1,598 @@
+/// Exact inline phrase span splitting, `#tag` extraction/filtering, and multiline note helpers.
+namespace hoofy.core
+
+/// Split representation of a block containing either a partial inline highlight or a full-block fallback.
+@derive(Eq, std.Json)
+pub struct InlineHighlightSpan {
+    pub before: str
+    pub highlighted: str
+    pub after: str
+    pub is_partial: bool
+}
+
+/// Split `block_text` into `(before, highlighted, after)` using byte offsets clamped and snapped
+/// to valid UTF-8 character boundaries via `floor_char_boundary`.
+///
+/// Falls back to full-block (`is_partial: false`) when the range is empty, invalid, or covers the whole block.
+pub fn split_inline_span(block_text: str, start_byte: u32, end_byte: u32) -> InlineHighlightSpan {
+    let n = block_text.len()
+    if n == 0u64 {
+        return InlineHighlightSpan {
+            before: ""
+            highlighted: ""
+            after: ""
+            is_partial: false
+        }
+    }
+
+    let raw_s = std.num.min<u64>(start_byte.to_u64(), n)
+    let raw_e = std.num.min<u64>(end_byte.to_u64(), n)
+    let s = floor_char_boundary(block_text, raw_s)
+    let e = floor_char_boundary(block_text, raw_e)
+
+    if s >= e || (s == 0u64 && e == n) {
+        return InlineHighlightSpan {
+            before: ""
+            highlighted: block_text.clone()
+            after: ""
+            is_partial: false
+        }
+    }
+
+    InlineHighlightSpan {
+        before: slice_utf8(block_text, 0u64, s)
+        highlighted: slice_utf8(block_text, s, e)
+        after: slice_utf8(block_text, e, n)
+        is_partial: true
+    }
+}
+
+/// Format a compact editorial preview of an inline highlight span: `…before [highlighted] after…`.
+pub fn format_inline_quote_preview(span: InlineHighlightSpan, max_context: u64) -> str {
+    if !span.is_partial {
+        return span.highlighted.clone()
+    }
+
+    let pre = if max_context == 0u64 || span.before.is_empty() {
+        ""
+    } else if span.before.len() <= max_context {
+        span.before.clone()
+    } else {
+        let raw_start = span.before.len() - max_context
+        let start = ceil_char_boundary(span.before, raw_start)
+        let tail = trim_left_ws(slice_utf8(span.before, start, span.before.len()))
+        "…${tail}"
+    }
+
+    let post = if max_context == 0u64 || span.after.is_empty() {
+        ""
+    } else if span.after.len() <= max_context {
+        span.after.clone()
+    } else {
+        let end = floor_char_boundary(span.after, max_context)
+        let head = trim_right_ws(slice_utf8(span.after, 0u64, end))
+        "${head}…"
+    }
+
+    "${pre}[${span.highlighted}]${post}"
+}
+
+/// Extract deduplicated, ASCII-lowercased `#tag` tokens from multiline Markdown text,
+/// preserving discovery order.
+///
+/// Supports ASCII letters, digits, `_`, `-`, and UTF-8 Latin-1/Spanish letters (`áéíóúüñ`).
+/// Ignores Markdown heading lines where `#` is followed by whitespace or another `#`.
+pub fn extract_hashtags(markdown: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = markdown.len()
+    let i: u64 = 0u64
+
+    while i < n {
+        if markdown.byte(i) == 35u8 && is_valid_tag_prefix(markdown, i) {
+            let start = i + 1u64
+            let j = start
+            let has_word_char = false
+
+            while j < n {
+                let step = tag_char_len_at(markdown, j)
+                if step == 0u64 {
+                    break
+                }
+                if step > 1u64 || is_ascii_alnum(markdown.byte(j)) {
+                    has_word_char = true
+                }
+                j += step
+            }
+
+            if j > start && has_word_char {
+                let raw_tag = slice_utf8(markdown, start, j)
+                let normalized = "#${to_lower_tag(raw_tag)}"
+                if !contains_str(out, normalized) {
+                    out.push(normalized)
+                }
+                i = j
+                continue
+            }
+        }
+        i += 1u64
+    }
+
+    out
+}
+
+/// Combine explicit tags with inline `#tags` discovered in `body_md`, normalized and deduplicated.
+pub fn merge_note_tags(existing: [str], body_md: str) -> Vec<str> {
+    let out: Vec<str> = []
+
+    for raw in existing {
+        let norm = normalize_tag(raw)
+        if !norm.is_empty() && !contains_str(out, norm) {
+            out.push(norm)
+        }
+    }
+
+    for tag in extract_hashtags(body_md) {
+        if !contains_str(out, tag) {
+            out.push(tag.clone())
+        }
+    }
+
+    out
+}
+
+/// Return true if `note` matches `tag_filter` (case-insensitive on ASCII, tolerant of missing `#`).
+pub fn note_matches_tag(note: Note, tag_filter: Option<str>) -> bool {
+    let target = match tag_filter {
+        .None => return true
+        .Some(raw) => normalize_tag(raw)
+    }
+    if target.is_empty() {
+        return true
+    }
+
+    for t in note.tags {
+        if normalize_tag(t) == target {
+            return true
+        }
+    }
+
+    for t in extract_hashtags(note.body_md) {
+        if t == target {
+            return true
+        }
+    }
+
+    false
+}
+
+/// Aggregate unique normalized tags with note counts across `notes`,
+/// sorted by count descending then tag name ascending.
+pub fn collect_all_book_tags(notes: [Note]) -> Vec<(str, u32)> {
+    let counts: Vec<(str, u32)> = []
+
+    for note in notes {
+        let note_tags = merge_note_tags(note.tags, note.body_md)
+        for tag in note_tags {
+            let found = false
+            let idx: u64 = 0u64
+            while idx < counts.len() {
+                if counts[idx].0 == tag {
+                    let prev = counts[idx].1
+                    counts[idx] = (counts[idx].0.clone(), prev + 1u32)
+                    found = true
+                    break
+                }
+                idx += 1u64
+            }
+            if !found {
+                counts.push((tag.clone(), 1u32))
+            }
+        }
+    }
+
+    counts.sort_by { (a: (str, u32), b: (str, u32)) -> std.Ordering => cmp_tag_count(a, b) }
+    counts
+}
+
+/// Extract the first non-empty line of a multiline Markdown note,
+/// cleanly truncated at a valid UTF-8 character boundary within `max_bytes`.
+pub fn note_summary_line(body_md: str, max_bytes: u64) -> str {
+    if max_bytes == 0u64 {
+        return ""
+    }
+
+    let first_line = ""
+    for line in body_md.split("\n") {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() {
+            first_line = trimmed
+            break
+        }
+    }
+
+    if first_line.is_empty() {
+        return ""
+    }
+
+    if first_line.len() <= max_bytes {
+        return first_line
+    }
+
+    // Reserve 3 bytes for the UTF-8 ellipsis "…" when space permits.
+    if max_bytes > 3u64 {
+        let end = floor_char_boundary(first_line, max_bytes - 3u64)
+        let prefix = trim_right_ws(slice_utf8(first_line, 0u64, end))
+        return "${prefix}…"
+    }
+
+    let end = floor_char_boundary(first_line, max_bytes)
+    slice_utf8(first_line, 0u64, end)
+}
+
+/// Cleanly append a new Markdown line or bullet to an existing note body.
+pub fn append_note_line(body_md: str, new_line: str) -> str {
+    if new_line.trim().is_empty() {
+        return body_md.clone()
+    }
+
+    let clean_new = trim_right_line_endings(new_line)
+    if body_md.trim().is_empty() {
+        return clean_new
+    }
+
+    if body_md.ends_with("\n") {
+        "${body_md}${clean_new}"
+    } else {
+        "${body_md}\n${clean_new}"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Internal UTF-8, tag, and ordering helpers
+// ---------------------------------------------------------------------------
+
+priv fn floor_char_boundary(s: str, idx: u64) -> u64 {
+    let n = s.len()
+    if idx >= n {
+        return n
+    }
+    let i = idx
+    while i > 0u64 && (s.byte(i) & 192u8) == 128u8 {
+        i -= 1u64
+    }
+    i
+}
+
+priv fn ceil_char_boundary(s: str, idx: u64) -> u64 {
+    let n = s.len()
+    if idx >= n {
+        return n
+    }
+    let i = idx
+    while i < n && (s.byte(i) & 192u8) == 128u8 {
+        i += 1u64
+    }
+    i
+}
+
+priv fn slice_utf8(s: str, start: u64, end: u64) -> str {
+    let n = s.len()
+    let a = std.num.min<u64>(start, n)
+    let b = std.num.min<u64>(end, n)
+    if a >= b {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(b - a)
+    let i = a
+    while i < b {
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn trim_left_ws(s: str) -> str {
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n && is_ascii_ws(s.byte(i)) {
+        i += 1u64
+    }
+    slice_utf8(s, i, n)
+}
+
+priv fn trim_right_ws(s: str) -> str {
+    let n = s.len()
+    let end = n
+    while end > 0u64 && is_ascii_ws(s.byte(end - 1u64)) {
+        end -= 1u64
+    }
+    slice_utf8(s, 0u64, end)
+}
+
+priv fn trim_right_line_endings(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 {
+        let b = s.byte(end - 1u64)
+        if b == 10u8 || b == 13u8 {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    slice_utf8(s, 0u64, end)
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_ascii_alnum(b: u8) -> bool {
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8)
+}
+
+priv fn is_valid_tag_prefix(s: str, hash_idx: u64) -> bool {
+    if hash_idx == 0u64 {
+        return true
+    }
+    let prev = s.byte(hash_idx - 1u64)
+    is_ascii_ws(prev)
+        || prev == 40u8  // '('
+        || prev == 91u8  // '['
+        || prev == 123u8 // '{'
+        || prev == 44u8  // ','
+        || prev == 59u8  // ';'
+        || prev == 34u8  // '"'
+        || prev == 39u8  // '\''
+}
+
+/// Returns byte length (1 or 2) if position `idx` starts a valid hashtag character, or 0 otherwise.
+priv fn tag_char_len_at(s: str, idx: u64) -> u64 {
+    let n = s.len()
+    if idx >= n {
+        return 0u64
+    }
+    let b = s.byte(idx)
+    if is_ascii_alnum(b) || b == 95u8 || b == 45u8 { // '_' or '-'
+        return 1u64
+    }
+    // UTF-8 Latin-1 Supplement letters (0xC3 0x80..0xBF, excluding × 0x97 and ÷ 0xB7),
+    // covering Spanish accented vowels and ñ/Ñ.
+    if b == 195u8 && idx + 1u64 < n {
+        let b2 = s.byte(idx + 1u64)
+        if b2 >= 128u8 && b2 <= 191u8 && b2 != 151u8 && b2 != 183u8 {
+            return 2u64
+        }
+    }
+    0u64
+}
+
+priv fn normalize_tag(raw: str) -> str {
+    let t = raw.trim()
+    let start: u64 = 0u64
+    while start < t.len() && t.byte(start) == 35u8 {
+        start += 1u64
+    }
+    let stripped = slice_utf8(t, start, t.len()).trim()
+    if stripped.is_empty() {
+        return ""
+    }
+    "#${to_lower_tag(stripped)}"
+}
+
+/// Lowercase ASCII letters and Latin-1 Spanish uppercase letters (`ÁÉÍÓÚÜÑ`).
+priv fn to_lower_tag(s: str) -> str {
+    let n = s.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+            i += 1u64
+        } else if b == 195u8 && i + 1u64 < n {
+            let b2 = s.byte(i + 1u64)
+            out.push_byte(b)
+            if b2 >= 128u8 && b2 <= 158u8 && b2 != 151u8 {
+                out.push_byte(b2 + 32u8)
+            } else {
+                out.push_byte(b2)
+            }
+            i += 2u64
+        } else {
+            out.push_byte(b)
+            i += 1u64
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn contains_str(items: [str], needle: str) -> bool {
+    for item in items {
+        if item == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn cmp_str_lex(a: str, b: str) -> std.Ordering {
+    let na = a.len()
+    let nb = b.len()
+    let limit = std.num.min<u64>(na, nb)
+    let i: u64 = 0u64
+    while i < limit {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba != bb {
+            return if ba < bb { .Less } else { .Greater }
+        }
+        i += 1u64
+    }
+    if na < nb { .Less } else if na > nb { .Greater } else { .Equal }
+}
+
+priv fn cmp_tag_count(a: (str, u32), b: (str, u32)) -> std.Ordering {
+    if a.1 > b.1 {
+        return .Less
+    }
+    if a.1 < b.1 {
+        return .Greater
+    }
+    cmp_str_lex(a.0, b.0)
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+priv fn make_test_note(id: str, tags: Vec<str>, body_md: str) -> Note {
+    Note {
+        id: id.clone()
+        book_id: "book-1"
+        anchor: Anchor.BookmarkSpot { page: 0u32, spine_index: .None, progress_bp: 0u16 }
+        location_label: "Pág. 1"
+        body_md: body_md.clone()
+        tags: tags.clone()
+    }
+}
+
+test "split_inline_span splits UTF-8 Spanish text and em-dashes cleanly" {
+    let text = "La imaginación —como decía Borges— es infinita y lúcida."
+    // Highlight "—como decía Borges—" (bytes 16..40)
+    let start: u32 = 16u32
+    let end: u32 = 40u32
+    let span = split_inline_span(text, start, end)
+    assert span.is_partial
+    assert span.before == "La imaginación "
+    assert span.highlighted == "—como decía Borges—"
+    assert span.after == " es infinita y lúcida."
+    assert "${span.before}${span.highlighted}${span.after}" == text
+}
+
+test "split_inline_span snaps mid-character byte offsets using floor_char_boundary" {
+    let text = "café puro"
+    // 'é' occupies bytes 3 and 4 (0xC3 0xA9).
+    let span = split_inline_span(text, 4u32, 5u32)
+    assert span.is_partial
+    assert span.before == "caf"
+    assert span.highlighted == "é"
+    assert span.after == " puro"
+
+    // Both offsets inside 'é' snap to the same boundary -> empty -> full-block fallback.
+    let collapsed = split_inline_span(text, 3u32, 4u32)
+    assert !collapsed.is_partial
+    assert collapsed.before == ""
+    assert collapsed.highlighted == text
+    assert collapsed.after == ""
+}
+
+test "split_inline_span falls back to full block on empty, inverted, or full range" {
+    let text = "Capítulo primero"
+    let full = split_inline_span(text, 0u32, text.len().to_u32())
+    assert !full.is_partial
+    assert full.highlighted == text
+
+    let over = split_inline_span(text, 0u32, 999u32)
+    assert !over.is_partial
+    assert over.highlighted == text
+
+    let inverted = split_inline_span(text, 10u32, 4u32)
+    assert !inverted.is_partial
+    assert inverted.highlighted == text
+
+    let empty_block = split_inline_span("", 0u32, 5u32)
+    assert !empty_block.is_partial
+    assert empty_block.highlighted == ""
+}
+
+test "format_inline_quote_preview trims context safely on UTF-8 boundaries" {
+    let text = "En aquel jardín de la memoria —con árboles altos— descansaba el libro."
+    // Highlight "—con árboles altos—" (bytes 31..55)
+    let s: u32 = 31u32
+    let e: u32 = 55u32
+    let span = split_inline_span(text, s, e)
+    assert span.highlighted == "—con árboles altos—"
+
+    let full_preview = format_inline_quote_preview(span, 100u64)
+    assert full_preview == "En aquel jardín de la memoria [—con árboles altos—] descansaba el libro."
+
+    let compact = format_inline_quote_preview(span, 10u64)
+    assert compact == "…a memoria [—con árboles altos—] descansab…"
+
+    let full_block = split_inline_span("Solo bloque", 0u32, 11u32)
+    assert format_inline_quote_preview(full_block, 5u64) == "Solo bloque"
+}
+
+test "extract_hashtags handles headings, Spanish UTF-8, punctuation, and deduplication" {
+    let md = "# Título principal\n## Subtítulo\nUna nota sobre #Arquitectura, #diseño-ui y #crítica—literaria.\n- Ver #arquitectura (#SQLite) #año_2026\nIgnorar foo#bar, C#, # y #- y https://x.io/#frag"
+    let tags = extract_hashtags(md)
+    assert tags.len() == 5u64
+    assert tags[0] == "#arquitectura"
+    assert tags[1] == "#diseño-ui"
+    assert tags[2] == "#crítica"
+    assert tags[3] == "#sqlite"
+    assert tags[4] == "#año_2026"
+}
+
+test "merge_note_tags combines explicit and inline tags without duplicates" {
+    let merged = merge_note_tags(["Arquitectura", "  #SQLite ", ""], "Revisar #sqlite y #rust-lang #CRÍTICA")
+    assert merged.len() == 4u64
+    assert merged[0] == "#arquitectura"
+    assert merged[1] == "#sqlite"
+    assert merged[2] == "#rust-lang"
+    assert merged[3] == "#crítica"
+}
+
+test "note_matches_tag is case-insensitive and tolerant of missing leading hash" {
+    let n1 = make_test_note("n1", ["#Arquitectura"], "Nota breve sobre #sqlite")
+    let n2 = make_test_note("n2", [], "Solo mención sin almohadilla arquitectura")
+
+    assert note_matches_tag(n1, .None)
+    assert note_matches_tag(n1, .Some(""))
+    assert note_matches_tag(n1, .Some("arquitectura"))
+    assert note_matches_tag(n1, .Some("#ARQUITECTURA"))
+    assert note_matches_tag(n1, .Some("sqlite"))
+    assert !note_matches_tag(n1, .Some("#manga"))
+    assert !note_matches_tag(n2, .Some("arquitectura"))
+}
+
+test "collect_all_book_tags counts once per note and sorts desc count then asc name" {
+    let notes: Vec<Note> = [
+        make_test_note("1", ["#zeta", "#arquitectura"], "También #arquitectura y #rust"),
+        make_test_note("2", [], "Pensamientos sobre #rust y #beta"),
+        make_test_note("3", ["#Rust"], "Otro ejemplo #alpha"),
+    ]
+    let agg = collect_all_book_tags(notes)
+    assert agg.len() == 5u64
+    // #rust appears in all 3 notes
+    assert agg[0].0 == "#rust" && agg[0].1 == 3u32
+    // remaining four appear once each, sorted alphabetically
+    assert agg[1].0 == "#alpha" && agg[1].1 == 1u32
+    assert agg[2].0 == "#arquitectura" && agg[2].1 == 1u32
+    assert agg[3].0 == "#beta" && agg[3].1 == 1u32
+    assert agg[4].0 == "#zeta" && agg[4].1 == 1u32
+}
+
+test "note_summary_line skips empty lines and truncates on UTF-8 boundaries" {
+    let body = "\n   \n  Idea clave sobre programación clásica  \n- detalle"
+    assert note_summary_line(body, 80u64) == "Idea clave sobre programación clásica"
+
+    let short = note_summary_line(body, 20u64)
+    assert short.len() <= 20u64
+    assert short.ends_with("…")
+
+    let tiny = note_summary_line("áéí", 2u64)
+    assert tiny == "á"
+
+    assert note_summary_line("   \n\t\n", 40u64) == ""
+    assert note_summary_line("algo", 0u64) == ""
+}
+
+test "append_note_line appends cleanly for empty, trailing-newline, and multiline bodies" {
+    assert append_note_line("", "- punto 1") == "- punto 1"
+    assert append_note_line("  \n ", "- punto 1") == "- punto 1"
+    assert append_note_line("Línea 1", "Línea 2") == "Línea 1\nLínea 2"
+    assert append_note_line("Línea 1\n", "- viñeta") == "Línea 1\n- viñeta"
+    assert append_note_line("- padre", "  - hijo\r\n") == "- padre\n  - hijo"
+    assert append_note_line("Conserva", "   ") == "Conserva"
+}
