@@ -2,9 +2,10 @@
 Package {
     name: "hoofy.doc"
     src: "src"
-    caps: []
-    test_caps: []
+    caps: [.Fs]
+    test_caps: [.Fs]
     deps: [
         Dep { name: "hoofy.core" }
+        Dep { name: "image", source: .Blood }
     ]
 }

@@ -6,7 +6,7 @@ Package {
     test_caps: [.Fs, .Process]
     deps: [
         Dep { name: "hoofy.core" }
-        Dep { name: "hoofy.doc" }
+        Dep { name: "hoofy.doc", caps: [.Fs] }
         Dep { name: "zip", source: .Blood }
         Dep { name: "image", source: .Blood }
     ]
