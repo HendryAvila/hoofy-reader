@@ -1,0 +1,399 @@
+/// SM-2 spaced repetition scheduler and Cloze deletion parser/renderer.
+namespace hoofy.core
+
+/// User self-grade for a spaced repetition review.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ReviewRating {
+    Again,
+    Hard,
+    Good,
+    Easy,
+}
+
+/// Spaced repetition flashcard anchored to a document location (and optionally a note).
+@derive(Eq, std.Json)
+pub struct ReviewCard {
+    pub id: str
+    pub book_id: str
+    pub note_id: Option<str> = .None
+    pub anchor: Anchor
+    pub location_label: str
+    pub front: str
+    pub back: str
+    pub ease_factor: f32 = 2.5
+    pub interval_days: u32 = 0u32
+    pub repetitions: u32 = 0u32
+    pub lapses: u32 = 0u32
+    pub due_at: i64 = 0i64
+    pub last_reviewed_at: i64 = 0i64
+}
+
+priv const SM2_MIN_EASE: f32 = 1.3
+priv const SM2_SECS_PER_DAY: i64 = 86400i64
+
+priv fn sm2_round_positive_u32(v: f64) -> u32 {
+    if v <= 1.0 {
+        return 1u32
+    }
+    let rounded = (v + 0.5).to_u64()
+    std.num.min<u64>(rounded, 4294967295u64).to_u32()
+}
+
+/// Apply canonical SM-2 scheduling to a card for the given rating at `now_secs`.
+///
+/// - `Again`: `repetitions = 0`, `lapses += 1`, `interval_days = 1`, `ease_factor = max(1.3, ef - 0.20)`
+/// - `Hard`: `interval_days = max(1, round(prev * 1.2))` (or `1` on rep 0), `ease_factor = max(1.3, ef - 0.15)`, `repetitions += 1`
+/// - `Good`: rep 0 -> `1`, rep 1 -> `6`, else `round(prev * ef)`, `repetitions += 1`
+/// - `Easy`: rep 0 -> `4`, else `round(prev * ef * 1.3)`, `ease_factor = ef + 0.15`, `repetitions += 1`
+///
+/// Sets `last_reviewed_at = now_secs` and `due_at = now_secs + (interval_days * 86400)`.
+pub fn sm2_schedule(card: ReviewCard, rating: ReviewRating, now_secs: i64) -> ReviewCard {
+    let ef = std.num.max<f32>(SM2_MIN_EASE, card.ease_factor)
+    let prev_days = card.interval_days.to_u64().to_f64()
+
+    let next_ef: f32 = ef
+    let next_interval: u32 = 1u32
+    let next_reps: u32 = card.repetitions
+    let next_lapses: u32 = card.lapses
+
+    match rating {
+        .Again => {
+            next_reps = 0u32
+            next_lapses = card.lapses + 1u32
+            next_interval = 1u32
+            next_ef = std.num.max<f32>(SM2_MIN_EASE, ef - 0.20)
+        }
+        .Hard => {
+            next_interval = if card.repetitions == 0u32 {
+                1u32
+            } else {
+                std.num.max<u32>(1u32, sm2_round_positive_u32(prev_days * 1.2))
+            }
+            next_ef = std.num.max<f32>(SM2_MIN_EASE, ef - 0.15)
+            next_reps = card.repetitions + 1u32
+        }
+        .Good => {
+            next_interval = if card.repetitions == 0u32 {
+                1u32
+            } else if card.repetitions == 1u32 {
+                6u32
+            } else {
+                std.num.max<u32>(1u32, sm2_round_positive_u32(prev_days * ef.to_f64()))
+            }
+            next_ef = ef
+            next_reps = card.repetitions + 1u32
+        }
+        .Easy => {
+            next_interval = if card.repetitions == 0u32 {
+                4u32
+            } else {
+                std.num.max<u32>(1u32, sm2_round_positive_u32(prev_days * ef.to_f64() * 1.3))
+            }
+            next_ef = ef + 0.15
+            next_reps = card.repetitions + 1u32
+        }
+    }
+
+    let due = now_secs + (next_interval.to_u64().to_i64() * SM2_SECS_PER_DAY)
+    let base = card.clone()
+    ReviewCard {
+        ease_factor: next_ef
+        interval_days: next_interval
+        repetitions: next_reps
+        lapses: next_lapses
+        due_at: due
+        last_reviewed_at: now_secs
+        ..base
+    }
+}
+
+priv struct ClozeSpan {
+    end_pos: u64
+    answer: str
+    hint: Option<str>
+}
+
+priv fn sm2_slice_bytes(s: str, start: u64, end: u64) -> str {
+    let n = s.len()
+    let a = std.num.min<u64>(start, n)
+    let b = std.num.min<u64>(end, n)
+    if a >= b {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(b - a)
+    let i = a
+    while i < b {
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn sm2_find_double_colon(s: str, start: u64, limit: u64) -> Option<u64> {
+    if start + 2u64 > limit {
+        return .None
+    }
+    let last = limit - 2u64
+    let i = start
+    while i <= last {
+        if s.byte(i) == 58u8 && s.byte(i + 1u64) == 58u8 {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn sm2_find_double_close_brace(s: str, start: u64) -> Option<u64> {
+    let n = s.len()
+    if start + 2u64 > n {
+        return .None
+    }
+    let last = n - 2u64
+    let i = start
+    while i <= last {
+        if s.byte(i) == 125u8 && s.byte(i + 1u64) == 125u8 {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Attempt to parse a `{{c<digits>::answer}}` or `{{c<digits>::answer::hint}}` marker at `pos`.
+priv fn sm2_parse_cloze_at(text: str, pos: u64) -> Option<ClozeSpan> {
+    let n = text.len()
+    // Need at least "{{c1::}}" (8 bytes)
+    if pos + 8u64 > n {
+        return .None
+    }
+    if text.byte(pos) != 123u8 || text.byte(pos + 1u64) != 123u8 || text.byte(pos + 2u64) != 99u8 {
+        return .None
+    }
+    let i = pos + 3u64
+    let saw_digit = false
+    while i < n {
+        let b = text.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            saw_digit = true
+            i += 1u64
+        } else {
+            break
+        }
+    }
+    if !saw_digit || i + 2u64 > n {
+        return .None
+    }
+    if text.byte(i) != 58u8 || text.byte(i + 1u64) != 58u8 {
+        return .None
+    }
+    let body_start = i + 2u64
+    let close_pos = match sm2_find_double_close_brace(text, body_start) {
+        .Some(p) => p
+        .None => return .None
+    }
+    match sm2_find_double_colon(text, body_start, close_pos) {
+        .Some(sep_pos) => {
+            let answer = sm2_slice_bytes(text, body_start, sep_pos)
+            let hint_raw = sm2_slice_bytes(text, sep_pos + 2u64, close_pos)
+            let hint: Option<str> = if hint_raw.trim().is_empty() {
+                Option.None
+            } else {
+                Option.Some(hint_raw)
+            }
+            .Some(ClozeSpan {
+                end_pos: close_pos + 2u64
+                answer: answer
+                hint: hint
+            })
+        }
+        .None => {
+            let answer = sm2_slice_bytes(text, body_start, close_pos)
+            .Some(ClozeSpan {
+                end_pos: close_pos + 2u64
+                answer: answer
+                hint: .None
+            })
+        }
+    }
+}
+
+priv fn sm2_render_cloze(text: str, reveal_answer: bool) -> str {
+    let n = text.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let i: u64 = 0u64
+    while i < n {
+        if text.byte(i) == 123u8 {
+            match sm2_parse_cloze_at(text, i) {
+                .Some(span) => {
+                    if reveal_answer {
+                        out.push_str(span.answer)
+                    } else {
+                        match span.hint {
+                            .Some(h) => {
+                                out.push_str("[")
+                                out.push_str(h)
+                                out.push_str("]")
+                            }
+                            .None => out.push_str("[...]")
+                        }
+                    }
+                    i = span.end_pos
+                    continue
+                }
+                .None => {}
+            }
+        }
+        out.push_byte(text.byte(i))
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => text.clone() }
+}
+
+/// Return `true` when `text` contains at least one valid `{{cN::...}}` cloze deletion marker.
+pub fn has_cloze_markers(text: str) -> bool {
+    let n = text.len()
+    let i: u64 = 0u64
+    while i < n {
+        if text.byte(i) == 123u8 {
+            if sm2_parse_cloze_at(text, i).is_some() {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Replace `{{c1::answer}}` with `[...]` and `{{c1::answer::hint}}` with `[hint]`.
+pub fn render_cloze_question(text: str) -> str {
+    sm2_render_cloze(text, false)
+}
+
+/// Replace `{{c1::answer}}` and `{{c1::answer::hint}}` with `answer`.
+pub fn render_cloze_answer(text: str) -> str {
+    sm2_render_cloze(text, true)
+}
+
+priv fn sm2_sample_card() -> ReviewCard {
+    ReviewCard {
+        id: "card-1"
+        book_id: "book-1"
+        note_id: .Some("note-1")
+        anchor: Anchor.BookmarkSpot { page: 9u32, spine_index: .None, progress_bp: 1200u16 }
+        location_label: "Pág. 10"
+        front: "The {{c1::LSM-tree::data structure}} buffers writes in memory."
+        back: "MemTable flushes sequentially to SSTables."
+    }
+}
+
+test "sm2 good rating follows canonical 1d -> 6d -> round(prev * ef) progression" {
+    let t0: i64 = 1000000i64
+    let c0 = sm2_sample_card()
+
+    let c1 = sm2_schedule(c0, .Good, t0)
+    assert c1.repetitions == 1u32
+    assert c1.interval_days == 1u32
+    assert c1.lapses == 0u32
+    assert std.f32.abs(c1.ease_factor - 2.5) < 0.001
+    assert c1.last_reviewed_at == t0
+    assert c1.due_at == t0 + 86400i64
+
+    let t1 = c1.due_at
+    let c2 = sm2_schedule(c1, .Good, t1)
+    assert c2.repetitions == 2u32
+    assert c2.interval_days == 6u32
+    assert std.f32.abs(c2.ease_factor - 2.5) < 0.001
+    assert c2.due_at == t1 + 6i64 * 86400i64
+
+    let t2 = c2.due_at
+    let c3 = sm2_schedule(c2, .Good, t2)
+    assert c3.repetitions == 3u32
+    assert c3.interval_days == 15u32
+    assert c3.due_at == t2 + 15i64 * 86400i64
+    assert c3.id == "card-1"
+    assert c3.note_id == .Some("note-1")
+}
+
+test "sm2 again resets repetitions, increments lapses, and enforces 1.3 ease floor" {
+    let t0: i64 = 2000000i64
+    let c = sm2_schedule(sm2_sample_card(), .Good, t0)
+    let c = sm2_schedule(c, .Good, t0 + 86400i64)
+    assert c.repetitions == 2u32
+    assert c.interval_days == 6u32
+
+    let lapsed = sm2_schedule(c, .Again, t0 + 7i64 * 86400i64)
+    assert lapsed.repetitions == 0u32
+    assert lapsed.lapses == 1u32
+    assert lapsed.interval_days == 1u32
+    assert std.f32.abs(lapsed.ease_factor - 2.3) < 0.001
+    assert lapsed.due_at == t0 + 8i64 * 86400i64
+
+    // Repeat Again many times: ease must never drop below 1.3
+    let cur = lapsed
+    for _ in 0..10 {
+        cur = sm2_schedule(cur, .Again, cur.due_at)
+    }
+    assert cur.repetitions == 0u32
+    assert cur.lapses == 11u32
+    assert cur.interval_days == 1u32
+    assert std.f32.abs(cur.ease_factor - 1.3) < 0.001
+}
+
+test "sm2 hard and easy ratings scale intervals and adjust ease factor" {
+    let t0: i64 = 3000000i64
+
+    let h0 = sm2_schedule(sm2_sample_card(), .Hard, t0)
+    assert h0.repetitions == 1u32
+    assert h0.interval_days == 1u32
+    assert std.f32.abs(h0.ease_factor - 2.35) < 0.001
+    assert h0.due_at == t0 + 86400i64
+
+    let base_mature = ReviewCard {
+        interval_days: 10u32
+        repetitions: 3u32
+        ease_factor: 2.5
+        ..sm2_sample_card()
+    }
+    let hm = sm2_schedule(base_mature, .Hard, t0)
+    assert hm.repetitions == 4u32
+    assert hm.interval_days == 12u32
+    assert std.f32.abs(hm.ease_factor - 2.35) < 0.001
+    assert hm.due_at == t0 + 12i64 * 86400i64
+
+    let e0 = sm2_schedule(sm2_sample_card(), .Easy, t0)
+    assert e0.repetitions == 1u32
+    assert e0.interval_days == 4u32
+    assert std.f32.abs(e0.ease_factor - 2.65) < 0.001
+    assert e0.due_at == t0 + 4i64 * 86400i64
+
+    let em = sm2_schedule(base_mature, .Easy, t0)
+    assert em.repetitions == 4u32
+    // round(10 * 2.5 * 1.3) = round(32.5) = 33
+    assert em.interval_days == 33u32
+    assert std.f32.abs(em.ease_factor - 2.65) < 0.001
+    assert em.due_at == t0 + 33i64 * 86400i64
+}
+
+test "cloze question and answer rendering handles hints, multiple markers, and malformed inputs" {
+    let raw = "{{c1::WAL}} ensures {{c2::durability::ACID property}} before acknowledging {{c12::writes::}}."
+    assert has_cloze_markers(raw)
+    assert render_cloze_question(raw) == "[...] ensures [ACID property] before acknowledging [...]."
+    assert render_cloze_answer(raw) == "WAL ensures durability before acknowledging writes."
+
+    let plain = "Just a regular card with {braces} and {{c::bad}} and {{c1::unclosed."
+    assert !has_cloze_markers(plain)
+    assert render_cloze_question(plain) == plain
+    assert render_cloze_answer(plain) == plain
+}
+
+test "review card and rating JSON roundtrip" {
+    let card = sm2_schedule(sm2_sample_card(), .Easy, 500000i64)
+    let encoded = std.json.encode(card)
+    let decoded = std.json.decode<ReviewCard>(encoded)?
+    assert decoded == card
+
+    let r_enc = std.json.encode(ReviewRating.Hard)
+    let r_dec = std.json.decode<ReviewRating>(r_enc)?
+    assert r_dec == .Hard
+}

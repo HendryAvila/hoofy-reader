@@ -1,0 +1,258 @@
+/// Anki 2.1 TSV export and AnkiConnect v6 `addNotes` JSON RPC payload builder.
+namespace hoofy.export
+
+priv fn anki_sanitize_header_value(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 9u8 || b == 10u8 || b == 13u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let cleaned = out.to_str() catch { std.Malformed { .. } => s.clone() }
+    cleaned.trim()
+}
+
+priv fn anki_escape_tsv_field(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == 9u8 {
+            out.push_str("\\t")
+        } else if b == 13u8 {
+            if i + 1u64 < n && s.byte(i + 1u64) == 10u8 {
+                i += 1u64
+            }
+            out.push_str("\\n")
+        } else if b == 10u8 {
+            out.push_str("\\n")
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn anki_sanitize_tag(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            out.push_byte(45u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn anki_card_back_with_location(card: hoofy.core.ReviewCard) -> str {
+    let loc = card.location_label.trim()
+    if loc.is_empty() {
+        return card.back.clone()
+    }
+    let ref_line = "[${loc} · ${card.anchor.code()}]"
+    if card.back.trim().is_empty() {
+        ref_line
+    } else {
+        "${card.back}\n${ref_line}"
+    }
+}
+
+priv fn anki_card_tags(card: hoofy.core.ReviewCard) -> Vec<str> {
+    let tags: Vec<str> = ["hoofy-reader"]
+    let book_tag = anki_sanitize_tag(card.book_id.trim())
+    if !book_tag.is_empty() {
+        tags.push("book:${book_tag}")
+    }
+    if hoofy.core.has_cloze_markers(card.front) {
+        tags.push("cloze")
+    }
+    tags
+}
+
+priv fn anki_push_json_str(mut out: std.bytes.Bytes, value: str) {
+    out.push_str(std.json.encode(value))
+}
+
+/// Export review cards as an Anki 2.1 plain-text TSV file with import directives.
+pub fn export_anki_tsv(deck_name: str, cards: [hoofy.core.ReviewCard]) -> str {
+    let out = std.bytes.Bytes.new()
+    let deck = anki_sanitize_header_value(deck_name)
+    out.push_str("#separator:tab\n")
+    out.push_str("#html:false\n")
+    out.push_str("#deck:${deck}\n")
+    out.push_str("#tags column:3\n")
+
+    for card in cards {
+        let front = anki_escape_tsv_field(card.front)
+        let back = anki_escape_tsv_field(anki_card_back_with_location(card))
+        let tags = std.text.join(anki_card_tags(card), " ")
+        out.push_str(front)
+        out.push_str("\t")
+        out.push_str(back)
+        out.push_str("\t")
+        out.push_str(tags)
+        out.push_str("\n")
+    }
+
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Build an AnkiConnect v6 `addNotes` JSON-RPC payload ready to POST to `http://127.0.0.1:8765`.
+pub fn build_ankiconnect_add_notes_json(deck_name: str, cards: [hoofy.core.ReviewCard]) -> str {
+    let out = std.bytes.Bytes.new()
+    let deck = anki_sanitize_header_value(deck_name)
+    out.push_str("{\"action\":\"addNotes\",\"version\":6,\"params\":{\"notes\":[")
+
+    let first = true
+    for card in cards {
+        if !first {
+            out.push_str(",")
+        }
+        first = false
+
+        let is_cloze = hoofy.core.has_cloze_markers(card.front)
+        let back = anki_card_back_with_location(card)
+        let tags = anki_card_tags(card)
+
+        out.push_str("{\"deckName\":")
+        anki_push_json_str(mut out, deck)
+        if is_cloze {
+            out.push_str(",\"modelName\":\"Cloze\",\"fields\":{\"Text\":")
+            anki_push_json_str(mut out, card.front)
+            out.push_str(",\"Back Extra\":")
+            anki_push_json_str(mut out, back)
+            out.push_str("}")
+        } else {
+            out.push_str(",\"modelName\":\"Basic\",\"fields\":{\"Front\":")
+            anki_push_json_str(mut out, card.front)
+            out.push_str(",\"Back\":")
+            anki_push_json_str(mut out, back)
+            out.push_str("}")
+        }
+        out.push_str(",\"options\":{\"allowDuplicate\":false},\"tags\":[")
+        let first_tag = true
+        for t in tags {
+            if !first_tag {
+                out.push_str(",")
+            }
+            first_tag = false
+            anki_push_json_str(mut out, t)
+        }
+        out.push_str("]}")
+    }
+
+    out.push_str("]}}")
+    out.to_str() catch { std.Malformed { .. } => "{\"action\":\"addNotes\",\"version\":6,\"params\":{\"notes\":[]}}" }
+}
+
+/// Write an Anki 2.1 import TSV file directly via Blood's `std.sys.Fs` service.
+pub fn export_anki_tsv_to_file(
+    path: str,
+    deck_name: str,
+    cards: [hoofy.core.ReviewCard],
+) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = try { std.path.parent(path)? } catch { NotFound {} => "" }
+    if !parent.is_empty() && parent != "." && parent != "/" {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let content = export_anki_tsv(deck_name, cards)
+    let len = content.len()
+    std.sys.write_text(path, content)?
+    len
+}
+
+priv fn sample_review_cards() -> Vec<hoofy.core.ReviewCard> {
+    [
+        hoofy.core.ReviewCard {
+            id: "c1"
+            book_id: "ddia-01"
+            note_id: .Some("n1")
+            anchor: hoofy.core.Anchor.PdfText { page: 41u32, start_char: 0u32, end_char: 30u32, quads: [] }
+            location_label: "Pág. 42"
+            front: "Line 1\twith tab\nLine 2"
+            back: "Indexes speed up \"reads\"\nand slow down writes."
+        },
+        hoofy.core.ReviewCard {
+            id: "c2"
+            book_id: "ddia 02"
+            note_id: .None
+            anchor: hoofy.core.Anchor.ReflowRange { spine_index: 2u32, block_index: 1u32, start_byte: 4u32, end_byte: 40u32 }
+            location_label: "Cap. 3 · 30%"
+            front: "The {{c1::WAL}} provides durability."
+            back: "Write-ahead log."
+        },
+    ]
+}
+
+@derive(std.Json)
+priv struct AnkiNoteCheck {
+    deckName: str
+    modelName: str
+    tags: Vec<str>
+}
+
+@derive(std.Json)
+priv struct AnkiParamsCheck {
+    notes: Vec<AnkiNoteCheck>
+}
+
+@derive(std.Json)
+priv struct AnkiPayloadCheck {
+    action: str
+    version: i64
+    params: AnkiParamsCheck
+}
+
+test "export_anki_tsv emits Anki 2.1 headers and sanitizes tabs/newlines" {
+    let cards = sample_review_cards()
+    let tsv = export_anki_tsv("Hoofy::DDIA\tReading\nDeck", cards.view_of())
+    assert tsv.starts_with("#separator:tab\n#html:false\n#deck:Hoofy::DDIA Reading Deck\n#tags column:3\n")
+    assert tsv.contains("Line 1\\twith tab\\nLine 2\tIndexes speed up \"reads\"\\nand slow down writes.\\n[Pág. 42 · pdf:p42:0-30]\thoofy-reader book:ddia-01\n")
+    assert tsv.contains("The {{c1::WAL}} provides durability.\tWrite-ahead log.\\n[Cap. 3 · 30% · reflow:s2:b1:4..40]\thoofy-reader book:ddia-02 cloze\n")
+    // Exactly 4 header lines + 2 data lines
+    let line_count: u64 = 0u64
+    for _ in tsv.lines() {
+        line_count += 1u64
+    }
+    assert line_count == 6u64
+}
+
+test "build_ankiconnect_add_notes_json builds valid v6 Basic and Cloze payload" {
+    let cards = sample_review_cards()
+    let json_payload = build_ankiconnect_add_notes_json("Hoofy::DDIA", cards.view_of())
+    let parsed = std.json.decode<AnkiPayloadCheck>(json_payload)?
+    assert parsed.action == "addNotes"
+    assert parsed.version == 6i64
+    assert parsed.params.notes.len() == 2u64
+
+    assert parsed.params.notes[0].deckName == "Hoofy::DDIA"
+    assert parsed.params.notes[0].modelName == "Basic"
+    assert parsed.params.notes[0].tags.len() == 2u64
+    assert json_payload.contains("\"Front\":\"Line 1\\twith tab\\nLine 2\"")
+    assert json_payload.contains("\"Back\":\"Indexes speed up \\\"reads\\\"\\nand slow down writes.\\n[Pág. 42 · pdf:p42:0-30]\"")
+
+    assert parsed.params.notes[1].modelName == "Cloze"
+    assert parsed.params.notes[1].tags.len() == 3u64
+    assert parsed.params.notes[1].tags[2] == "cloze"
+    assert json_payload.contains("\"Text\":\"The {{c1::WAL}} provides durability.\"")
+    assert json_payload.contains("\"Back Extra\":\"Write-ahead log.\\n[Cap. 3 · 30% · reflow:s2:b1:4..40]\"")
+}
+
+test "export_anki_tsv_to_file writes TSV cleanly under MemFs" {
+    provide { std.sys.MemFs } {
+        let cards = sample_review_cards()
+        let written = export_anki_tsv_to_file("/exports/anki/ddia.tsv", "Hoofy::DDIA", cards.view_of())?
+        assert written > 80u64
+        let back = std.sys.Fs.read_text("/exports/anki/ddia.tsv")?
+        assert back.starts_with("#separator:tab\n")
+        assert back.contains("#deck:Hoofy::DDIA\n")
+        assert back.contains("Pág. 42")
+    }
+}
