@@ -1,0 +1,210 @@
+/// `hoofy://` deep-link formatting and parsing for bidirectional note links.
+namespace hoofy.core
+
+/// Parsed `hoofy://open/<book_id>[/<anchor_code>]` deep-link target.
+@derive(Eq, Show)
+pub struct DeepLink {
+    pub book_id: str
+    pub anchor_code: str
+    pub page_hint: Option<u32> = .None
+}
+
+priv fn slice_bytes(s: str, start: u64, end: u64) -> str {
+    let n = s.len()
+    let a = std.num.min<u64>(start, n)
+    let b = std.num.min<u64>(end, n)
+    if a >= b {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(b - a)
+    let i = a
+    while i < b {
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn parse_leading_u32(s: str, start: u64) -> Option<u32> {
+    let n = s.len()
+    if start >= n {
+        return .None
+    }
+    let i = start
+    let saw_digit = false
+    let acc: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 {
+            break
+        }
+        saw_digit = true
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+        if acc > 4294967295u64 {
+            return .None
+        }
+        i += 1u64
+    }
+    if !saw_digit {
+        return .None
+    }
+    .Some(acc.to_u32())
+}
+
+priv fn parse_one_based_page_hint(s: str, start: u64) -> Option<u32> {
+    match parse_leading_u32(s, start) {
+        .Some(page_one_based) => {
+            if page_one_based == 0u32 {
+                .None
+            } else {
+                .Some(page_one_based - 1u32)
+            }
+        }
+        .None => .None
+    }
+}
+
+priv fn extract_page_hint(anchor_code: str) -> Option<u32> {
+    if anchor_code.starts_with("reflow:s") {
+        return parse_leading_u32(anchor_code, 8u64)
+    }
+    if anchor_code.starts_with("pdf:p") {
+        return parse_one_based_page_hint(anchor_code, 5u64)
+    }
+    if anchor_code.starts_with("region:p") {
+        return parse_one_based_page_hint(anchor_code, 8u64)
+    }
+    if anchor_code.starts_with("spot:s") {
+        return parse_leading_u32(anchor_code, 6u64)
+    }
+    if anchor_code.starts_with("spot:p") {
+        return parse_one_based_page_hint(anchor_code, 6u64)
+    }
+    .None
+}
+
+priv fn has_ascii_ws(s: str) -> bool {
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            return true
+        }
+    }
+    false
+}
+
+/// Format a canonical `hoofy://open/<book_id>/<anchor_code>` deep-link URI.
+pub fn format_deeplink(book_id: str, anchor: Anchor) -> str {
+    "hoofy://open/${book_id}/${anchor.code()}"
+}
+
+/// Parse a `hoofy://open/<book_id>/<anchor_code>` or `hoofy://open/<book_id>` URI.
+pub fn parse_deeplink(uri: str) -> Option<DeepLink> {
+    let trimmed = uri.trim()
+    let prefix = "hoofy://open/"
+    if !trimmed.starts_with(prefix) {
+        return .None
+    }
+    let rest = slice_bytes(trimmed, prefix.len(), trimmed.len())
+    if rest.is_empty() {
+        return .None
+    }
+
+    let slash_idx = rest.find("/") catch { NotFound {} => rest.len() }
+    let book_id = slice_bytes(rest, 0u64, slash_idx)
+    if book_id.is_empty() || has_ascii_ws(book_id) {
+        return .None
+    }
+
+    let anchor_code = if slash_idx < rest.len() {
+        slice_bytes(rest, slash_idx + 1u64, rest.len())
+    } else {
+        ""
+    }
+    let page_hint = extract_page_hint(anchor_code)
+    .Some(DeepLink {
+        book_id
+        anchor_code
+        page_hint
+    })
+}
+
+test "deeplink formats and parses pdf anchor with 1-based to 0-based page_hint" {
+    let a = Anchor.PdfText { page: 41u32, start_char: 10u32, end_char: 88u32, quads: [] }
+    let uri = format_deeplink("book-pdf-1", a)
+    assert uri == "hoofy://open/book-pdf-1/pdf:p42:10-88"
+
+    let parsed = parse_deeplink(uri)
+    assert parsed == .Some(DeepLink {
+        book_id: "book-pdf-1"
+        anchor_code: "pdf:p42:10-88"
+        page_hint: .Some(41u32)
+    })
+}
+
+test "deeplink formats and parses reflow anchor" {
+    let a = Anchor.ReflowRange { spine_index: 3u32, block_index: 12u32, start_byte: 44u32, end_byte: 120u32 }
+    let uri = format_deeplink("book-epub-2", a)
+    assert uri == "hoofy://open/book-epub-2/reflow:s3:b12:44..120"
+
+    let parsed = parse_deeplink(uri)
+    assert parsed == .Some(DeepLink {
+        book_id: "book-epub-2"
+        anchor_code: "reflow:s3:b12:44..120"
+        page_hint: .Some(3u32)
+    })
+}
+
+test "deeplink formats and parses region anchor with 1-based to 0-based page_hint" {
+    let r = NormRect { x: 0.15, y: 0.42, w: 0.30, h: 0.25 }
+    let a = Anchor.Region { page: 7u32, rect: r }
+    let uri = format_deeplink("manga-14", a)
+    assert uri.starts_with("hoofy://open/manga-14/region:p8:")
+
+    let parsed = parse_deeplink(uri)
+    if parsed is .Some(dl) {
+        assert dl.book_id == "manga-14"
+        assert dl.page_hint == .Some(7u32)
+    } else {
+        assert false
+    }
+}
+
+test "deeplink formats and parses bookmark spot with and without spine" {
+    let with_spine = Anchor.BookmarkSpot { page: 9u32, spine_index: .Some(4u32), progress_bp: 5200u16 }
+    let uri_s = format_deeplink("book-spot-s", with_spine)
+    assert uri_s == "hoofy://open/book-spot-s/spot:s4:p10:52%"
+    assert parse_deeplink(uri_s) == .Some(DeepLink {
+        book_id: "book-spot-s"
+        anchor_code: "spot:s4:p10:52%"
+        page_hint: .Some(4u32)
+    })
+
+    let no_spine = Anchor.BookmarkSpot { page: 9u32, spine_index: .None, progress_bp: 5200u16 }
+    let uri_p = format_deeplink("book-spot-p", no_spine)
+    assert uri_p == "hoofy://open/book-spot-p/spot:p10:52%"
+    assert parse_deeplink(uri_p) == .Some(DeepLink {
+        book_id: "book-spot-p"
+        anchor_code: "spot:p10:52%"
+        page_hint: .Some(9u32)
+    })
+}
+
+test "deeplink parses book-only uri and rejects invalid uris" {
+    assert parse_deeplink("hoofy://open/abc-123") == .Some(DeepLink {
+        book_id: "abc-123"
+        anchor_code: ""
+        page_hint: .None
+    })
+    assert parse_deeplink("") == .None
+    assert parse_deeplink("https://open/abc-123/pdf:p1:0-5") == .None
+    assert parse_deeplink("hoofy://close/abc-123") == .None
+    assert parse_deeplink("hoofy://open/") == .None
+    assert parse_deeplink("hoofy://open//pdf:p1:0-5") == .None
+    assert parse_deeplink("hoofy://open/has space/pdf:p1:0-5") == .None
+    assert parse_deeplink("hoofy://open/book-1/pdf:p0:0-5") == .Some(DeepLink {
+        book_id: "book-1"
+        anchor_code: "pdf:p0:0-5"
+        page_hint: .None
+    })
+}
