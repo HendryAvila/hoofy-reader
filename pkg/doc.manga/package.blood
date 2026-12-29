@@ -2,11 +2,11 @@
 Package {
     name: "hoofy.doc.manga"
     src: "src"
-    caps: [.Fs]
-    test_caps: [.Fs]
+    caps: [.Fs, .Process]
+    test_caps: [.Fs, .Process]
     deps: [
         Dep { name: "hoofy.core" }
-        Dep { name: "hoofy.doc" }
+        Dep { name: "hoofy.doc", caps: [.Fs] }
         Dep { name: "zip", source: .Blood }
         Dep { name: "image", source: .Blood }
     ]

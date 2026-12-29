@@ -1,0 +1,323 @@
+/// Visual snapshot notes: normalized RGBA region cropping, PNG storage, and Markdown embed helpers.
+namespace hoofy.doc
+
+/// Persisted PNG snapshot of a cropped normalized page region referenced by a Markdown note.
+@derive(Eq, std.Json)
+pub struct VisualSnapshot {
+    pub id: str
+    pub book_id: str
+    pub page_index: u32
+    pub rect: hoofy.core.NormRect
+    pub width: u32
+    pub height: u32
+    pub png_path: str
+}
+
+/// Crop a normalized `[0..1]` rectangle from an RGBA8 page buffer.
+///
+/// Enforces a `16x16` minimum safety floor (clamped to page bounds) and shifts the
+/// origin inward when needed so edge clicks stay within the page. If `max_edge > 0`
+/// and either cropped dimension exceeds `max_edge`, the crop is downscaled
+/// proportionally using bilinear resampling.
+pub fn crop_rgba_norm_rect(
+    rgba: [u8],
+    page_w: u32,
+    page_h: u32,
+    rect: hoofy.core.NormRect,
+    max_edge: u32,
+) -> (u32, u32, Vec<u8>) {
+    if page_w == 0u32 || page_h == 0u32 {
+        return (0u32, 0u32, [])
+    }
+    let expected_len = page_w.to_u64() * page_h.to_u64() * 4u64
+    if rgba.len() < expected_len {
+        return (0u32, 0u32, [])
+    }
+
+    let cr = hoofy.core.NormRect.clamped(rect)
+    let raw_x0 = (cr.x * page_w.to_f32()).to_u32()
+    let raw_y0 = (cr.y * page_h.to_f32()).to_u32()
+    let raw_w = (cr.w * page_w.to_f32() + 0.5).to_u32()
+    let raw_h = (cr.h * page_h.to_f32() + 0.5).to_u32()
+
+    let min_w = std.num.min<u32>(16u32, page_w)
+    let min_h = std.num.min<u32>(16u32, page_h)
+    let cw = std.num.min<u32>(std.num.max<u32>(raw_w, min_w), page_w)
+    let ch = std.num.min<u32>(std.num.max<u32>(raw_h, min_h), page_h)
+
+    let max_x0 = page_w - cw
+    let max_y0 = page_h - ch
+    let x0 = std.num.clamp<u32>(raw_x0, 0u32, max_x0)
+    let y0 = std.num.clamp<u32>(raw_y0, 0u32, max_y0)
+
+    let row_bytes = cw.to_u64() * 4u64
+    let src_stride = page_w.to_u64() * 4u64
+    let cropped: Vec<u8> = Vec.with_capacity(row_bytes * ch.to_u64())
+
+    let y: u32 = 0u32
+    while y < ch {
+        let src_start = (y0 + y).to_u64() * src_stride + x0.to_u64() * 4u64
+        let i: u64 = 0u64
+        while i < row_bytes {
+            cropped.push(rgba[src_start + i])
+            i += 1u64
+        }
+        y += 1u32
+    }
+
+    if max_edge > 0u32 && (cw > max_edge || ch > max_edge) {
+        let (tw, th): (u32, u32) = if cw >= ch {
+            let nh = std.num.max<u32>(1u32, ((ch.to_u64() * max_edge.to_u64()) / cw.to_u64()).to_u32())
+            (max_edge, nh)
+        } else {
+            let nw = std.num.max<u32>(1u32, ((cw.to_u64() * max_edge.to_u64()) / ch.to_u64()).to_u32())
+            (nw, max_edge)
+        }
+        let src = image.Image { w: cw, h: ch, pixels: move cropped }
+        let resized = try { image.resample(src, tw, th, .Bilinear)? } catch {
+            _ => move src
+        }
+        return (resized.w, resized.h, move resized.pixels)
+    }
+
+    (cw, ch, move cropped)
+}
+
+/// Canonical filesystem path for a snapshot PNG: `<cache_dir>/snapshots/<snap_id>.png`.
+pub fn snapshot_file_path(cache_dir: str, snap_id: str) -> str {
+    let dir = std.path.join(cache_dir, "snapshots")
+    std.path.join(dir, "${snap_id}.png")
+}
+
+/// Crop a normalized region from a `RenderedPage`, encode it as PNG, and persist it under
+/// `<cache_dir>/snapshots/<snap_id>.png`.
+pub fn save_region_snapshot_png(
+    cache_dir: str,
+    snap_id: str,
+    book_id: str,
+    pg: RenderedPage,
+    rect: hoofy.core.NormRect,
+    max_edge: u32,
+) -> VisualSnapshot needs { std.sys.Fs } fails { DocError } {
+    let clean_id = snap_id.trim()
+    if clean_id.is_empty() {
+        fail DocError.Malformed { msg: "Identificador de snapshot vacío" }
+    }
+
+    let clamped = hoofy.core.NormRect.clamped(rect)
+    let (w, h, pixels) = crop_rgba_norm_rect(pg.rgba.view_of(), pg.width, pg.height, clamped, max_edge)
+    if w == 0u32 || h == 0u32 || pixels.is_empty() {
+        fail DocError.Malformed { msg: "Región de snapshot vacía o buffer RGBA inválido" }
+    }
+
+    let img = image.Image { w, h, pixels: move pixels }
+    let png_bytes = try { image.png_encode(img)? } catch {
+        e => fail DocError.Malformed { msg: "Error codificando snapshot PNG: $e" }
+    }
+
+    let snapshots_dir = std.path.join(cache_dir, "snapshots")
+    let png_path = snapshot_file_path(cache_dir, clean_id)
+    try { std.sys.Fs.make_dir_all(snapshots_dir)? } catch {
+        std.sys.IoError { .. } => fail DocError.Io { msg: "No se pudo crear el directorio de snapshots $snapshots_dir" }
+    }
+    try { std.sys.Fs.write(png_path, png_bytes)? } catch {
+        std.sys.IoError { .. } => fail DocError.Io { msg: "No se pudo escribir snapshot PNG en $png_path" }
+    }
+
+    VisualSnapshot {
+        id: clean_id
+        book_id: book_id.clone()
+        page_index: pg.page_index
+        rect: clamped
+        width: w
+        height: h
+        png_path
+    }
+}
+
+/// Format a Markdown embed reference for a saved visual snapshot.
+pub fn format_snapshot_markdown_embed(snap_id: str, obsidian_style: bool) -> str {
+    if obsidian_style {
+        "![[${snap_id}.png]]"
+    } else {
+        "![Recorte visual](snapshots/${snap_id}.png)"
+    }
+}
+
+priv fn is_valid_snapshot_id_byte(b: u8) -> bool {
+    let is_alnum = (b >= 48u8 && b <= 57u8)
+        || (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+    is_alnum || b == 45u8 || b == 95u8
+}
+
+priv fn str_starts_with_at(haystack: str, needle: str, offset: u64) -> bool {
+    let nlen = needle.len()
+    if offset + nlen > haystack.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < nlen {
+        if haystack.byte(offset + i) != needle.byte(i) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn find_snapshot_marker(body: str, prefix: str, id_prefix_offset: u64, suffix: str) -> Option<str> {
+    let blen = body.len()
+    let plen = prefix.len()
+    let slen = suffix.len()
+    if blen < plen + slen {
+        return .None
+    }
+
+    let i: u64 = 0u64
+    while i + plen + slen <= blen {
+        if str_starts_with_at(body, prefix, i) {
+            let id_start = i + id_prefix_offset
+            let j = i + plen
+            let valid = true
+            while j + slen <= blen {
+                if str_starts_with_at(body, suffix, j) {
+                    if j > id_start && valid {
+                        return .Some(body[id_start..j].clone())
+                    }
+                    break
+                }
+                if !is_valid_snapshot_id_byte(body.byte(j)) {
+                    valid = false
+                    break
+                }
+                j += 1u64
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Detect an embedded visual snapshot ID (`![[snap-...png]]` or `(snapshots/snap-...png)`)
+/// inside a note's Markdown body.
+pub fn parse_snapshot_id_from_note(body_md: str) -> Option<str> {
+    // Obsidian embed: "![[snap-...png]]" -> prefix len 8, "snap-" starts at offset 3
+    if find_snapshot_marker(body_md, "![[snap-", 3u64, ".png]]") is .Some(id) {
+        return .Some(id)
+    }
+    // Standard Markdown embed: "(snapshots/snap-...png)" -> prefix len 16, "snap-" starts at offset 11
+    find_snapshot_marker(body_md, "(snapshots/snap-", 11u64, ".png)")
+}
+
+test "crop_rgba_norm_rect extracts target quadrant, enforces floor, and downscales" {
+    let w: u32 = 64u32
+    let h: u32 = 64u32
+    let rgba: Vec<u8> = Vec.with_capacity((w * h * 4u32).to_u64())
+    for y in 0..h {
+        for x in 0..w {
+            if x < 32u32 && y < 32u32 {
+                // Top-left: red
+                rgba.push(255u8); rgba.push(0u8); rgba.push(0u8); rgba.push(255u8)
+            } else if x >= 32u32 && y < 32u32 {
+                // Top-right: green
+                rgba.push(0u8); rgba.push(255u8); rgba.push(0u8); rgba.push(255u8)
+            } else if x < 32u32 && y >= 32u32 {
+                // Bottom-left: blue
+                rgba.push(0u8); rgba.push(0u8); rgba.push(255u8); rgba.push(255u8)
+            } else {
+                // Bottom-right: yellow
+                rgba.push(255u8); rgba.push(255u8); rgba.push(0u8); rgba.push(255u8)
+            }
+        }
+    }
+
+    // Crop bottom-right yellow quadrant without downscaling
+    let q_rect = hoofy.core.NormRect { x: 0.5, y: 0.5, w: 0.5, h: 0.5 }
+    let (cw, ch, px) = crop_rgba_norm_rect(rgba.view_of(), w, h, q_rect, 0u32)
+    assert cw == 32u32 && ch == 32u32
+    assert px.len() == (32u64 * 32u64 * 4u64)
+    assert px[0] == 255u8 && px[1] == 255u8 && px[2] == 0u8 && px[3] == 255u8
+
+    // Crop bottom-right quadrant with max_edge = 16 downscale
+    let (dw, dh, dpx) = crop_rgba_norm_rect(rgba.view_of(), w, h, q_rect, 16u32)
+    assert dw == 16u32 && dh == 16u32
+    assert dpx.len() == (16u64 * 16u64 * 4u64)
+    assert dpx[0] == 255u8 && dpx[1] == 255u8 && dpx[2] == 0u8 && dpx[3] == 255u8
+
+    // Edge tiny rect enforces 16x16 safety floor clamped within page bounds
+    let tiny = hoofy.core.NormRect { x: 0.99, y: 0.99, w: 0.01, h: 0.01 }
+    let (tw, th, tpx) = crop_rgba_norm_rect(rgba.view_of(), w, h, tiny, 0u32)
+    assert tw == 16u32 && th == 16u32
+    assert tpx.len() == (16u64 * 16u64 * 4u64)
+    assert tpx[0] == 255u8 && tpx[1] == 255u8 && tpx[2] == 0u8 && tpx[3] == 255u8
+}
+
+test "save_region_snapshot_png writes valid PNG under MemFs and roundtrips dimensions" {
+    provide { std.sys.MemFs } {
+        let w: u32 = 80u32
+        let h: u32 = 40u32
+        let rgba: Vec<u8> = Vec.with_capacity((w * h * 4u32).to_u64())
+        for y in 0..h {
+            for x in 0..w {
+                if x < 40u32 {
+                    rgba.push(20u8); rgba.push(90u8); rgba.push(200u8); rgba.push(255u8)
+                } else {
+                    rgba.push(220u8); rgba.push(60u8); rgba.push(40u8); rgba.push(255u8)
+                }
+            }
+        }
+        let pg = RenderedPage {
+            page_index: 3u32
+            width: w
+            height: h
+            rgba: move rgba
+            text_quads: []
+        }
+        let rect = hoofy.core.NormRect { x: 0.5, y: 0.0, w: 0.5, h: 1.0 }
+        let snap = save_region_snapshot_png("/cache", "snap-test-001", "book-42", pg, rect, 24u32)?
+
+        assert snap.id == "snap-test-001"
+        assert snap.book_id == "book-42"
+        assert snap.page_index == 3u32
+        assert snap.width == 24u32 && snap.height == 24u32
+        assert snap.png_path == "/cache/snapshots/snap-test-001.png"
+        assert std.sys.Fs.exists(snap.png_path) ?? false
+
+        let raw = std.sys.Fs.read(snap.png_path)?
+        assert raw.len() > 8u64
+        // PNG magic signature: 89 50 4E 47
+        assert raw[0] == 0x89u8
+        assert raw[1] == 0x50u8
+        assert raw[2] == 0x4Eu8
+        assert raw[3] == 0x47u8
+
+        let decoded = image.decode(raw.view_of(), image.Caps.default())?
+        assert decoded.w == 24u32 && decoded.h == 24u32
+        assert decoded.pixels[0] == 220u8
+        assert decoded.pixels[1] == 60u8
+        assert decoded.pixels[2] == 40u8
+        assert decoded.pixels[3] == 255u8
+    }
+}
+
+test "snapshot markdown embed and parse roundtrip for obsidian and standard syntax" {
+    let id = "snap-book1-p4-001"
+
+    let obs = format_snapshot_markdown_embed(id, true)
+    assert obs == "![[snap-book1-p4-001.png]]"
+    let obs_note = "Idea clave del diagrama:\n\n${obs}\n\nRevisar flecha superior."
+    assert parse_snapshot_id_from_note(obs_note) == .Some(id.clone())
+
+    let std_md = format_snapshot_markdown_embed(id, false)
+    assert std_md == "![Recorte visual](snapshots/snap-book1-p4-001.png)"
+    let std_note = "Nota con captura:\n${std_md}"
+    assert parse_snapshot_id_from_note(std_note) == .Some(id.clone())
+
+    // Non-snapshot images and plain notes return None
+    assert parse_snapshot_id_from_note("Sin capturas en esta nota.") == .None
+    assert parse_snapshot_id_from_note("![Portada](images/cover.png)") == .None
+    assert parse_snapshot_id_from_note("![[other-diagram.png]]") == .None
+    // Malformed prefix followed by a valid embed still finds the valid snapshot ID
+    assert parse_snapshot_id_from_note("![[snap-bad/path.png]]\n${obs}") == .Some(id.clone())
+}

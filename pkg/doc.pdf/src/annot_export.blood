@@ -1,0 +1,222 @@
+/// Export PDF copies with standard PDFium-embedded highlight and sticky-note annotations.
+namespace hoofy.doc.pdf
+
+priv struct RgbColor {
+    r: u8
+    g: u8
+    b: u8
+}
+
+priv fn color_rgb(c: hoofy.core.HighlightColor) -> RgbColor {
+    match c {
+        .Yellow => RgbColor { r: 250u8, g: 214u8, b: 72u8 }
+        .Blue => RgbColor { r: 74u8, g: 144u8, b: 226u8 }
+        .Green => RgbColor { r: 78u8, g: 184u8, b: 120u8 }
+        .Rose => RgbColor { r: 226u8, g: 96u8, b: 122u8 }
+    }
+}
+
+priv fn note_contents(note: hoofy.core.Note) -> str {
+    let title = note.title.trim()
+    let body = note.body_md.trim()
+    if body.is_empty() {
+        return ""
+    }
+    if !title.is_empty() {
+        "${title}\n\n${body}"
+    } else {
+        body
+    }
+}
+
+priv fn has_highlight_id(highlights: [hoofy.core.Highlight], target_id: str) -> bool {
+    for hl in highlights {
+        if hl.id == target_id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn embed_anchor_highlights(
+    handle: u64,
+    page_count: u32,
+    anchor: hoofy.core.Anchor,
+    color: hoofy.core.HighlightColor,
+    contents: str,
+) -> u32 needs { PdfiumC } {
+    let rgb = color_rgb(color)
+    let cbytes = std.bytes.of_str(contents)
+    let alpha: u8 = 140u8
+    let added: u32 = 0u32
+
+    match anchor {
+        .PdfText { page, quads, .. } => {
+            if page >= page_count { return 0u32 }
+            for q in quads {
+                let r = q.clamped()
+                if r.w > 0.0 && r.h > 0.0 {
+                    let ok = PdfiumC.add_highlight_annot(
+                        handle,
+                        page,
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        rgb.r,
+                        rgb.g,
+                        rgb.b,
+                        alpha,
+                        cbytes.view_of(),
+                    )
+                    if ok != 0i32 {
+                        added += 1u32
+                    }
+                }
+            }
+        }
+        .Region { page, rect } => {
+            if page >= page_count { return 0u32 }
+            let r = rect.clamped()
+            if r.w > 0.0 && r.h > 0.0 {
+                let ok = PdfiumC.add_highlight_annot(
+                    handle,
+                    page,
+                    r.x,
+                    r.y,
+                    r.w,
+                    r.h,
+                    rgb.r,
+                    rgb.g,
+                    rgb.b,
+                    alpha,
+                    cbytes.view_of(),
+                )
+                if ok != 0i32 {
+                    added += 1u32
+                }
+            }
+        }
+        .ReflowRange { .. } | .BookmarkSpot { .. } => {}
+    }
+
+    added
+}
+
+priv fn embed_annotations_and_save(
+    mut doc: PdfDoc,
+    dst_pdf_path: str,
+    highlights: [hoofy.core.Highlight],
+    notes: [hoofy.core.Note],
+) -> u32 needs { PdfiumC } fails { hoofy.doc.DocError } {
+    defer doc.close()
+
+    if dst_pdf_path.trim().is_empty() {
+        fail hoofy.doc.DocError.Io { msg: "Ruta de salida PDF vacía" }
+    }
+
+    let embedded: u32 = 0u32
+
+    for hl in highlights {
+        embedded += embed_anchor_highlights(doc.handle, doc.pages, hl.anchor, hl.color, hl.quote.trim())
+    }
+
+    for note in notes {
+        let already_highlighted = match note.highlight_id {
+            .Some(hid) => has_highlight_id(highlights, hid)
+            .None => false
+        }
+        if !already_highlighted {
+            let hl_text = match note.quote {
+                .Some(q) => q.trim()
+                .None => ""
+            }
+            embedded += embed_anchor_highlights(doc.handle, doc.pages, note.anchor, note.color, hl_text)
+        }
+
+        let body_text = note_contents(note)
+        if !body_text.is_empty() {
+            let rgb = color_rgb(note.color)
+            let bbytes = std.bytes.of_str(body_text)
+            let note_pos: Option<(u32, f32, f32)> = match note.anchor {
+                .PdfText { page, quads, .. } => {
+                    if page >= doc.pages {
+                        .None
+                    } else if !quads.is_empty() {
+                        let r = quads[0u64].clamped()
+                        .Some((page, std.num.clamp<f32>(r.x + r.w, 0.0, 1.0), std.num.clamp<f32>(r.y, 0.0, 1.0)))
+                    } else {
+                        .Some((page, 0.92, 0.08))
+                    }
+                }
+                .Region { page, rect } => {
+                    if page >= doc.pages {
+                        .None
+                    } else {
+                        let r = rect.clamped()
+                        .Some((page, std.num.clamp<f32>(r.x + r.w, 0.0, 1.0), std.num.clamp<f32>(r.y, 0.0, 1.0)))
+                    }
+                }
+                .BookmarkSpot { page, .. } => {
+                    if page >= doc.pages { .None } else { .Some((page, 0.92, 0.08)) }
+                }
+                .ReflowRange { .. } => .None
+            }
+
+            match note_pos {
+                .Some((page, nx, ny)) => {
+                    let ok = PdfiumC.add_text_note_annot(
+                        doc.handle,
+                        page,
+                        nx,
+                        ny,
+                        rgb.r,
+                        rgb.g,
+                        rgb.b,
+                        bbytes.view_of(),
+                    )
+                    if ok != 0i32 {
+                        embedded += 1u32
+                    }
+                }
+                .None => {}
+            }
+        }
+    }
+
+    let out_bytes = std.bytes.of_str(dst_pdf_path)
+    let saved = PdfiumC.save_copy(doc.handle, out_bytes.view_of())
+    if saved == 0i32 {
+        fail hoofy.doc.DocError.Io { msg: "PDFium no pudo guardar el PDF anotado en ${dst_pdf_path}" }
+    }
+
+    embedded
+}
+
+/// Return the number of standard PDF annotations embedded on `page_index`.
+pub fn PdfDoc.annot_count(doc: PdfDoc, page_index: u32) -> u32 needs { PdfiumC } {
+    if doc.handle == 0u64 || page_index >= doc.pages { return 0u32 }
+    PdfiumC.annot_count(doc.handle, page_index)
+}
+
+/// Open a fresh PDFium handle from `src_pdf_path`, embed highlights and sticky notes, and save to `dst_pdf_path`.
+pub fn export_annotated_pdf(
+    src_pdf_path: str,
+    dst_pdf_path: str,
+    highlights: [hoofy.core.Highlight],
+    notes: [hoofy.core.Note],
+) -> u32 needs { PdfiumC } fails { hoofy.doc.DocError } {
+    let doc = PdfDoc.open_path(src_pdf_path)?
+    embed_annotations_and_save(mut doc, dst_pdf_path, highlights, notes)?
+}
+
+/// Open a fresh PDFium handle from `src_bytes`, embed highlights and sticky notes, and save to `dst_pdf_path`.
+pub fn export_annotated_pdf_from_bytes(
+    src_bytes: [u8],
+    dst_pdf_path: str,
+    highlights: [hoofy.core.Highlight],
+    notes: [hoofy.core.Note],
+) -> u32 needs { PdfiumC } fails { hoofy.doc.DocError } {
+    let doc = PdfDoc.open_bytes("Hoofy Export", src_bytes)?
+    embed_annotations_and_save(mut doc, dst_pdf_path, highlights, notes)?
+}

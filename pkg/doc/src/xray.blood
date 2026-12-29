@@ -1,0 +1,710 @@
+/// Private offline "Local X-Ray": live concept/character mention scanner and candidate extractor.
+namespace hoofy.doc
+
+/// One chronological mention of a glossary term within a reflowable chapter block.
+@derive(Eq, std.Json)
+pub struct XRayMention {
+    pub spine_index: u32
+    pub block_index: u32
+    pub chapter_title: str
+    pub snippet: str
+}
+
+/// Complete offline X-Ray card for a concept, character, or glossary term.
+@derive(Eq, std.Json)
+pub struct XRayEntry {
+    pub term: str
+    pub category: str
+    pub summary: str
+    pub occurrence_count: u32
+    pub mentions: Vec<XRayMention>
+}
+
+priv struct XRayCpSpan {
+    cp: u32
+    start: u64
+    end: u64
+}
+
+priv fn xray_is_utf8_cont(b: u8) -> bool {
+    (b & 0xC0u8) == 0x80u8
+}
+
+/// Decode a UTF-8 string into codepoint spans preserving exact byte boundaries.
+priv fn decode_utf8_spans(text: str) -> Vec<XRayCpSpan> {
+    let n = text.len()
+    let out: Vec<XRayCpSpan> = []
+    let i: u64 = 0u64
+    while i < n {
+        let b0 = text.byte(i)
+        if b0 < 0x80u8 {
+            out.push(XRayCpSpan { cp: b0.to_u32(), start: i, end: i + 1u64 })
+            i += 1u64
+        } else if (b0 & 0xE0u8) == 0xC0u8 && i + 1u64 < n && xray_is_utf8_cont(text.byte(i + 1u64)) {
+            let b1 = text.byte(i + 1u64)
+            let cp = ((b0 & 0x1Fu8).to_u32() << 6u32) | (b1 & 0x3Fu8).to_u32()
+            out.push(XRayCpSpan { cp: cp, start: i, end: i + 2u64 })
+            i += 2u64
+        } else if (b0 & 0xF0u8) == 0xE0u8 && i + 2u64 < n
+            && xray_is_utf8_cont(text.byte(i + 1u64))
+            && xray_is_utf8_cont(text.byte(i + 2u64)) {
+            let b1 = text.byte(i + 1u64)
+            let b2 = text.byte(i + 2u64)
+            let cp = ((b0 & 0x0Fu8).to_u32() << 12u32)
+                | ((b1 & 0x3Fu8).to_u32() << 6u32)
+                | (b2 & 0x3Fu8).to_u32()
+            out.push(XRayCpSpan { cp: cp, start: i, end: i + 3u64 })
+            i += 3u64
+        } else if (b0 & 0xF8u8) == 0xF0u8 && i + 3u64 < n
+            && xray_is_utf8_cont(text.byte(i + 1u64))
+            && xray_is_utf8_cont(text.byte(i + 2u64))
+            && xray_is_utf8_cont(text.byte(i + 3u64)) {
+            let b1 = text.byte(i + 1u64)
+            let b2 = text.byte(i + 2u64)
+            let b3 = text.byte(i + 3u64)
+            let cp = ((b0 & 0x07u8).to_u32() << 18u32)
+                | ((b1 & 0x3Fu8).to_u32() << 12u32)
+                | ((b2 & 0x3Fu8).to_u32() << 6u32)
+                | (b3 & 0x3Fu8).to_u32()
+            out.push(XRayCpSpan { cp: cp, start: i, end: i + 4u64 })
+            i += 4u64
+        } else {
+            out.push(XRayCpSpan { cp: b0.to_u32(), start: i, end: i + 1u64 })
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Fold ASCII and Latin-1 Supplement uppercase letters to lowercase.
+priv fn fold_lower_cp(cp: u32) -> u32 {
+    if cp >= 65u32 && cp <= 90u32 {
+        cp + 32u32
+    } else if cp >= 0xC0u32 && cp <= 0xD6u32 {
+        cp + 32u32
+    } else if cp >= 0xD8u32 && cp <= 0xDEu32 {
+        cp + 32u32
+    } else {
+        cp
+    }
+}
+
+priv fn xray_is_upper_cp(cp: u32) -> bool {
+    (cp >= 65u32 && cp <= 90u32)
+        || (cp >= 0xC0u32 && cp <= 0xD6u32)
+        || (cp >= 0xD8u32 && cp <= 0xDEu32)
+}
+
+priv fn xray_is_word_cp(cp: u32) -> bool {
+    if cp < 128u32 {
+        return (cp >= 48u32 && cp <= 57u32)
+            || (cp >= 65u32 && cp <= 90u32)
+            || (cp >= 97u32 && cp <= 122u32)
+            || cp == 95u32
+    }
+    if cp >= 0xC0u32 && cp <= 0xFFu32 {
+        return cp != 0xD7u32 && cp != 0xF7u32
+    }
+    if cp < 0xC0u32 {
+        return false
+    }
+    if (cp >= 0x2000u32 && cp <= 0x206Fu32)
+        || (cp >= 0x20A0u32 && cp <= 0x20CFu32)
+        || (cp >= 0x2190u32 && cp <= 0x23FFu32)
+        || (cp >= 0x2500u32 && cp <= 0x27BFu32)
+        || (cp >= 0x3000u32 && cp <= 0x303Fu32)
+        || (cp >= 0xFE00u32 && cp <= 0xFE0Fu32)
+        || (cp >= 0xFF00u32 && cp <= 0xFF0Fu32)
+        || (cp >= 0xFF1Au32 && cp <= 0xFF20u32)
+        || (cp >= 0xFF3Bu32 && cp <= 0xFF40u32)
+        || (cp >= 0xFF5Bu32 && cp <= 0xFF65u32) {
+        return false
+    }
+    true
+}
+
+priv fn xray_is_letter_cp(cp: u32) -> bool {
+    if cp >= 48u32 && cp <= 57u32 {
+        return false
+    }
+    if cp == 95u32 {
+        return false
+    }
+    xray_is_word_cp(cp)
+}
+
+priv fn push_utf8_cp(mut buf: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80u32 {
+        buf.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        buf.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        buf.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        buf.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        buf.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        buf.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        buf.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        buf.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        buf.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        buf.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+priv fn fold_lower_str(s: str) -> str {
+    let spans = decode_utf8_spans(s)
+    let buf = std.bytes.Bytes.with_capacity(s.len())
+    for sp in spans {
+        push_utf8_cp(mut buf, fold_lower_cp(sp.cp))
+    }
+    buf.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn has_lower_cp(s: str) -> bool {
+    let spans = decode_utf8_spans(s)
+    for sp in spans {
+        let folded = fold_lower_cp(sp.cp)
+        if xray_is_letter_cp(sp.cp) && !xray_is_upper_cp(sp.cp) && folded == sp.cp {
+            return true
+        }
+    }
+    false
+}
+
+/// Stable insertion sort of chapter indices by `spine_index` ascending.
+priv fn xray_sort_chapter_indices(chapters: [ReflowChapter]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..chapters.len() {
+        order.push(i)
+    }
+    let i: u64 = 1u64
+    while i < order.len() {
+        let key_idx = order[i]
+        let key_spine = chapters[key_idx].spine_index
+        let j = i
+        while j > 0u64 && chapters[order[j - 1u64]].spine_index > key_spine {
+            order[j] = order[j - 1u64]
+            j -= 1u64
+        }
+        order[j] = key_idx
+        i += 1u64
+    }
+    order
+}
+
+/// Stable insertion sort of block indices by `block_index` ascending.
+priv fn xray_sort_block_indices(blocks: [ReflowBlock]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..blocks.len() {
+        order.push(i)
+    }
+    let i: u64 = 1u64
+    while i < order.len() {
+        let key_idx = order[i]
+        let key_blk = blocks[key_idx].block_index
+        let j = i
+        while j > 0u64 && blocks[order[j - 1u64]].block_index > key_blk {
+            order[j] = order[j - 1u64]
+            j -= 1u64
+        }
+        order[j] = key_idx
+        i += 1u64
+    }
+    order
+}
+
+/// Build a single-line UTF-8 safe context snippet around `[match_start, match_start + match_len)`.
+priv fn xray_build_snippet(text: str, match_start: u64, match_len: u64, radius: u64) -> str {
+    let n = text.len()
+    if n == 0u64 {
+        return ""
+    }
+    let ms = std.num.min<u64>(match_start, n)
+    let me = std.num.min<u64>(ms + match_len, n)
+
+    let start: u64 = if ms > radius { ms - radius } else { 0u64 }
+    while start < ms && xray_is_utf8_cont(text.byte(start)) {
+        start += 1u64
+    }
+
+    let end: u64 = std.num.min<u64>(n, me + radius)
+    while end > me && end < n && xray_is_utf8_cont(text.byte(end)) {
+        end -= 1u64
+    }
+
+    let raw = text[start..end].clone()
+    let clean = std.bytes.Bytes.with_capacity(raw.len() + 8u64)
+    let prev_space = true
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let is_ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if is_ws {
+            if !prev_space {
+                clean.push_byte(32u8)
+                prev_space = true
+            }
+        } else {
+            clean.push_byte(b)
+            prev_space = false
+        }
+    }
+    let body = (clean.to_str() catch { std.Malformed { .. } => raw }).trim()
+    let prefix = if start > 0u64 { "…" } else { "" }
+    let suffix = if end < n { "…" } else { "" }
+    "${prefix}${body}${suffix}"
+}
+
+priv fn collect_folded_cps(s: str) -> Vec<u32> {
+    let spans = decode_utf8_spans(s)
+    let out: Vec<u32> = []
+    for sp in spans {
+        out.push(fold_lower_cp(sp.cp))
+    }
+    out
+}
+
+/// Core chronological whole-word/phrase scan returning total occurrence count and capped mentions.
+priv fn scan_term_internal(
+    chapters: [ReflowChapter],
+    term: str,
+    max_mentions: u64,
+) -> (u32, Vec<XRayMention>) {
+    let mentions: Vec<XRayMention> = []
+    let trimmed = term.trim()
+    if trimmed.is_empty() {
+        return (0u32, mentions)
+    }
+    let needle = collect_folded_cps(trimmed)
+    let nlen = needle.len()
+    if nlen == 0u64 {
+        return (0u32, mentions)
+    }
+    let lead_word = xray_is_word_cp(needle[0])
+    let tail_word = xray_is_word_cp(needle[nlen - 1u64])
+
+    let total: u64 = 0u64
+    let ch_order = xray_sort_chapter_indices(chapters)
+    for ci in ch_order {
+        let ch = chapters[ci]
+        let blk_order = xray_sort_block_indices(ch.blocks)
+        for bi in blk_order {
+            let blk = ch.blocks[bi]
+            if blk.kind == .Image || blk.kind == .Separator {
+                continue
+            }
+            let spans = decode_utf8_spans(blk.text)
+            let hlen = spans.len()
+            if nlen > hlen {
+                continue
+            }
+            let i: u64 = 0u64
+            while i + nlen <= hlen {
+                let matched = true
+                let j: u64 = 0u64
+                while j < nlen {
+                    if fold_lower_cp(spans[i + j].cp) != needle[j] {
+                        matched = false
+                        break
+                    }
+                    j += 1u64
+                }
+                if matched {
+                    let left_ok = if !lead_word || i == 0u64 {
+                        true
+                    } else {
+                        !xray_is_word_cp(spans[i - 1u64].cp)
+                    }
+                    let right_ok = if !tail_word || i + nlen >= hlen {
+                        true
+                    } else {
+                        !xray_is_word_cp(spans[i + nlen].cp)
+                    }
+                    if left_ok && right_ok {
+                        total += 1u64
+                        if mentions.len() < max_mentions {
+                            let ms = spans[i].start
+                            let me = spans[i + nlen - 1u64].end
+                            mentions.push(XRayMention {
+                                spine_index: ch.spine_index
+                                block_index: blk.block_index
+                                chapter_title: ch.title.clone()
+                                snippet: xray_build_snippet(blk.text, ms, me - ms, 48u64)
+                            })
+                        }
+                        i += nlen
+                        continue
+                    }
+                }
+                i += 1u64
+            }
+        }
+    }
+    let count_u32 = std.num.min<u64>(total, 0xFFFFFFFFu64).to_u32()
+    (count_u32, mentions)
+}
+
+/// Case-insensitive whole-word/phrase scan in chronological chapter/block order,
+/// returning UTF-8 safe context snippets capped at `max_mentions`.
+pub fn scan_term_mentions(
+    chapters: [ReflowChapter],
+    term: str,
+    max_mentions: u64,
+) -> Vec<XRayMention> {
+    if max_mentions == 0u64 {
+        return []
+    }
+    let (_, mentions) = scan_term_internal(chapters, term, max_mentions)
+    mentions
+}
+
+/// Build an `XRayEntry` summarizing all occurrences of `term` across `chapters`,
+/// storing up to `max_mentions` chronological snippet examples.
+pub fn build_xray_entry(
+    chapters: [ReflowChapter],
+    term: str,
+    category: str,
+    summary: str,
+    max_mentions: u64,
+) -> XRayEntry {
+    let clean_term = term.trim()
+    let clean_cat = category.trim()
+    let final_cat = if clean_cat.is_empty() { "concepto" } else { clean_cat }
+    let (count, mentions) = scan_term_internal(chapters, clean_term, max_mentions)
+    XRayEntry {
+        term: clean_term.clone()
+        category: final_cat.clone()
+        summary: summary.clone()
+        occurrence_count: count
+        mentions: mentions
+    }
+}
+
+priv fn is_xray_stopword(lower: str) -> bool {
+    match lower {
+        // English common stopwords & structural terms
+        "the" | "this" | "that" | "these" | "those" | "when" | "where" | "while"
+        | "which" | "what" | "who" | "whom" | "whose" | "why" | "how" | "with"
+        | "without" | "within" | "from" | "into" | "onto" | "upon" | "over"
+        | "under" | "after" | "before" | "between" | "through" | "during"
+        | "about" | "above" | "below" | "against" | "because" | "although"
+        | "though" | "unless" | "until" | "since" | "then" | "than" | "there"
+        | "their" | "theirs" | "them" | "they" | "here" | "have" | "has" | "had"
+        | "will" | "would" | "could" | "should" | "shall" | "must" | "might"
+        | "been" | "being" | "were" | "was" | "are" | "not" | "nor" | "but"
+        | "and" | "for" | "yet" | "all" | "any" | "both" | "each" | "few"
+        | "more" | "most" | "other" | "some" | "such" | "only" | "own" | "same"
+        | "also" | "just" | "very" | "even" | "still" | "many" | "much" | "every"
+        | "either" | "neither" | "however" | "therefore" | "meanwhile"
+        | "otherwise" | "instead" | "always" | "never" | "often" | "sometimes"
+        | "now" | "one" | "two" | "three" | "first" | "second" | "third"
+        | "new" | "old" | "can" | "may" | "did" | "does" | "our" | "ours"
+        | "your" | "yours" | "his" | "her" | "hers" | "its" | "she" | "him"
+        | "you" | "chapter" | "chapters" | "section" | "sections" | "part"
+        | "book" | "page" | "figure" | "table" | "introduction" | "conclusion"
+        | "appendix" | "summary" | "preface" | "prologue" | "epilogue" | "notes"
+        | "index" => true
+
+        // Spanish common stopwords & structural terms
+        "para" | "como" | "cómo" | "pero" | "esta" | "está" | "este" | "esté"
+        | "estos" | "estas" | "eso" | "esa" | "ese" | "esos" | "esas" | "cuando"
+        | "cuándo" | "donde" | "dónde" | "mientras" | "aunque" | "porque"
+        | "porqué" | "desde" | "hasta" | "entre" | "sobre" | "bajo" | "hacia"
+        | "según" | "segun" | "sin" | "con" | "por" | "los" | "las" | "una"
+        | "uno" | "unos" | "unas" | "del" | "que" | "qué" | "quien" | "quién"
+        | "cual" | "cuál" | "todo" | "toda" | "todos" | "todas" | "otro"
+        | "otra" | "otros" | "otras" | "mismo" | "misma" | "solo" | "sólo"
+        | "más" | "mas" | "menos" | "muy" | "también" | "tambien" | "tampoco"
+        | "siempre" | "nunca" | "entonces" | "luego" | "después" | "despues"
+        | "antes" | "ahora" | "aquí" | "aqui" | "allí" | "alli" | "hay" | "era"
+        | "fue" | "son" | "ser" | "estar" | "sus" | "nos" | "les" | "ella"
+        | "ello" | "ellos" | "ellas" | "capítulo" | "capitulo" | "capítulos"
+        | "capitulos" | "sección" | "seccion" | "parte" | "libro" | "página"
+        | "pagina" | "figura" | "tabla" | "introducción" | "introduccion"
+        | "conclusión" | "conclusion" | "apéndice" | "apendice" | "resumen"
+        | "prólogo" | "prologo" | "epílogo" | "epilogo" | "notas" | "índice"
+        | "indice" => true
+
+        _ => false
+    }
+}
+
+priv struct CandidateStat {
+    display: str
+    count: u32
+}
+
+priv fn cmp_candidate(a: (str, u32), b: (str, u32)) -> std.Ordering {
+    if a.1 != b.1 {
+        return if a.1 > b.1 { .Less } else { .Greater }
+    }
+    natural_cmp(a.0, b.0)
+}
+
+/// Pure offline frequency extractor finding recurring capitalized concepts and proper nouns
+/// across `chapters`, ignoring common English/Spanish stopwords and structural headings.
+/// Returns `(term, count)` sorted by frequency descending (ties broken alphabetically).
+pub fn suggest_xray_candidates(chapters: [ReflowChapter], max_terms: u64) -> Vec<(str, u32)> {
+    if max_terms == 0u64 || chapters.is_empty() {
+        return []
+    }
+    let key_to_idx = Map.new<str, u64>()
+    let stats: Vec<CandidateStat> = []
+
+    let ch_order = xray_sort_chapter_indices(chapters)
+    for ci in ch_order {
+        let ch = chapters[ci]
+        let blk_order = xray_sort_block_indices(ch.blocks)
+        for bi in blk_order {
+            let blk = ch.blocks[bi]
+            if blk.kind == .Image || blk.kind == .Separator {
+                continue
+            }
+            let spans = decode_utf8_spans(blk.text)
+            let hlen = spans.len()
+            let i: u64 = 0u64
+            while i < hlen {
+                while i < hlen && !xray_is_word_cp(spans[i].cp) {
+                    i += 1u64
+                }
+                if i >= hlen {
+                    break
+                }
+                let tok_start = i
+                let has_letter = false
+                while i < hlen && xray_is_word_cp(spans[i].cp) {
+                    if xray_is_letter_cp(spans[i].cp) {
+                        has_letter = true
+                    }
+                    i += 1u64
+                }
+                let tok_len = i - tok_start
+                if tok_len < 3u64 || !has_letter {
+                    continue
+                }
+                if !xray_is_upper_cp(spans[tok_start].cp) {
+                    continue
+                }
+                let bs = spans[tok_start].start
+                let be = spans[i - 1u64].end
+                let token = blk.text[bs..be].clone()
+                let key = fold_lower_str(token)
+                if is_xray_stopword(key) {
+                    continue
+                }
+                if key_to_idx.lookup(key) is .Some(idx) {
+                    stats[idx].count += 1u32
+                    // Prefer mixed-case display over ALL-CAPS headings when seen later.
+                    if !has_lower_cp(stats[idx].display) && has_lower_cp(token) {
+                        stats[idx].display = token
+                    }
+                } else {
+                    let idx = stats.len()
+                    key_to_idx.insert(key, idx)
+                    stats.push(CandidateStat {
+                        display: token
+                        count: 1u32
+                    })
+                }
+            }
+        }
+    }
+
+    let out: Vec<(str, u32)> = []
+    for st in stats {
+        if st.count >= 2u32 {
+            out.push((st.display.clone(), st.count))
+        }
+    }
+    out.sort_by { (a: (str, u32), b: (str, u32)) -> std.Ordering => cmp_candidate(a, b) }
+    if out.len() > max_terms {
+        let trimmed: Vec<(str, u32)> = []
+        for i in 0..max_terms {
+            trimmed.push((out[i].0.clone(), out[i].1))
+        }
+        return trimmed
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+test "scan_term_mentions returns chronological hits and skips images" {
+    // Deliberately supply chapters and blocks out of order.
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 2u32
+            title: "Capítulo III"
+            blocks: [
+                ReflowBlock {
+                    block_index: 1u32
+                    kind: .Paragraph
+                    text: "Final mention of Paul Atreides on Arrakis."
+                }
+                ReflowBlock {
+                    block_index: 0u32
+                    kind: .Paragraph
+                    text: "Atreides allies gather before dawn."
+                }
+            ]
+        }
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Capítulo I"
+            blocks: [
+                ReflowBlock {
+                    block_index: 2u32
+                    kind: .Paragraph
+                    text: "Second block mentions «Atreides» twice: Atreides!"
+                }
+                ReflowBlock {
+                    block_index: 1u32
+                    kind: .Image
+                    text: "Atreides alt text ignored"
+                }
+                ReflowBlock {
+                    block_index: 0u32
+                    kind: .Heading { level: 1u8 }
+                    text: "House atreides"
+                }
+            ]
+        }
+    ]
+
+    let empty = scan_term_mentions(chapters.view_of(), "   ", 10u64)
+    assert empty.len() == 0u64
+
+    let none_cap = scan_term_mentions(chapters.view_of(), "Atreides", 0u64)
+    assert none_cap.len() == 0u64
+
+    let hits = scan_term_mentions(chapters.view_of(), "Atreides", 10u64)
+    assert hits.len() == 5u64
+    assert hits[0].spine_index == 0u32 && hits[0].block_index == 0u32
+    assert hits[0].chapter_title == "Capítulo I"
+    assert hits[1].spine_index == 0u32 && hits[1].block_index == 2u32
+    assert hits[2].spine_index == 0u32 && hits[2].block_index == 2u32
+    assert hits[3].spine_index == 2u32 && hits[3].block_index == 0u32
+    assert hits[4].spine_index == 2u32 && hits[4].block_index == 1u32
+
+    // Build entry preserves full occurrence_count while capping stored mentions
+    let entry = build_xray_entry(
+        chapters.view_of(),
+        "Atreides",
+        "personaje",
+        "Casa noble de Caladan.",
+        2u64,
+    )
+    assert entry.term == "Atreides"
+    assert entry.category == "personaje"
+    assert entry.occurrence_count == 5u32
+    assert entry.mentions.len() == 2u64
+
+    // Multi-word phrase scanning
+    let phrase_hits = scan_term_mentions(chapters.view_of(), "paul atreides", 5u64)
+    assert phrase_hits.len() == 1u64
+    assert phrase_hits[0].spine_index == 2u32
+    assert phrase_hits[0].block_index == 1u32
+}
+
+test "scan_term_mentions enforces whole-word boundaries and accents" {
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Boundaries"
+            blocks: [
+                ReflowBlock {
+                    block_index: 0u32
+                    kind: .Paragraph
+                    text: "This chapter starts a smart cart of Art, art. Also Ávila y ávila, no ávilano."
+                }
+                ReflowBlock {
+                    block_index: 1u32
+                    kind: .Paragraph
+                    text: "Un Atreidesian no es lo mismo que Atreides's o «Atreides»."
+                }
+            ]
+        }
+    ]
+
+    let art_hits = scan_term_mentions(chapters.view_of(), "art", 10u64)
+    assert art_hits.len() == 2u64
+
+    let avila_hits = scan_term_mentions(chapters.view_of(), "ávila", 10u64)
+    assert avila_hits.len() == 2u64
+
+    let atreides_hits = scan_term_mentions(chapters.view_of(), "Atreides", 10u64)
+    assert atreides_hits.len() == 2u64
+}
+
+test "scan_term_mentions produces UTF-8 safe truncated snippets" {
+    let prefix = "áéíóú áéíóú áéíóú áéíóú áéíóú áéíóú áéíóú áéíóú áéíóú "
+    let suffix = " —con más texto ñáéíóú— y un cierre bastante largo también."
+    let text = "${prefix}PDFium${suffix}"
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Motor"
+            blocks: [
+                ReflowBlock { block_index: 0u32, kind: .Paragraph, text: text }
+            ]
+        }
+    ]
+    let hits = scan_term_mentions(chapters.view_of(), "pdfium", 5u64)
+    assert hits.len() == 1u64
+    assert hits[0].snippet.starts_with("…")
+    assert hits[0].snippet.ends_with("…")
+    assert hits[0].snippet.contains("PDFium")
+    let s = hits[0].snippet.clone()
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { b.push_byte(s.byte(i)) }
+    let ok = try { let _ = b.to_str()?; true } catch { std.Malformed { .. } => false }
+    assert ok
+}
+
+test "suggest_xray_candidates extracts recurring concepts and ignores stopwords" {
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Chapter I"
+            blocks: [
+                ReflowBlock {
+                    block_index: 0u32
+                    kind: .Heading { level: 1u8 }
+                    text: "Chapter Section Capítulo HARNESS"
+                }
+                ReflowBlock {
+                    block_index: 1u32
+                    kind: .Paragraph
+                    text: "The Harness runs locally. This Harness uses PDFium for pages. When From With That the Harness starts, Atreides loads."
+                }
+                ReflowBlock {
+                    block_index: 2u32
+                    kind: .Paragraph
+                    text: "Para Como Pero Esta Este Cuando Para Como Pero Esta Este Cuando. Atreides and PDFium work with Harness. UniqueOne appears once."
+                }
+            ]
+        }
+    ]
+
+    let empty_res = suggest_xray_candidates([], 10u64)
+    assert empty_res.len() == 0u64
+
+    let zero_res = suggest_xray_candidates(chapters.view_of(), 0u64)
+    assert zero_res.len() == 0u64
+
+    let cands = suggest_xray_candidates(chapters.view_of(), 5u64)
+    assert cands.len() == 3u64
+    // Mixed-case "Harness" preferred over heading "HARNESS"
+    assert cands[0].0 == "Harness"
+    assert cands[0].1 == 5u32
+    // Tie between Atreides (2) and PDFium (2), alphabetical order
+    assert cands[1].0 == "Atreides"
+    assert cands[1].1 == 2u32
+    assert cands[2].0 == "PDFium"
+    assert cands[2].1 == 2u32
+
+    let capped = suggest_xray_candidates(chapters.view_of(), 1u64)
+    assert capped.len() == 1u64
+    assert capped[0].0 == "Harness"
+}

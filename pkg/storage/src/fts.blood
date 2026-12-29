@@ -1,0 +1,607 @@
+/// Global search index backed by SQLite FTS5 when available, with a safe LIKE fallback.
+namespace hoofy.storage
+
+/// One match returned by `search_global` across books, notes, and highlights.
+@derive(Eq, std.Json)
+pub struct GlobalSearchResult {
+    pub kind: str
+    pub book_id: str
+    pub book_title: str
+    pub item_id: str
+    pub location_label: str
+    pub page_index: u32
+    pub snippet: str
+}
+
+@derive(sql.Row)
+priv struct TableNameRow {
+    name: str
+}
+
+@derive(sql.Row)
+priv struct FtsHitRow {
+    kind: str
+    book_id: str
+    book_title: str
+    item_id: str
+    location_label: str
+    page_index: i64
+    title: str
+    body: str
+    tags: str
+}
+
+@derive(sql.Row)
+priv struct BookSearchRow {
+    id: str
+    title: str
+    author: str
+    format: str
+    total_units: i64
+}
+
+@derive(sql.Row)
+priv struct NoteSearchRow {
+    id: str
+    book_id: str
+    book_title: str
+    anchor_json: str
+    location_label: str
+    quote: Option<str>
+    title: str
+    body_md: str
+    tags_csv: str
+}
+
+@derive(sql.Row)
+priv struct HighlightSearchRow {
+    id: str
+    book_id: str
+    book_title: str
+    anchor_json: str
+    location_label: str
+    quote: str
+}
+
+priv const FTS_TABLE_SQL: str = r##"
+CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
+    kind,
+    book_id,
+    book_title,
+    item_id,
+    location_label,
+    page_index,
+    title,
+    body,
+    tags
+);
+"##
+
+priv fn has_fts_table() -> bool needs { sql.Db } {
+    let found = try {
+        sql"SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'search_fts'".query_opt<TableNameRow>()?
+    } catch {
+        _ => return false
+    }
+    found.is_some()
+}
+
+priv fn ensure_fts() -> bool needs { sql.Db } {
+    if has_fts_table() {
+        return true
+    }
+    try {
+        sql.exec_script(FTS_TABLE_SQL)?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Idempotent FTS5 migration. Creates `search_fts` when the SQLite engine supports FTS5,
+/// and silently succeeds using the LIKE fallback path otherwise.
+pub fn migrate_fts() needs { sql.Db } fails { sql.Error } {
+    let _ = ensure_fts()
+}
+
+priv fn page_index_from_anchor_json(raw: str) -> u32 {
+    let anchor = try { hoofy.core.Anchor.from_json(raw)? } catch {
+        std.json.Bad { .. } => return 0u32
+    }
+    anchor.page_index()
+}
+
+priv fn u32_from_i64(v: i64) -> u32 {
+    if v <= 0i64 { 0u32 } else { v.to_u64().to_u32() }
+}
+
+priv fn build_fts_query(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    let parts: Vec<str> = []
+    let cur = std.bytes.Bytes.with_capacity(trimmed.len())
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        let is_sep = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if is_sep {
+            if cur.len() > 0u64 {
+                let tok = cur.to_str() catch { std.Malformed { .. } => "" }
+                if !tok.is_empty() {
+                    let escaped = tok.replace("\"", "\"\"")
+                    parts.push("\"${escaped}\"*")
+                }
+                cur.clear()
+            }
+        } else {
+            cur.push_byte(b)
+        }
+    }
+    if cur.len() > 0u64 {
+        let tok = cur.to_str() catch { std.Malformed { .. } => "" }
+        if !tok.is_empty() {
+            let escaped = tok.replace("\"", "\"\"")
+            parts.push("\"${escaped}\"*")
+        }
+    }
+    std.text.join(parts, " ")
+}
+
+priv fn is_utf8_cont(b: u8) -> bool {
+    (b & 0xC0u8) == 0x80u8
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn find_ci_ascii(haystack: str, needle_lower: str) -> Option<u64> {
+    let hlen = haystack.len()
+    let nlen = needle_lower.len()
+    if nlen == 0u64 || nlen > hlen {
+        return .None
+    }
+    let last = hlen - nlen
+    let i: u64 = 0u64
+    while i <= last {
+        let j: u64 = 0u64
+        let ok = true
+        while j < nlen {
+            if ascii_lower_byte(haystack.byte(i + j)) != needle_lower.byte(j) {
+                ok = false
+                break
+            }
+            j += 1u64
+        }
+        if ok {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn make_snippet(text: str, query_lower: str, radius: u64) -> str {
+    let clean_raw = text.trim()
+    let n = clean_raw.len()
+    if n == 0u64 {
+        return ""
+    }
+    let start: u64 = 0u64
+    let end: u64 = std.num.min<u64>(n, radius * 2u64)
+    if find_ci_ascii(clean_raw, query_lower) is .Some(pos) {
+        start = if pos > radius { pos - radius } else { 0u64 }
+        end = std.num.min<u64>(n, pos + query_lower.len() + radius)
+    }
+    while start < n && is_utf8_cont(clean_raw.byte(start)) {
+        start += 1u64
+    }
+    while end > start && end < n && is_utf8_cont(clean_raw.byte(end)) {
+        end -= 1u64
+    }
+    let slice = clean_raw[start..end].clone()
+    let out = std.bytes.Bytes.with_capacity(slice.len() + 4u64)
+    let prev_space = true
+    for i in 0..slice.len() {
+        let b = slice.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            if !prev_space {
+                out.push_byte(32u8)
+                prev_space = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    let body = (out.to_str() catch { std.Malformed { .. } => slice }).trim()
+    let prefix = if start > 0u64 { "…" } else { "" }
+    let suffix = if end < n { "…" } else { "" }
+    "${prefix}${body}${suffix}"
+}
+
+priv fn book_location(format_raw: str, author: str) -> str {
+    let fmt_label = match hoofy.core.Format.from_str(format_raw) {
+        .Some(f) => f.display_label()
+        .None => "BOOK"
+    }
+    let a = author.trim()
+    if a.is_empty() {
+        fmt_label
+    } else {
+        "${fmt_label} · ${a}"
+    }
+}
+
+/// Refresh the FTS5 index from `books`, `notes`, and `highlights`.
+/// No-op when the embedded SQLite engine does not expose FTS5 (LIKE fallback reads live tables).
+pub fn rebuild_search_index() needs { sql.Db } fails { sql.Error } {
+    if !ensure_fts() {
+        return
+    }
+    let _ = sql"DELETE FROM search_fts".exec()?
+
+    let books = sql"""
+        SELECT id, title, author, format, total_units
+        FROM books
+        ORDER BY last_opened_at DESC, added_at DESC
+    """.query_as<BookSearchRow>()?
+    for b in move books {
+        let loc = book_location(b.format, b.author)
+        let _ = sql"""
+            INSERT INTO search_fts(kind, book_id, book_title, item_id, location_label, page_index, title, body, tags)
+            VALUES('book', ${b.id}, ${b.title}, ${b.id}, $loc, 0, ${b.title}, ${b.author}, '')
+        """.exec()?
+    }
+
+    let notes = sql"""
+        SELECT n.id, n.book_id, COALESCE(b.title, '') AS book_title, n.anchor_json, n.location_label, n.quote, n.title, n.body_md, n.tags_csv
+        FROM notes n
+        LEFT JOIN books b ON b.id = n.book_id
+        ORDER BY n.updated_at DESC, n.created_at DESC
+    """.query_as<NoteSearchRow>()?
+    for n in move notes {
+        let page = page_index_from_anchor_json(n.anchor_json).to_u64().to_i64()
+        let quote_text = match n.quote {
+            .Some(q) => q
+            .None => ""
+        }
+        let body = if quote_text.is_empty() {
+            n.body_md.clone()
+        } else if n.body_md.is_empty() {
+            quote_text
+        } else {
+            "${n.body_md} ${quote_text}"
+        }
+        let _ = sql"""
+            INSERT INTO search_fts(kind, book_id, book_title, item_id, location_label, page_index, title, body, tags)
+            VALUES('note', ${n.book_id}, ${n.book_title}, ${n.id}, ${n.location_label}, $page, ${n.title}, $body, ${n.tags_csv})
+        """.exec()?
+    }
+
+    let hls = sql"""
+        SELECT h.id, h.book_id, COALESCE(b.title, '') AS book_title, h.anchor_json, h.location_label, h.quote
+        FROM highlights h
+        LEFT JOIN books b ON b.id = h.book_id
+        ORDER BY h.created_at DESC
+    """.query_as<HighlightSearchRow>()?
+    for h in move hls {
+        let page = page_index_from_anchor_json(h.anchor_json).to_u64().to_i64()
+        let _ = sql"""
+            INSERT INTO search_fts(kind, book_id, book_title, item_id, location_label, page_index, title, body, tags)
+            VALUES('highlight', ${h.book_id}, ${h.book_title}, ${h.id}, ${h.location_label}, $page, '', ${h.quote}, '')
+        """.exec()?
+    }
+}
+
+priv fn escape_like_pattern(q: str) -> str {
+    let escaped = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    "%${escaped}%"
+}
+
+priv fn fts_row_matches_searchable(r: FtsHitRow, query_lower: str) -> bool {
+    let haystack = hoofy.core.to_ascii_lower("${r.book_title} ${r.location_label} ${r.title} ${r.body} ${r.tags}")
+    let trimmed = query_lower.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let cur = std.bytes.Bytes.with_capacity(trimmed.len())
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            if cur.len() > 0u64 {
+                let tok = cur.to_str() catch { std.Malformed { .. } => "" }
+                if !tok.is_empty() && find_ci_ascii(haystack, tok).is_none() {
+                    return false
+                }
+                cur.clear()
+            }
+        } else {
+            cur.push_byte(b)
+        }
+    }
+    if cur.len() > 0u64 {
+        let tok = cur.to_str() catch { std.Malformed { .. } => "" }
+        if !tok.is_empty() && find_ci_ascii(haystack, tok).is_none() {
+            return false
+        }
+    }
+    true
+}
+
+priv fn search_global_fts(fts_query: str, query_lower: str, limit: u64) -> Option<Vec<GlobalSearchResult>> needs { sql.Db } {
+    let rows = try {
+        sql"""
+            SELECT kind, book_id, book_title, item_id, location_label, page_index, title, body, tags
+            FROM search_fts
+            WHERE search_fts MATCH $fts_query
+        """.query_as<FtsHitRow>()?
+    } catch {
+        _ => return .None
+    }
+    let out: Vec<GlobalSearchResult> = []
+    for r in move rows {
+        if out.len() >= limit {
+            break
+        }
+        if !fts_row_matches_searchable(r, query_lower) {
+            continue
+        }
+        let src = if !r.body.trim().is_empty() && find_ci_ascii(r.body, query_lower).is_some() {
+            r.body
+        } else if !r.title.trim().is_empty() && find_ci_ascii(r.title, query_lower).is_some() {
+            r.title
+        } else if !r.tags.trim().is_empty() && find_ci_ascii(r.tags, query_lower).is_some() {
+            r.tags
+        } else if !r.body.trim().is_empty() {
+            r.body
+        } else if !r.title.trim().is_empty() {
+            r.title
+        } else {
+            r.location_label.clone()
+        }
+        out.push(GlobalSearchResult {
+            kind: r.kind
+            book_id: r.book_id
+            book_title: r.book_title
+            item_id: r.item_id
+            location_label: r.location_label
+            page_index: u32_from_i64(r.page_index)
+            snippet: make_snippet(src, query_lower, 48u64)
+        })
+    }
+    .Some(out)
+}
+
+priv fn search_global_like(query_lower: str, limit: u64) -> Vec<GlobalSearchResult> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<GlobalSearchResult> = []
+    let pat = escape_like_pattern(query_lower)
+
+    let books = sql"""
+        SELECT id, title, author, format, total_units
+        FROM books
+        WHERE lower(title) LIKE $pat ESCAPE '!'
+           OR lower(author) LIKE $pat ESCAPE '!'
+        ORDER BY last_opened_at DESC, added_at DESC
+    """.query_as<BookSearchRow>()?
+    for b in move books {
+        if out.len() >= limit { return out }
+        let src = if !b.author.trim().is_empty() && find_ci_ascii(b.author, query_lower).is_some() {
+            b.author.clone()
+        } else {
+            b.title.clone()
+        }
+        out.push(GlobalSearchResult {
+            kind: "book"
+            book_id: b.id.clone()
+            book_title: b.title
+            item_id: b.id
+            location_label: book_location(b.format, b.author)
+            page_index: 0u32
+            snippet: make_snippet(src, query_lower, 48u64)
+        })
+    }
+
+    let notes = sql"""
+        SELECT n.id, n.book_id, COALESCE(b.title, '') AS book_title, n.anchor_json, n.location_label, n.quote, n.title, n.body_md, n.tags_csv
+        FROM notes n
+        LEFT JOIN books b ON b.id = n.book_id
+        WHERE lower(n.title) LIKE $pat ESCAPE '!'
+           OR lower(n.body_md) LIKE $pat ESCAPE '!'
+           OR lower(COALESCE(n.quote, '')) LIKE $pat ESCAPE '!'
+           OR lower(n.tags_csv) LIKE $pat ESCAPE '!'
+        ORDER BY n.updated_at DESC, n.created_at DESC
+    """.query_as<NoteSearchRow>()?
+    for n in move notes {
+        if out.len() >= limit { return out }
+        let quote_text = match n.quote {
+            .Some(q) => q
+            .None => ""
+        }
+        let src = if find_ci_ascii(n.body_md, query_lower).is_some() {
+            n.body_md
+        } else if !quote_text.is_empty() && find_ci_ascii(quote_text, query_lower).is_some() {
+            quote_text
+        } else if !n.title.is_empty() && find_ci_ascii(n.title, query_lower).is_some() {
+            n.title
+        } else if find_ci_ascii(n.tags_csv, query_lower).is_some() {
+            n.tags_csv
+        } else if !n.body_md.is_empty() {
+            n.body_md
+        } else {
+            n.title
+        }
+        out.push(GlobalSearchResult {
+            kind: "note"
+            book_id: n.book_id
+            book_title: n.book_title
+            item_id: n.id
+            location_label: n.location_label
+            page_index: page_index_from_anchor_json(n.anchor_json)
+            snippet: make_snippet(src, query_lower, 48u64)
+        })
+    }
+
+    let hls = sql"""
+        SELECT h.id, h.book_id, COALESCE(b.title, '') AS book_title, h.anchor_json, h.location_label, h.quote
+        FROM highlights h
+        LEFT JOIN books b ON b.id = h.book_id
+        WHERE lower(h.quote) LIKE $pat ESCAPE '!'
+           OR lower(h.location_label) LIKE $pat ESCAPE '!'
+        ORDER BY h.created_at DESC
+    """.query_as<HighlightSearchRow>()?
+    for h in move hls {
+        if out.len() >= limit { return out }
+        let src = if find_ci_ascii(h.quote, query_lower).is_some() {
+            h.quote
+        } else {
+            h.location_label.clone()
+        }
+        out.push(GlobalSearchResult {
+            kind: "highlight"
+            book_id: h.book_id
+            book_title: h.book_title
+            item_id: h.id
+            location_label: h.location_label
+            page_index: page_index_from_anchor_json(h.anchor_json)
+            snippet: make_snippet(src, query_lower, 48u64)
+        })
+    }
+
+    out
+}
+
+/// Search across books (title/author), notes (title/body_md/quote/tags), and highlights (quote/location_label).
+pub fn search_global(query: str, limit: u32) -> Vec<GlobalSearchResult> needs { sql.Db } fails { sql.Error } {
+    let trimmed = query.trim()
+    if trimmed.is_empty() || limit == 0u32 {
+        return []
+    }
+    let query_lower = hoofy.core.to_ascii_lower(trimmed)
+    let limit_u64 = limit.to_u64()
+    if ensure_fts() {
+        let fts_q = build_fts_query(trimmed)
+        if !fts_q.is_empty() {
+            if search_global_fts(fts_q, query_lower, limit_u64) is .Some(hits) {
+                return hits
+            }
+        }
+    }
+    search_global_like(query_lower, limit_u64)?
+}
+
+test "global search indexes books, notes, and highlights safely in memory" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+        migrate_fts()?
+        // Calling migrate_fts twice must be idempotent
+        migrate_fts()?
+
+        upsert_book(hoofy.core.Book {
+            id: "b-1"
+            file_path: "/books/ddia.pdf"
+            title: "Designing Data-Intensive Applications"
+            author: "Martin Kleppmann"
+            format: .Pdf
+            total_units: 611u32
+            added_at: 10i64
+            last_opened_at: 20i64
+        })?
+        upsert_book(hoofy.core.Book {
+            id: "b-2"
+            file_path: "/books/ficciones.epub"
+            title: "Ficciones"
+            author: "Jorge Luis Borges"
+            format: .Epub
+            total_units: 12u32
+            added_at: 15i64
+            last_opened_at: 25i64
+        })?
+
+        let anchor_pdf = hoofy.core.Anchor.PdfText {
+            page: 41u32
+            start_char: 0u32
+            end_char: 40u32
+            quads: []
+        }
+        save_highlight(hoofy.core.Highlight {
+            id: "hl-1"
+            book_id: "b-1"
+            anchor: anchor_pdf.clone()
+            location_label: "Pág. 42"
+            quote: "Indexes accelerate lookups using B-trees."
+            color: .Yellow
+            created_at: 30i64
+            updated_at: 30i64
+        })?
+
+        save_note(hoofy.core.Note {
+            id: "n-1"
+            book_id: "b-2"
+            highlight_id: .None
+            anchor: hoofy.core.Anchor.ReflowRange {
+                spine_index: 3u32
+                block_index: 2u32
+                start_byte: 0u32
+                end_byte: 12u32
+            }
+            location_label: "Cap. 4 · 33%"
+            quote: .Some("El universo es una esfera infinita.")
+            color: .Blue
+            title: "Nota sobre laberintos"
+            body_md: "Comparar con el índice de B-trees."
+            tags: ["#borges", "#arquitectura"]
+            created_at: 40i64
+            updated_at: 40i64
+        })?
+
+        rebuild_search_index()?
+
+        // Verify native FTS5 virtual table is active in bsqlite
+        assert has_fts_table()
+
+        // Blank query returns empty
+        assert search_global("   ", 10u32)?.len() == 0u64
+
+        // Column value `kind='book'` must not cause spurious hits
+        assert search_global("book", 10u32)?.len() == 0u64
+
+        // Book author match
+        let book_hits = search_global("Kleppmann", 10u32)?
+        assert book_hits.len() == 1u64
+        assert book_hits[0].kind == "book"
+        assert book_hits[0].book_id == "b-1"
+
+        // Cross-entity match (note body + highlight quote)
+        let btree_hits = search_global("B-trees", 10u32)?
+        assert btree_hits.len() == 2u64
+        let saw_note = false
+        let saw_hl = false
+        for h in btree_hits {
+            if h.kind == "note" && h.item_id == "n-1" {
+                assert h.page_index == 3u32
+                assert h.book_title == "Ficciones"
+                saw_note = true
+            }
+            if h.kind == "highlight" && h.item_id == "hl-1" {
+                assert h.page_index == 41u32
+                assert h.book_title == "Designing Data-Intensive Applications"
+                saw_hl = true
+            }
+        }
+        assert saw_note && saw_hl
+
+        // Note tag match
+        let tag_hits = search_global("borges", 10u32)?
+        assert tag_hits.len() >= 1u64
+
+        // Special FTS characters must not throw syntax errors
+        let special = search_global("foo\" (bar)* OR NOT : - baz", 10u32)?
+        assert special.len() == 0u64
+
+        // Limit is respected
+        let limited = search_global("B-trees", 1u32)?
+        assert limited.len() == 1u64
+    }
+}

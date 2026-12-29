@@ -23,6 +23,30 @@ pub enum ModalKind {
     Export,
     OpenPath,
     CommandPalette,
+    GlobalSearch,
+    Stats,
+    Review,
+    SyncSettings,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RightPaneTab {
+    Notes,
+    XRay,
+    Portal,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum PdfFitMode {
+    FitWidth,
+    FitPage,
+}
+
+/// Cached GPU texture metadata for one rendered PDF page inside the continuous vertical strip.
+pub struct PdfTexSlot {
+    pub img: ui.ImageId
+    pub width: u32
+    pub height: u32
 }
 
 /// Every user interaction dispatched through `pkg/ui`.
@@ -102,10 +126,99 @@ pub enum AppMsg {
     OpenExportModal,
     SetExportFormat { format: hoofy.export.ExportFormat },
     DoExportFile,
+    DoExportAnnotatedPdf,
+    DoExportAnkiTsv,
     OpenCommandPalette,
     SetCmdQuery { query: str },
     CloseModal,
     Quit,
+
+    // F1: In-book Search & Global FTS5 Search
+    ToggleBookSearch,
+    SetBookSearchQuery { query: str },
+    StepBookSearchHit { forward: bool },
+    JumpToBookSearchHit { index: u64 },
+    OpenGlobalSearch,
+    SetGlobalSearchQuery { query: str },
+    JumpToGlobalResult { book_id: str, page_index: u32 },
+
+    // F2: Tags & Multiline Note helper
+    FilterNoteTag { tag: Option<str> },
+    AppendNoteBullet,
+
+    // F3: Offline Dictionary & Translation
+    LookupPendingWord,
+    DismissDictEntry,
+    InsertDictIntoNote,
+
+    // F4: Stats & Reading Sessions
+    OpenStatsModal,
+
+    // F5: Library Shelves, Status & Series Grouping
+    SetLibStatusFilter { status: Option<hoofy.storage.ReadingStatus> },
+    SetLibShelfFilter { shelf: Option<str> },
+    ToggleGroupSeries,
+    CycleBookStatus { book_id: str },
+    SetNewShelfInput { value: str },
+    CreateShelfSubmit,
+    AssignBookShelf { book_id: str, shelf_name: str },
+
+    // F6: PDF Auto-Margin Crop, Responsive Fit & Continuous Scroll
+    TogglePdfAutoCrop,
+    TogglePdfReflowMode,
+    TogglePdfFitMode,
+    TogglePdfTextDrawer,
+    ShiftPdfStreamBack,
+
+    // F7: Manga Panel Zoom
+    ToggleMangaPanelZoom,
+    StepMangaPanel { forward: bool },
+
+    // F9: Portals / Split Reference View
+    SetRightPaneTab { tab: RightPaneTab },
+    PinCurrentToPortal,
+    SelectPortalPin { id: str },
+    UnpinPortal { id: str },
+    JumpToPortalPin { id: str },
+
+    // F10: Book Digest / Squeeze Mode
+    ToggleDigestMode,
+    ToggleDigestContext,
+
+    // F11 & F17: Obsidian Live Sync, Local-First Sync & Smart Profiles
+    OpenSyncModal,
+    SetObsidianVaultInput { value: str },
+    SaveObsidianVault,
+    SyncObsidianNow,
+    PullObsidianEdits,
+    SetLocalSyncDirInput { value: str },
+    SaveLocalSyncDir,
+    SyncLocalNow,
+    ToggleAutoSmartProfile,
+    ApplySmartProfileNow,
+
+    // F12 & F16: Visual Snapshot Notes & Offline OCR
+    RunOfflineOcrOnRegion,
+    CycleOcrLang,
+
+    // F13: Cross-Book [[links]] & Backlinks
+    StartLinkingNote { source_note_id: str },
+    SetLinkQuery { query: str },
+    ConfirmLinkNote { target_note_id: str, target_book_id: str, label: str },
+    CancelLinkingNote,
+    JumpToCrossBookNote { book_id: str, page_index: u32 },
+
+    // F14: Local X-Ray Glossary
+    SetXRayTermInput { value: str },
+    AddXRayTerm { term: str, category: str },
+    SelectXRayTerm { term: str },
+    DeleteXRayTerm { id: str },
+
+    // F15: Spaced Repetition (SM-2) + Cloze
+    AddNoteToReview { note_id: str },
+    OpenReviewModal,
+    RevealReviewAnswer,
+    RateReviewCard { rating: hoofy.core.ReviewRating },
 }
 
 /// Complete reactive state rendered by `draw_app`.
@@ -126,6 +239,12 @@ pub struct AppState {
     pub covers_dirty: bool = true
     pub lib_filter: Option<hoofy.core.Format> = .None
     pub lib_search: str = ""
+    pub lib_status_filter: Option<hoofy.storage.ReadingStatus> = .None
+    pub lib_shelf_filter: Option<str> = .None
+    pub lib_group_series: bool = false
+    pub book_metas: Map<str, hoofy.storage.BookLibraryMeta> = Map.new<str, hoofy.storage.BookLibraryMeta>()
+    pub shelves: Vec<hoofy.storage.Shelf> = []
+    pub new_shelf_input: str = ""
 
     // Active book
     pub active_book: Option<hoofy.core.Book> = .None
@@ -182,6 +301,96 @@ pub struct AppState {
     pub path_input: str = ""
     pub cmd_query: str = ""
     pub status_msg: str = "Listo · 01 Atelier Editorial"
+
+    // F1: In-book & Global FTS5 Search
+    pub book_search_open: bool = false
+    pub book_search_query: str = ""
+    pub book_search_hits: Vec<hoofy.doc.SearchHit> = []
+    pub book_search_idx: u64 = 0u64
+    pub global_search_query: str = ""
+    pub global_search_results: Vec<hoofy.storage.GlobalSearchResult> = []
+
+    // F2: Tag Filter
+    pub filter_tag: Option<str> = .None
+
+    // F3: Offline Dictionary Popover
+    pub dict_entry: Option<hoofy.platform.DictEntry> = .None
+    pub dict_not_found: str = ""
+
+    // F4: Reading Session & Stats
+    pub session_start_ts: i64 = 0i64
+    pub session_units_delta: i32 = 0i32
+    pub stats_summary: hoofy.storage.ReadingStatsSummary = hoofy.storage.ReadingStatsSummary {
+        total_minutes: 0u64
+        today_minutes: 0u64
+        current_streak_days: 0u32
+        sessions_count: 0u64
+        units_read: 0u64
+        avg_minutes_per_unit: 0.0
+    }
+
+    // F6: PDF Smart Layout (auto margin crop, clean reflow text, responsive fit & continuous vertical strip)
+    pub pdf_auto_crop: bool = false
+    pub pdf_reflow_mode: bool = false
+    pub pdf_fit_mode: PdfFitMode = .FitWidth
+    pub pdf_show_text_lines: bool = false
+    pub pdf_col_mode: hoofy.doc.pdf.PdfColumnMode = .SingleColumn
+    pub pdf_reflow_chapter: Option<hoofy.doc.ReflowChapter> = .None
+    pub pdf_stream_start: u32 = 0u32
+    pub scroll_gen: u64 = 0u64
+    pub pdf_tex_cache: Map<u32, PdfTexSlot> = Map.new<u32, PdfTexSlot>()
+    pub pdf_tex_order: Vec<u32> = []
+    pub pdf_quad_cache: Map<u32, Vec<hoofy.doc.TextQuad>> = Map.new<u32, Vec<hoofy.doc.TextQuad>>()
+    pub pdf_page_aspects: Map<u32, f32> = Map.new<u32, f32>()
+    pub pdf_default_aspect: f32 = 1.414
+    pub pdf_tex_invalidate: bool = false
+
+    // F7: Manga Panel Zoom & LRU Page Cache
+    pub manga_panel_zoom: bool = false
+    pub manga_panels: Vec<hoofy.core.NormRect> = []
+    pub manga_panel_idx: u64 = 0u64
+    pub manga_cache: hoofy.doc.manga.MangaPageCache = hoofy.doc.manga.MangaPageCache.new(6u64)
+
+    // F9: Right Pane Tab & Split Reference Portals
+    pub right_tab: RightPaneTab = .Notes
+    pub portals: hoofy.core.PortalDeck = hoofy.core.PortalDeck {}
+
+    // F10: Book Digest / Squeeze Mode
+    pub digest_mode: bool = false
+    pub digest_include_context: bool = true
+
+    // F11 & F17: Obsidian Live Sync, Local-First Sync & Smart Profiles
+    pub obsidian_vault_dir: str = ""
+    pub local_sync_dir: str = ""
+    pub auto_smart_profile: bool = false
+
+    // F12 & F16: Visual Snapshot Notes (PDF/Manga crop) & Offline OCR
+    pub last_rendered_page: Option<hoofy.doc.RenderedPage> = .None
+    pub pending_snapshot_id: Option<str> = .None
+    pub pending_snapshot_path: Option<str> = .None
+    pub snapshot_images: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+    pub snapshot_sizes: Map<str, (f32, f32)> = Map.new<str, (f32, f32)>()
+    pub snapshots_dirty: bool = false
+    pub ocr_lang: hoofy.platform.OcrLang = .Auto
+
+    // F13: Cross-Book [[links]] & Backlinks
+    pub linking_note_id: Option<str> = .None
+    pub link_query: str = ""
+    pub link_candidates: Vec<hoofy.storage.ResolvedLink> = []
+    pub note_outgoing_links: Map<str, Vec<hoofy.storage.ResolvedLink>> = Map.new<str, Vec<hoofy.storage.ResolvedLink>>()
+    pub note_backlinks: Map<str, Vec<hoofy.storage.ResolvedLink>> = Map.new<str, Vec<hoofy.storage.ResolvedLink>>()
+
+    // F14: Local X-Ray Glossary
+    pub xray_terms: Vec<hoofy.storage.GlossaryTerm> = []
+    pub xray_term_input: str = ""
+    pub xray_selected: Option<hoofy.doc.XRayEntry> = .None
+    pub xray_candidates: Vec<(str, u32)> = []
+
+    // F15: Spaced Repetition (SM-2) Review Queue
+    pub review_due: Vec<hoofy.core.ReviewCard> = []
+    pub review_idx: u64 = 0u64
+    pub review_revealed: bool = false
+    pub total_review_cards: u64 = 0u64
 }
 
 /// Human-readable location string for a specific reflow chapter index.
@@ -313,10 +522,51 @@ pub fn load_session_into_state(
 
     s.render_dirty = true
     s.covers_dirty = true
+    s.pdf_stream_start = s.current_page
+    s.scroll_gen += 1u64
+    s.pdf_tex_invalidate = true
+    s.pdf_page_aspects = Map.new<u32, f32>()
+    s.pdf_default_aspect = 1.414
     s.view = .Reader
     refresh_effective_theme(mut s)
     refresh_export_preview(mut s)
     s.status_msg = "Abierto: ${book.title} (${book.format.display_label()})"
+}
+
+/// Deterministic display dimensions `(w, h)` in logical points for PDF page `page_idx`
+/// adapting cleanly to viewport size, open sidebars, fit mode (`FitWidth` / `FitPage`), and zoom.
+pub fn pdf_page_display_size(s: AppState, vp_w: f32, vp_h: f32, page_idx: u32) -> (f32, f32) {
+    let side_notes_visible = !s.zen_mode && (s.right_open || s.composing_side_note || s.editing_note_id.is_some())
+    let used_x = (if !s.zen_mode && s.left_open { 265.0 } else { 0.0 })
+        + (if side_notes_visible { 369.0 } else { 0.0 })
+    let stage_w = std.num.max<f32>(460.0, vp_w - used_x - 76.0)
+    let stage_h = std.num.max<f32>(420.0, vp_h - (if s.zen_mode { 52.0 } else { 126.0 }))
+    let aspect = std.num.clamp<f32>(s.pdf_page_aspects.lookup(page_idx) ?? s.pdf_default_aspect, 0.35, 3.0)
+
+    let base_w = match s.pdf_fit_mode {
+        .FitWidth => {
+            if aspect < 1.05 {
+                // Landscape spread / wide cover: fill viewport generously while staying crisp
+                std.num.min<f32>(stage_w * 0.92, 1380.0)
+            } else {
+                // Standard portrait book page: expand wide and crisp across desktop monitors
+                std.num.min<f32>(stage_w * 0.88, 1140.0)
+            }
+        }
+        .FitPage => {
+            let max_w = stage_w * 0.92
+            let max_h = stage_h * 0.92
+            let w_by_h = max_h / aspect
+            std.num.min<f32>(max_w, w_by_h)
+        }
+    }
+    let w = std.num.max<f32>(320.0, base_w * s.zoom)
+    (w, w * aspect)
+}
+
+/// Exclusive upper bound page index rendered in the continuous PDF scroll window (up to 300 pages per stream).
+pub fn pdf_stream_end(s: AppState) -> u32 {
+    std.num.min<u32>(s.total_pages, s.pdf_stream_start + 300u32)
 }
 
 priv fn is_ascii_ws(b: u8) -> bool {

@@ -1,0 +1,264 @@
+/// SQLite persistence for spaced repetition review cards and due queues.
+namespace hoofy.storage
+
+pub const REVIEWS_SCHEMA_SQL: str = r##"
+CREATE TABLE IF NOT EXISTS review_cards (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    note_id TEXT,
+    anchor_json TEXT NOT NULL,
+    location_label TEXT NOT NULL,
+    front TEXT NOT NULL,
+    back TEXT NOT NULL,
+    ease_factor REAL NOT NULL DEFAULT 2.5,
+    interval_days INTEGER NOT NULL DEFAULT 0,
+    repetitions INTEGER NOT NULL DEFAULT 0,
+    lapses INTEGER NOT NULL DEFAULT 0,
+    due_at INTEGER NOT NULL DEFAULT 0,
+    last_reviewed_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_review_due ON review_cards(due_at);
+"##
+
+@derive(sql.Row)
+priv struct ReviewCardRow {
+    id: str
+    book_id: str
+    note_id: Option<str>
+    anchor_json: str
+    location_label: str
+    front: str
+    back: str
+    ease_factor: f64
+    interval_days: i64
+    repetitions: i64
+    lapses: i64
+    due_at: i64
+    last_reviewed_at: i64
+}
+
+priv fn review_nonneg_u32(v: i64) -> u32 {
+    if v <= 0i64 {
+        0u32
+    } else {
+        std.num.min<i64>(v, 4294967295i64).to_u64().to_u32()
+    }
+}
+
+priv fn review_decode_anchor(raw: str) -> hoofy.core.Anchor {
+    try { hoofy.core.Anchor.from_json(raw)? } catch {
+        std.json.Bad { .. } => hoofy.core.Anchor.BookmarkSpot { page: 0u32, spine_index: .None, progress_bp: 0u16 }
+    }
+}
+
+priv fn review_card_from_row(move r: ReviewCardRow) -> hoofy.core.ReviewCard {
+    hoofy.core.ReviewCard {
+        id: r.id
+        book_id: r.book_id
+        note_id: r.note_id
+        anchor: review_decode_anchor(r.anchor_json)
+        location_label: r.location_label
+        front: r.front
+        back: r.back
+        ease_factor: r.ease_factor.to_f32()
+        interval_days: review_nonneg_u32(r.interval_days)
+        repetitions: review_nonneg_u32(r.repetitions)
+        lapses: review_nonneg_u32(r.lapses)
+        due_at: r.due_at
+        last_reviewed_at: r.last_reviewed_at
+    }
+}
+
+/// Ensure the `review_cards` table and `idx_review_due` index exist in the active SQLite database.
+pub fn migrate_reviews() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(REVIEWS_SCHEMA_SQL)?
+}
+
+/// Insert or update a spaced repetition review card keyed by `card.id`.
+pub fn upsert_review_card(card: hoofy.core.ReviewCard) needs { sql.Db } fails { sql.Error } {
+    let anchor_json = card.anchor.to_json()
+    let ef = card.ease_factor.to_f64()
+    let interval = card.interval_days.to_u64().to_i64()
+    let reps = card.repetitions.to_u64().to_i64()
+    let lapses = card.lapses.to_u64().to_i64()
+    let _ = sql"""
+        INSERT INTO review_cards(
+            id, book_id, note_id, anchor_json, location_label, front, back,
+            ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at
+        )
+        VALUES(
+            ${card.id}, ${card.book_id}, ${card.note_id}, $anchor_json, ${card.location_label}, ${card.front}, ${card.back},
+            $ef, $interval, $reps, $lapses, ${card.due_at}, ${card.last_reviewed_at}
+        )
+        ON CONFLICT(id) DO UPDATE SET
+            book_id = excluded.book_id,
+            note_id = excluded.note_id,
+            anchor_json = excluded.anchor_json,
+            location_label = excluded.location_label,
+            front = excluded.front,
+            back = excluded.back,
+            ease_factor = excluded.ease_factor,
+            interval_days = excluded.interval_days,
+            repetitions = excluded.repetitions,
+            lapses = excluded.lapses,
+            due_at = excluded.due_at,
+            last_reviewed_at = excluded.last_reviewed_at
+    """.exec()?
+}
+
+/// Return up to `limit` review cards due at or before `now_secs`, ordered earliest due first.
+pub fn list_due_cards(
+    now_secs: i64,
+    book_id: Option<str>,
+    limit: u32,
+) -> Vec<hoofy.core.ReviewCard> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<hoofy.core.ReviewCard> = []
+    if limit == 0u32 {
+        return out
+    }
+    let lim = limit.to_u64().to_i64()
+    let rows = match book_id {
+        .Some(bid) => sql"""
+            SELECT id, book_id, note_id, anchor_json, location_label, front, back,
+                   ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at
+            FROM review_cards
+            WHERE due_at <= $now_secs AND book_id = $bid
+            ORDER BY due_at ASC, id ASC
+            LIMIT $lim
+        """.query_as<ReviewCardRow>()?
+        .None => sql"""
+            SELECT id, book_id, note_id, anchor_json, location_label, front, back,
+                   ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at
+            FROM review_cards
+            WHERE due_at <= $now_secs
+            ORDER BY due_at ASC, id ASC
+            LIMIT $lim
+        """.query_as<ReviewCardRow>()?
+    }
+    for r in move rows {
+        out.push(review_card_from_row(move r))
+    }
+    out
+}
+
+/// List all review cards, optionally filtered to a single book, ordered earliest due first.
+pub fn list_all_review_cards(book_id: Option<str>) -> Vec<hoofy.core.ReviewCard> needs { sql.Db } fails { sql.Error } {
+    let rows = match book_id {
+        .Some(bid) => sql"""
+            SELECT id, book_id, note_id, anchor_json, location_label, front, back,
+                   ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at
+            FROM review_cards
+            WHERE book_id = $bid
+            ORDER BY due_at ASC, id ASC
+        """.query_as<ReviewCardRow>()?
+        .None => sql"""
+            SELECT id, book_id, note_id, anchor_json, location_label, front, back,
+                   ease_factor, interval_days, repetitions, lapses, due_at, last_reviewed_at
+            FROM review_cards
+            ORDER BY due_at ASC, id ASC
+        """.query_as<ReviewCardRow>()?
+    }
+    let out: Vec<hoofy.core.ReviewCard> = []
+    for r in move rows {
+        out.push(review_card_from_row(move r))
+    }
+    out
+}
+
+/// Delete a review card by its id.
+pub fn delete_review_card(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM review_cards WHERE id = $id".exec()?
+}
+
+test "reviews migration and crud lifecycle in memory" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate_reviews()?
+        // Second call must be idempotent
+        migrate_reviews()?
+
+        let c1 = hoofy.core.ReviewCard {
+            id: "rc-1"
+            book_id: "book-a"
+            note_id: .Some("n-1")
+            anchor: hoofy.core.Anchor.PdfText {
+                page: 11u32
+                start_char: 0u32
+                end_char: 42u32
+                quads: [hoofy.core.NormRect { x: 0.1, y: 0.2, w: 0.6, h: 0.03 }]
+            }
+            location_label: "Pág. 12"
+            front: "What is {{c1::B-tree}}?"
+            back: "Balanced search tree optimized for disk pages."
+            due_at: 1000i64
+        }
+        let c2 = hoofy.core.ReviewCard {
+            id: "rc-2"
+            book_id: "book-a"
+            note_id: .None
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 20u32, spine_index: .None, progress_bp: 5000u16 }
+            location_label: "Pág. 21"
+            front: "Define consensus."
+            back: "Multiple nodes agreeing on a value."
+            due_at: 500i64
+        }
+        let c3 = hoofy.core.ReviewCard {
+            id: "rc-3"
+            book_id: "book-b"
+            note_id: .None
+            anchor: hoofy.core.Anchor.ReflowRange { spine_index: 2u32, block_index: 4u32, start_byte: 0u32, end_byte: 50u32 }
+            location_label: "Cap. 3 · 40%"
+            front: "Who wrote Ficciones?"
+            back: "Jorge Luis Borges."
+            due_at: 2000i64
+        }
+
+        upsert_review_card(c1)?
+        upsert_review_card(c2)?
+        upsert_review_card(c3)?
+
+        let all = list_all_review_cards(.None)?
+        assert all.len() == 3u64
+        assert all[0].id == "rc-2"
+        assert all[1].id == "rc-1"
+        assert all[2].id == "rc-3"
+
+        let book_a = list_all_review_cards(.Some("book-a"))?
+        assert book_a.len() == 2u64
+
+        // Due queue ordering, limit, and book filter
+        let due_all = list_due_cards(1000i64, .None, 10u32)?
+        assert due_all.len() == 2u64
+        assert due_all[0].id == "rc-2"
+        assert due_all[1].id == "rc-1"
+
+        let due_limited = list_due_cards(5000i64, .None, 1u32)?
+        assert due_limited.len() == 1u64
+        assert due_limited[0].id == "rc-2"
+
+        let due_zero = list_due_cards(5000i64, .None, 0u32)?
+        assert due_zero.is_empty()
+
+        let due_book_b = list_due_cards(2500i64, .Some("book-b"), 10u32)?
+        assert due_book_b.len() == 1u64
+        assert due_book_b[0].id == "rc-3"
+
+        // Schedule and upsert update
+        let scheduled = hoofy.core.sm2_schedule(c1, .Good, 1000i64)
+        upsert_review_card(scheduled)?
+        let after = list_due_cards(1000i64, .Some("book-a"), 10u32)?
+        assert after.len() == 1u64
+        assert after[0].id == "rc-2"
+
+        let updated_a = list_all_review_cards(.Some("book-a"))?
+        assert updated_a[1].id == "rc-1"
+        assert updated_a[1].repetitions == 1u32
+        assert updated_a[1].interval_days == 1u32
+        assert updated_a[1].due_at == 1000i64 + 86400i64
+        assert updated_a[1].note_id == .Some("n-1")
+        assert updated_a[1].anchor.page_index() == 11u32
+
+        delete_review_card("rc-2")?
+        let remaining = list_all_review_cards(.None)?
+        assert remaining.len() == 2u64
+    }
+}

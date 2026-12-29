@@ -33,17 +33,17 @@ pub fn Format.from_str(s: str) -> Option<Format> {
     if lower == "pdf" { return .Some(.Pdf) }
     if lower == "epub" { return .Some(.Epub) }
     if lower == "mobi" || lower == "prc" || lower == "azw" { return .Some(.Mobi) }
-    if lower == "manga" || lower == "cbz" || lower == "zip" { return .Some(.Manga) }
+    if lower == "manga" || lower == "cbz" || lower == "cbr" || lower == "cb7" || lower == "zip" { return .Some(.Manga) }
     .None
 }
 
-/// Infer format from a file path extension (directories or .cbz/.zip map to Manga).
+/// Infer format from a file path extension (directories or .cbz/.cbr/.cb7/.zip map to Manga).
 pub fn Format.detect_from_path(path: str) -> Option<Format> {
     let lower = to_ascii_lower(path.trim())
     if lower.ends_with(".pdf") { return .Some(.Pdf) }
     if lower.ends_with(".epub") { return .Some(.Epub) }
     if lower.ends_with(".mobi") || lower.ends_with(".prc") || lower.ends_with(".azw") { return .Some(.Mobi) }
-    if lower.ends_with(".cbz") || lower.ends_with(".zip") { return .Some(.Manga) }
+    if lower.ends_with(".cbz") || lower.ends_with(".cbr") || lower.ends_with(".cb7") || lower.ends_with(".zip") { return .Some(.Manga) }
     if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp") {
         return .Some(.Manga)
     }

@@ -6,7 +6,7 @@ Package {
     test_caps: [.Fs]
     deps: [
         Dep { name: "hoofy.core" }
-        Dep { name: "hoofy.doc" }
+        Dep { name: "hoofy.doc", caps: [.Fs] }
     ]
     ffi: .Some { value: Ffi {
         symbols: ["hoofy_pdf_*"]

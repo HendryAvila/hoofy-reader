@@ -1,0 +1,393 @@
+/// Reading sessions, streak/pace statistics, persisted typography prefs, and per-book scroll offsets.
+namespace hoofy.storage
+
+pub const STATS_SCHEMA_SQL: str = r##"
+CREATE TABLE IF NOT EXISTS reading_sessions (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER NOT NULL,
+    duration_secs INTEGER NOT NULL DEFAULT 0,
+    units_delta INTEGER NOT NULL DEFAULT 0,
+    day_key TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_book ON reading_sessions(book_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_day ON reading_sessions(day_key);
+"##
+
+pub const PREF_TYPOGRAPHY: str = "typography_prefs"
+pub const PREF_SCROLL_PREFIX: str = "scroll:"
+
+/// Ensure the `reading_sessions` table and its indices exist in the active SQLite database.
+pub fn migrate_stats() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(STATS_SCHEMA_SQL)?
+}
+
+/// Recorded reading session for progress velocity, daily minutes, and streak tracking.
+@derive(Eq, std.Json)
+pub struct ReadingSession {
+    pub id: str
+    pub book_id: str
+    pub started_at: i64
+    pub ended_at: i64
+    pub duration_secs: i64
+    pub units_delta: i32
+    pub day_key: str
+}
+
+/// Aggregated reading statistics computed across a book or the entire library.
+@derive(Eq, std.Json)
+pub struct ReadingStatsSummary {
+    pub total_minutes: u64
+    pub today_minutes: u64
+    pub current_streak_days: u32
+    pub sessions_count: u64
+    pub units_read: u64
+    pub avg_minutes_per_unit: f32
+}
+
+@derive(sql.Row)
+priv struct SessionStatsRow {
+    started_at: i64
+    duration_secs: i64
+    units_delta: i64
+    day_key: str
+}
+
+priv fn pad2(v: i64) -> str {
+    if v < 10i64 { "0${v}" } else { "${v}" }
+}
+
+priv fn pad4(v: i64) -> str {
+    if v < 0i64 {
+        "${v}"
+    } else if v < 10i64 {
+        "000${v}"
+    } else if v < 100i64 {
+        "00${v}"
+    } else if v < 1000i64 {
+        "0${v}"
+    } else {
+        "${v}"
+    }
+}
+
+/// Pure UTC civil date formatter (`YYYY-MM-DD`) using Howard Hinnant's civil-from-days algorithm.
+pub fn day_key_from_unix(unix_secs: i64) -> str {
+    let day_secs = 86400i64
+    let z0 = if unix_secs >= 0i64 {
+        unix_secs / day_secs
+    } else {
+        (unix_secs - (day_secs - 1i64)) / day_secs
+    }
+    let z = z0 + 719468i64
+    let era = if z >= 0i64 {
+        z / 146097i64
+    } else {
+        (z - 146096i64) / 146097i64
+    }
+    let doe = z - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y = yoe + era * 400i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let d = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    let year = if m <= 2i64 { y + 1i64 } else { y }
+    "${pad4(year)}-${pad2(m)}-${pad2(d)}"
+}
+
+/// Estimate reading minutes remaining from historical pace, falling back to 220 wpm or 2.0 min/unit.
+pub fn estimate_remaining_minutes(remaining_units: u32, total_words_est: u64, avg_min_per_unit: f32) -> u32 {
+    if remaining_units == 0u32 {
+        return 0u32
+    }
+    let est_min: f64 = if avg_min_per_unit > 0.0 && avg_min_per_unit.is_finite() {
+        remaining_units.to_u64().to_f64() * avg_min_per_unit.to_f64()
+    } else if total_words_est > 0u64 {
+        total_words_est.to_f64() / 220.0
+    } else {
+        remaining_units.to_u64().to_f64() * 2.0
+    }
+    if est_min <= 0.0 {
+        return 0u32
+    }
+    let rounded = (est_min + 0.9999).to_u64()
+    if rounded == 0u64 {
+        1u32
+    } else {
+        std.num.min<u64>(rounded, 4294967295u64).to_u32()
+    }
+}
+
+/// Insert or update a reading session record. Computes `day_key` from `started_at` when blank.
+pub fn record_reading_session(sess: ReadingSession) needs { sql.Db } fails { sql.Error } {
+    let dk = if sess.day_key.trim().is_empty() {
+        day_key_from_unix(sess.started_at)
+    } else {
+        sess.day_key.trim()
+    }
+    let units = sess.units_delta.to_i64()
+    let _ = sql"""
+        INSERT INTO reading_sessions(id, book_id, started_at, ended_at, duration_secs, units_delta, day_key)
+        VALUES(${sess.id}, ${sess.book_id}, ${sess.started_at}, ${sess.ended_at}, ${sess.duration_secs}, $units, $dk)
+        ON CONFLICT(id) DO UPDATE SET
+            book_id = excluded.book_id,
+            started_at = excluded.started_at,
+            ended_at = excluded.ended_at,
+            duration_secs = excluded.duration_secs,
+            units_delta = excluded.units_delta,
+            day_key = excluded.day_key
+    """.exec()?
+}
+
+priv fn compute_streak_days(active_days: Set<str>, today_unix: i64) -> u32 {
+    let today_key = day_key_from_unix(today_unix)
+    let yesterday_unix = today_unix - 86400i64
+    let yesterday_key = day_key_from_unix(yesterday_unix)
+
+    let cursor_unix = if active_days.contains(today_key) {
+        today_unix
+    } else if active_days.contains(yesterday_key) {
+        yesterday_unix
+    } else {
+        return 0u32
+    }
+
+    let streak: u32 = 0u32
+    loop {
+        let dk = day_key_from_unix(cursor_unix)
+        if active_days.contains(dk) {
+            streak = streak + 1u32
+            cursor_unix = cursor_unix - 86400i64
+        } else {
+            break
+        }
+    }
+    streak
+}
+
+/// Compute aggregate reading statistics for a single book or the entire library (`book_id = .None`).
+pub fn compute_reading_stats(book_id: Option<str>, today_unix: i64) -> ReadingStatsSummary needs { sql.Db } fails { sql.Error } {
+    let rows = match book_id {
+        .Some(bid) => sql"""
+            SELECT started_at, duration_secs, units_delta, day_key
+            FROM reading_sessions
+            WHERE book_id = $bid
+        """.query_as<SessionStatsRow>()?
+        .None => sql"""
+            SELECT started_at, duration_secs, units_delta, day_key
+            FROM reading_sessions
+        """.query_as<SessionStatsRow>()?
+    }
+
+    let today_key = day_key_from_unix(today_unix)
+    let active_days = Set.new<str>()
+    let total_secs: u64 = 0u64
+    let today_secs: u64 = 0u64
+    let sessions_count: u64 = 0u64
+    let units_read: u64 = 0u64
+
+    for r in move rows {
+        let dur: u64 = if r.duration_secs > 0i64 { r.duration_secs.to_u64() } else { 0u64 }
+        let delta: u64 = if r.units_delta > 0i64 { r.units_delta.to_u64() } else { 0u64 }
+        let dk = if r.day_key.trim().is_empty() {
+            day_key_from_unix(r.started_at)
+        } else {
+            r.day_key.trim()
+        }
+
+        total_secs = total_secs + dur
+        units_read = units_read + delta
+        sessions_count = sessions_count + 1u64
+        if dk == today_key {
+            today_secs = today_secs + dur
+        }
+        let _ = active_days.insert(dk)
+    }
+
+    let streak = compute_streak_days(active_days, today_unix)
+    let avg_min_per_unit: f32 = if units_read > 0u64 {
+        (total_secs.to_f64() / 60.0 / units_read.to_f64()).to_f32()
+    } else {
+        0.0
+    }
+
+    ReadingStatsSummary {
+        total_minutes: total_secs / 60u64
+        today_minutes: today_secs / 60u64
+        current_streak_days: streak
+        sessions_count: sessions_count
+        units_read: units_read
+        avg_minutes_per_unit: avg_min_per_unit
+    }
+}
+
+/// Persist typography preferences as JSON in `app_prefs` under `"typography_prefs"`.
+pub fn save_typography_prefs(prefs: hoofy.core.TypographyPrefs) needs { sql.Db } fails { sql.Error } {
+    set_pref(PREF_TYPOGRAPHY, std.json.encode(prefs))?
+}
+
+/// Load persisted typography preferences, returning defaults when missing or invalid.
+pub fn load_typography_prefs() -> hoofy.core.TypographyPrefs needs { sql.Db } fails { sql.Error } {
+    match get_pref(PREF_TYPOGRAPHY)? {
+        .Some(raw) => {
+            try { std.json.decode<hoofy.core.TypographyPrefs>(raw)? } catch {
+                std.json.Bad { .. } => hoofy.core.TypographyPrefs {}
+            }
+        }
+        .None => hoofy.core.TypographyPrefs {}
+    }
+}
+
+/// Persist the last vertical scroll offset for a book under `"scroll:<book_id>"`.
+pub fn save_book_scroll_offset(book_id: str, scroll_y: f32) needs { sql.Db } fails { sql.Error } {
+    let key = "${PREF_SCROLL_PREFIX}${book_id}"
+    let clean = if scroll_y.is_finite() { scroll_y } else { 0.0 }
+    set_pref(key, std.json.encode(clean))?
+}
+
+/// Load the last vertical scroll offset for a book, returning `0.0` if missing or invalid.
+pub fn load_book_scroll_offset(book_id: str) -> f32 needs { sql.Db } fails { sql.Error } {
+    let key = "${PREF_SCROLL_PREFIX}${book_id}"
+    match get_pref(key)? {
+        .Some(raw) => {
+            let v = try { std.json.decode<f32>(raw)? } catch {
+                std.json.Bad { .. } => 0.0
+            }
+            if v.is_finite() { v } else { 0.0 }
+        }
+        .None => 0.0
+    }
+}
+
+test "day_key_from_unix formats known civil dates including leap year and pre-epoch" {
+    assert day_key_from_unix(0i64) == "1970-01-01"
+    assert day_key_from_unix(-1i64) == "1969-12-31"
+    assert day_key_from_unix(1709164800i64) == "2024-02-29"
+    assert day_key_from_unix(1709251200i64) == "2024-03-01"
+    assert day_key_from_unix(1798502400i64) == "2026-12-29"
+}
+
+test "estimate_remaining_minutes uses pace, wpm fallback, and 2.0 min/unit fallback" {
+    assert estimate_remaining_minutes(0u32, 5000u64, 1.5) == 0u32
+    assert estimate_remaining_minutes(10u32, 5000u64, 1.5) == 15u32
+    assert estimate_remaining_minutes(5u32, 0u64, 1.5) == 8u32
+    assert estimate_remaining_minutes(10u32, 2200u64, 0.0) == 10u32
+    assert estimate_remaining_minutes(10u32, 0u64, 0.0) == 20u32
+    assert estimate_remaining_minutes(1u32, 40u64, 0.0) == 1u32
+}
+
+test "reading sessions stats aggregation, streaks, and gap reset" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+        migrate_stats()?
+        // Calling migrate_stats twice must be idempotent
+        migrate_stats()?
+
+        let today = 1798502400i64 // 2026-12-29
+        let d1 = today - 86400i64  // 2026-12-28
+        let d2 = today - 172800i64 // 2026-12-27
+        let d4 = today - 345600i64 // 2026-12-25 (gap at 2026-12-26)
+
+        // Old session before gap (should count in totals, NOT in streak)
+        record_reading_session(ReadingSession {
+            id: "s-old"
+            book_id: "book-a"
+            started_at: d4
+            ended_at: d4 + 600i64
+            duration_secs: 600i64
+            units_delta: 5i32
+            day_key: day_key_from_unix(d4)
+        })?
+        // 3-day consecutive streak ending today
+        record_reading_session(ReadingSession {
+            id: "s-d2"
+            book_id: "book-a"
+            started_at: d2
+            ended_at: d2 + 900i64
+            duration_secs: 900i64
+            units_delta: 10i32
+            day_key: ""
+        })?
+        record_reading_session(ReadingSession {
+            id: "s-d1"
+            book_id: "book-b"
+            started_at: d1
+            ended_at: d1 + 1200i64
+            duration_secs: 1200i64
+            units_delta: 10i32
+            day_key: day_key_from_unix(d1)
+        })?
+        record_reading_session(ReadingSession {
+            id: "s-today"
+            book_id: "book-a"
+            started_at: today
+            ended_at: today + 1800i64
+            duration_secs: 1800i64
+            units_delta: 15i32
+            day_key: day_key_from_unix(today)
+        })?
+
+        // Library-wide stats: total 4500s = 75 min, today 1800s = 30 min, streak 3, 4 sessions, 40 units
+        let all = compute_reading_stats(.None, today)?
+        assert all.total_minutes == 75u64
+        assert all.today_minutes == 30u64
+        assert all.current_streak_days == 3u32
+        assert all.sessions_count == 4u64
+        assert all.units_read == 40u64
+        assert std.f32.abs(all.avg_minutes_per_unit - 1.875) < 0.001
+
+        // Book-a only: 600 + 900 + 1800 = 3300s = 55 min, today 30 min, streak 1 (missing yesterday for book-a)
+        let ba = compute_reading_stats(.Some("book-a"), today)?
+        assert ba.total_minutes == 55u64
+        assert ba.today_minutes == 30u64
+        assert ba.current_streak_days == 1u32
+        assert ba.sessions_count == 3u64
+        assert ba.units_read == 30u64
+
+        // If queried with "tomorrow" (no session tomorrow, but session today), streak is still 3
+        let tomorrow = today + 86400i64
+        let next_day = compute_reading_stats(.None, tomorrow)?
+        assert next_day.today_minutes == 0u64
+        assert next_day.current_streak_days == 3u32
+
+        // If queried two days later (gap of 1 full day), streak resets to 0
+        let later = today + 172800i64
+        let broken = compute_reading_stats(.None, later)?
+        assert broken.current_streak_days == 0u32
+    }
+}
+
+test "typography prefs and per-book scroll offset roundtrip and fallback" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+
+        // Missing keys return defaults
+        let def = load_typography_prefs()?
+        assert def == hoofy.core.TypographyPrefs {}
+        assert load_book_scroll_offset("book-x")? == 0.0
+
+        // Invalid JSON falls back safely to defaults
+        set_pref(PREF_TYPOGRAPHY, "{not valid json")?
+        assert load_typography_prefs()? == hoofy.core.TypographyPrefs {}
+        set_pref("scroll:book-x", "nope")?
+        assert load_book_scroll_offset("book-x")? == 0.0
+
+        // Roundtrip custom prefs and scroll offset
+        let custom = hoofy.core.TypographyPrefs {
+            font_family: .Sans
+            font_size: 19.5
+            line_height: 1.8
+            col_width: 760.0
+            pdf_dark_ink: true
+        }
+        save_typography_prefs(custom)?
+        let loaded = load_typography_prefs()?
+        assert loaded == custom
+
+        save_book_scroll_offset("book-x", 412.25)?
+        assert std.f32.abs(load_book_scroll_offset("book-x")? - 412.25) < 0.001
+        assert load_book_scroll_offset("book-other")? == 0.0
+    }
+}

@@ -72,4 +72,10 @@ CREATE TABLE IF NOT EXISTS app_prefs (
 /// Ensure all Hoofy Reader tables and indices exist in the active SQLite database.
 pub fn migrate() needs { sql.Db } fails { sql.Error } {
     sql.exec_script(SCHEMA_SQL)?
+    migrate_fts()?
+    migrate_stats()?
+    migrate_shelves()?
+    migrate_links()?
+    migrate_glossary()?
+    migrate_reviews()?
 }

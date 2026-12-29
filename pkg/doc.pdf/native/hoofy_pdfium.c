@@ -2,12 +2,15 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <math.h>
 
 #include "fpdfview.h"
 #include "fpdf_doc.h"
 #include "fpdf_text.h"
+#include "fpdf_annot.h"
+#include "fpdf_save.h"
 
 typedef struct {
     FPDF_DOCUMENT doc;
@@ -417,4 +420,254 @@ uint32_t hoofy_pdf_extract_toc(
     walk_bookmarks(h->doc, root, 0u, out_items, max_items, &count, title_buf, title_cap, &pos);
     if (out_title_len) *out_title_len = (uint32_t)pos;
     return count;
+}
+
+typedef struct {
+    FPDF_FILEWRITE base;
+    FILE *fp;
+    int error;
+} HoofyFileWrite;
+
+static int hoofy_pdf_write_block(struct FPDF_FILEWRITE_ *self, const void *data, unsigned long size) {
+    HoofyFileWrite *fw = (HoofyFileWrite *)self;
+    if (!fw || !fw->fp || fw->error) return 0;
+    if (size == 0) return 1;
+    if (fwrite(data, 1, (size_t)size, fw->fp) != (size_t)size) {
+        fw->error = 1;
+        return 0;
+    }
+    return 1;
+}
+
+static FPDF_WCHAR *utf8_to_utf16le_alloc(const uint8_t *src, size_t len) {
+    if (!src || len == 0) return NULL;
+    // At most len UTF-16 code units + 1 NUL terminator (4 UTF-8 bytes -> 2 UTF-16 units).
+    size_t cap = len + 1u;
+    FPDF_WCHAR *out = (FPDF_WCHAR *)malloc(cap * sizeof(FPDF_WCHAR));
+    if (!out) return NULL;
+
+    size_t pos = 0;
+    size_t i = 0;
+    while (i < len) {
+        uint8_t b0 = src[i];
+        uint32_t cp = 0xFFFDu;
+        if (b0 < 0x80u) {
+            cp = b0;
+            i += 1u;
+        } else if ((b0 & 0xE0u) == 0xC0u && i + 1u < len && (src[i + 1u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(b0 & 0x1Fu) << 6) | (uint32_t)(src[i + 1u] & 0x3Fu);
+            if (cp < 0x80u) cp = 0xFFFDu;
+            i += 2u;
+        } else if ((b0 & 0xF0u) == 0xE0u && i + 2u < len &&
+                   (src[i + 1u] & 0xC0u) == 0x80u && (src[i + 2u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(b0 & 0x0Fu) << 12) |
+                 ((uint32_t)(src[i + 1u] & 0x3Fu) << 6) |
+                 (uint32_t)(src[i + 2u] & 0x3Fu);
+            if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFDu;
+            i += 3u;
+        } else if ((b0 & 0xF8u) == 0xF0u && i + 3u < len &&
+                   (src[i + 1u] & 0xC0u) == 0x80u &&
+                   (src[i + 2u] & 0xC0u) == 0x80u &&
+                   (src[i + 3u] & 0xC0u) == 0x80u) {
+            cp = ((uint32_t)(b0 & 0x07u) << 18) |
+                 ((uint32_t)(src[i + 1u] & 0x3Fu) << 12) |
+                 ((uint32_t)(src[i + 2u] & 0x3Fu) << 6) |
+                 (uint32_t)(src[i + 3u] & 0x3Fu);
+            if (cp < 0x10000u || cp > 0x10FFFFu) cp = 0xFFFDu;
+            i += 4u;
+        } else {
+            i += 1u;
+        }
+
+        if (cp <= 0xFFFFu) {
+            out[pos++] = (FPDF_WCHAR)cp;
+        } else {
+            cp -= 0x10000u;
+            out[pos++] = (FPDF_WCHAR)(0xD800u + (cp >> 10));
+            out[pos++] = (FPDF_WCHAR)(0xDC00u + (cp & 0x3FFu));
+        }
+    }
+    out[pos] = 0u;
+    return out;
+}
+
+static int32_t set_annot_contents(FPDF_ANNOTATION annot, const uint8_t *contents_utf8, size_t contents_len) {
+    if (!contents_utf8 || contents_len == 0) return 1;
+    FPDF_WCHAR *u16 = utf8_to_utf16le_alloc(contents_utf8, contents_len);
+    if (!u16) return 0;
+    FPDF_BOOL ok = FPDFAnnot_SetStringValue(annot, "Contents", u16);
+    free(u16);
+    return ok ? 1 : 0;
+}
+
+int32_t hoofy_pdf_add_highlight_annot(
+    uint64_t handle,
+    uint32_t page_index,
+    float nx,
+    float ny,
+    float nw,
+    float nh,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    uint8_t a,
+    const uint8_t *contents_utf8,
+    size_t contents_len
+) {
+    if (!handle) return 0;
+    HoofyPdfHandle *h = (HoofyPdfHandle *)(uintptr_t)handle;
+    FPDF_PAGE page = FPDF_LoadPage(h->doc, (int)page_index);
+    if (!page) return 0;
+
+    double pw = FPDF_GetPageWidth(page);
+    double ph = FPDF_GetPageHeight(page);
+    if (pw <= 0.0 || ph <= 0.0) {
+        FPDF_ClosePage(page);
+        return 0;
+    }
+
+    float cx = clamp01(nx);
+    float cy = clamp01(ny);
+    float cw = clamp01(nw);
+    float ch = clamp01(nh);
+    if (cx + cw > 1.0f) cw = 1.0f - cx;
+    if (cy + ch > 1.0f) ch = 1.0f - cy;
+    if (cw <= 0.0f || ch <= 0.0f) {
+        FPDF_ClosePage(page);
+        return 0;
+    }
+
+    float left = cx * (float)pw;
+    float right = (cx + cw) * (float)pw;
+    float top = (1.0f - cy) * (float)ph;
+    float bottom = (1.0f - (cy + ch)) * (float)ph;
+
+    FPDF_ANNOTATION annot = FPDFPage_CreateAnnot(page, FPDF_ANNOT_HIGHLIGHT);
+    if (!annot) {
+        FPDF_ClosePage(page);
+        return 0;
+    }
+
+    FS_RECTF rect;
+    rect.left = left;
+    rect.top = top;
+    rect.right = right;
+    rect.bottom = bottom;
+
+    FS_QUADPOINTSF qp;
+    qp.x1 = left;  qp.y1 = top;
+    qp.x2 = right; qp.y2 = top;
+    qp.x3 = left;  qp.y3 = bottom;
+    qp.x4 = right; qp.y4 = bottom;
+
+    int32_t ok = 1;
+    if (!FPDFAnnot_SetRect(annot, &rect)) ok = 0;
+    if (ok && !FPDFAnnot_AppendAttachmentPoints(annot, &qp)) ok = 0;
+    if (ok && !FPDFAnnot_SetColor(annot, FPDFANNOT_COLORTYPE_Color, (unsigned int)r, (unsigned int)g, (unsigned int)b, (unsigned int)a)) ok = 0;
+    if (ok) {
+        (void)FPDFAnnot_SetFlags(annot, FPDF_ANNOT_FLAG_PRINT);
+        if (!set_annot_contents(annot, contents_utf8, contents_len)) ok = 0;
+    }
+
+    FPDFPage_CloseAnnot(annot);
+    FPDF_ClosePage(page);
+    return ok;
+}
+
+int32_t hoofy_pdf_add_text_note_annot(
+    uint64_t handle,
+    uint32_t page_index,
+    float nx,
+    float ny,
+    uint8_t r,
+    uint8_t g,
+    uint8_t b,
+    const uint8_t *contents_utf8,
+    size_t contents_len
+) {
+    if (!handle) return 0;
+    HoofyPdfHandle *h = (HoofyPdfHandle *)(uintptr_t)handle;
+    FPDF_PAGE page = FPDF_LoadPage(h->doc, (int)page_index);
+    if (!page) return 0;
+
+    double pw = FPDF_GetPageWidth(page);
+    double ph = FPDF_GetPageHeight(page);
+    if (pw <= 0.0 || ph <= 0.0) {
+        FPDF_ClosePage(page);
+        return 0;
+    }
+
+    float left = clamp01(nx) * (float)pw;
+    float top = (1.0f - clamp01(ny)) * (float)ph;
+    float right = left + 20.0f;
+    float bottom = top - 20.0f;
+    if (right > (float)pw) {
+        right = (float)pw;
+        left = right - 20.0f;
+        if (left < 0.0f) left = 0.0f;
+    }
+    if (bottom < 0.0f) {
+        bottom = 0.0f;
+        top = bottom + 20.0f;
+        if (top > (float)ph) top = (float)ph;
+    }
+
+    FPDF_ANNOTATION annot = FPDFPage_CreateAnnot(page, FPDF_ANNOT_TEXT);
+    if (!annot) {
+        FPDF_ClosePage(page);
+        return 0;
+    }
+
+    FS_RECTF rect;
+    rect.left = left;
+    rect.top = top;
+    rect.right = right;
+    rect.bottom = bottom;
+
+    int32_t ok = 1;
+    if (!FPDFAnnot_SetRect(annot, &rect)) ok = 0;
+    if (ok && !FPDFAnnot_SetColor(annot, FPDFANNOT_COLORTYPE_Color, (unsigned int)r, (unsigned int)g, (unsigned int)b, 255u)) ok = 0;
+    if (ok) {
+        (void)FPDFAnnot_SetFlags(annot, FPDF_ANNOT_FLAG_PRINT);
+        if (!set_annot_contents(annot, contents_utf8, contents_len)) ok = 0;
+    }
+
+    FPDFPage_CloseAnnot(annot);
+    FPDF_ClosePage(page);
+    return ok;
+}
+
+int32_t hoofy_pdf_save_copy(uint64_t handle, const uint8_t *out_path, size_t out_path_len) {
+    if (!handle || !out_path || out_path_len == 0) return 0;
+    HoofyPdfHandle *h = (HoofyPdfHandle *)(uintptr_t)handle;
+
+    char *cpath = (char *)malloc(out_path_len + 1u);
+    if (!cpath) return 0;
+    memcpy(cpath, out_path, out_path_len);
+    cpath[out_path_len] = '\0';
+
+    FILE *fp = fopen(cpath, "wb");
+    free(cpath);
+    if (!fp) return 0;
+
+    HoofyFileWrite fw;
+    memset(&fw, 0, sizeof(fw));
+    fw.base.version = 1;
+    fw.base.WriteBlock = hoofy_pdf_write_block;
+    fw.fp = fp;
+    fw.error = 0;
+
+    FPDF_BOOL saved = FPDF_SaveAsCopy(h->doc, &fw.base, FPDF_NO_INCREMENTAL);
+    int close_rc = fclose(fp);
+    return (saved && !fw.error && close_rc == 0) ? 1 : 0;
+}
+
+uint32_t hoofy_pdf_annot_count(uint64_t handle, uint32_t page_index) {
+    if (!handle) return 0u;
+    HoofyPdfHandle *h = (HoofyPdfHandle *)(uintptr_t)handle;
+    FPDF_PAGE page = FPDF_LoadPage(h->doc, (int)page_index);
+    if (!page) return 0u;
+    int count = FPDFPage_GetAnnotCount(page);
+    FPDF_ClosePage(page);
+    return count > 0 ? (uint32_t)count : 0u;
 }

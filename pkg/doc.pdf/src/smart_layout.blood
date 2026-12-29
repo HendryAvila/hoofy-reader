@@ -1,0 +1,682 @@
+/// Smart PDF layout utilities: auto margin crop, 2-column reading order, and reflow text mode.
+namespace hoofy.doc.pdf
+
+/// Pixel-space rectangle describing the detected content bounds within a rendered RGBA page.
+@derive(Copy, Eq, Show)
+pub struct CropBounds {
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+}
+
+/// Detected column flow of a PDF page from its extracted `TextQuad` line boxes.
+@derive(Copy, Eq, Show)
+pub enum PdfColumnMode {
+    SingleColumn,
+    TwoColumn,
+}
+
+priv fn abs_diff_u8(a: u8, b: u8) -> u32 {
+    if a >= b { (a - b).to_u32() } else { (b - a).to_u32() }
+}
+
+priv fn median4_u8(a: u8, b: u8, c: u8, d: u8) -> u8 {
+    let vals: Vec<u32> = [a.to_u32(), b.to_u32(), c.to_u32(), d.to_u32()]
+    vals.sort_by { (x: u32, y: u32) -> std.Ordering =>
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    }
+    ((vals[1u64] + vals[2u64]) / 2u32).to_u8()
+}
+
+priv fn sample_corner_rgb(rgba: [u8], width: u32, height: u32, x: u32, y: u32) -> (u8, u8, u8) {
+    let off = (y.to_u64() * width.to_u64() + x.to_u64()) * 4u64
+    (rgba[off], rgba[off + 1u64], rgba[off + 2u64])
+}
+
+/// Detect tight content bounding box over an RGBA8 page image, ignoring single-pixel noise.
+///
+/// Samples all four corners with a median filter per channel so archival paper (`#FCFAF5`),
+/// pure white (`#FFFFFF`), and dark-ink inverted (`#10100E`) backgrounds are handled cleanly.
+/// Returns the full page bounds when the image is blank or content already covers >95% of area.
+pub fn detect_content_bounds(rgba: [u8], width: u32, height: u32, pad_px: u32) -> CropBounds {
+    let full = CropBounds { x: 0u32, y: 0u32, w: width, h: height }
+    let w64 = width.to_u64()
+    let h64 = height.to_u64()
+    if width == 0u32 || height == 0u32 || rgba.len() < w64 * h64 * 4u64 {
+        return full
+    }
+
+    let c0 = sample_corner_rgb(rgba, width, height, 0u32, 0u32)
+    let c1 = sample_corner_rgb(rgba, width, height, width - 1u32, 0u32)
+    let c2 = sample_corner_rgb(rgba, width, height, 0u32, height - 1u32)
+    let c3 = sample_corner_rgb(rgba, width, height, width - 1u32, height - 1u32)
+
+    let bg_r = median4_u8(c0.0, c1.0, c2.0, c3.0)
+    let bg_g = median4_u8(c0.1, c1.1, c2.1, c3.1)
+    let bg_b = median4_u8(c0.2, c1.2, c2.2, c3.2)
+
+    let row_counts: Vec<u32> = Vec.with_capacity(h64)
+    for _y in 0..h64 { row_counts.push(0u32) }
+    let col_counts: Vec<u32> = Vec.with_capacity(w64)
+    for _x in 0..w64 { col_counts.push(0u32) }
+
+    for y in 0..height {
+        let row_base = y.to_u64() * w64 * 4u64
+        for x in 0..width {
+            let off = row_base + x.to_u64() * 4u64
+            let diff = abs_diff_u8(rgba[off], bg_r)
+                + abs_diff_u8(rgba[off + 1u64], bg_g)
+                + abs_diff_u8(rgba[off + 2u64], bg_b)
+            if diff > 28u32 {
+                row_counts[y.to_u64()] += 1u32
+                col_counts[x.to_u64()] += 1u32
+            }
+        }
+    }
+
+    let found_y = false
+    let min_y: u32 = 0u32
+    let max_y: u32 = 0u32
+    for y in 0..height {
+        if row_counts[y.to_u64()] >= 2u32 {
+            if !found_y {
+                min_y = y
+                found_y = true
+            }
+            max_y = y
+        }
+    }
+
+    let found_x = false
+    let min_x: u32 = 0u32
+    let max_x: u32 = 0u32
+    for x in 0..width {
+        if col_counts[x.to_u64()] >= 2u32 {
+            if !found_x {
+                min_x = x
+                found_x = true
+            }
+            max_x = x
+        }
+    }
+
+    if !found_x || !found_y {
+        return full
+    }
+
+    let pad64 = pad_px.to_u64()
+    let x0 = if min_x.to_u64() > pad64 { min_x.to_u64() - pad64 } else { 0u64 }
+    let y0 = if min_y.to_u64() > pad64 { min_y.to_u64() - pad64 } else { 0u64 }
+    let x1 = std.num.min<u64>(w64, max_x.to_u64() + 1u64 + pad64)
+    let y1 = std.num.min<u64>(h64, max_y.to_u64() + 1u64 + pad64)
+    let cw = x1 - x0
+    let ch = y1 - y0
+    if cw == 0u64 || ch == 0u64 {
+        return full
+    }
+
+    let total_area = w64 * h64
+    if cw * ch * 100u64 > total_area * 95u64 {
+        return full
+    }
+
+    CropBounds {
+        x: x0.to_u32()
+        y: y0.to_u32()
+        w: cw.to_u32()
+        h: ch.to_u32()
+    }
+}
+
+priv fn clone_quad(q: hoofy.doc.TextQuad) -> hoofy.doc.TextQuad {
+    hoofy.doc.TextQuad {
+        start_char: q.start_char
+        end_char: q.end_char
+        rect: q.rect
+        text: q.text.clone()
+    }
+}
+
+/// Crop excess margins from a rendered RGBA8 page and remap every `TextQuad.rect`
+/// into the cropped normalized coordinate space so highlights stay pixel-aligned.
+pub fn crop_rgba_page(pg: hoofy.doc.RenderedPage, pad_px: u32) -> hoofy.doc.RenderedPage {
+    let bounds = detect_content_bounds(pg.rgba.view_of(), pg.width, pg.height, pad_px)
+    if bounds.x == 0u32 && bounds.y == 0u32 && bounds.w == pg.width && bounds.h == pg.height {
+        let same_rgba: Vec<u8> = Vec.with_capacity(pg.rgba.len())
+        for i in 0..pg.rgba.len() { same_rgba.push(pg.rgba[i]) }
+        let same_quads: Vec<hoofy.doc.TextQuad> = Vec.with_capacity(pg.text_quads.len())
+        for i in 0..pg.text_quads.len() { same_quads.push(clone_quad(pg.text_quads[i])) }
+        return hoofy.doc.RenderedPage {
+            page_index: pg.page_index
+            width: pg.width
+            height: pg.height
+            rgba: move same_rgba
+            text_quads: move same_quads
+        }
+    }
+
+    let src_w = pg.width.to_u64()
+    let dst_w = bounds.w.to_u64()
+    let dst_h = bounds.h.to_u64()
+    let row_bytes = dst_w * 4u64
+    let out_rgba: Vec<u8> = Vec.with_capacity(row_bytes * dst_h)
+
+    for row in 0..dst_h {
+        let src_off = ((bounds.y.to_u64() + row) * src_w + bounds.x.to_u64()) * 4u64
+        for b in 0..row_bytes {
+            out_rgba.push(pg.rgba[src_off + b])
+        }
+    }
+
+    let fw = pg.width.to_f32()
+    let fh = pg.height.to_f32()
+    let bx = bounds.x.to_f32() / fw
+    let by = bounds.y.to_f32() / fh
+    let bw = bounds.w.to_f32() / fw
+    let bh = bounds.h.to_f32() / fh
+
+    let out_quads: Vec<hoofy.doc.TextQuad> = Vec.with_capacity(pg.text_quads.len())
+    for i in 0..pg.text_quads.len() {
+        let q = pg.text_quads[i]
+        let nx0 = (q.rect.x - bx) / bw
+        let ny0 = (q.rect.y - by) / bh
+        let nx1 = (q.rect.x + q.rect.w - bx) / bw
+        let ny1 = (q.rect.y + q.rect.h - by) / bh
+
+        let cx0 = std.num.clamp<f32>(nx0, 0.0, 1.0)
+        let cy0 = std.num.clamp<f32>(ny0, 0.0, 1.0)
+        let cx1 = std.num.clamp<f32>(nx1, cx0, 1.0)
+        let cy1 = std.num.clamp<f32>(ny1, cy0, 1.0)
+
+        out_quads.push(hoofy.doc.TextQuad {
+            start_char: q.start_char
+            end_char: q.end_char
+            rect: hoofy.core.NormRect { x: cx0, y: cy0, w: cx1 - cx0, h: cy1 - cy0 }
+            text: q.text.clone()
+        })
+    }
+
+    hoofy.doc.RenderedPage {
+        page_index: pg.page_index
+        width: bounds.w
+        height: bounds.h
+        rgba: move out_rgba
+        text_quads: move out_quads
+    }
+}
+
+priv fn is_left_col_rect(r: hoofy.core.NormRect) -> bool {
+    r.x + r.w <= 0.52 && r.x < 0.48
+}
+
+priv fn is_right_col_rect(r: hoofy.core.NormRect) -> bool {
+    r.x >= 0.48 && r.x + r.w > 0.52
+}
+
+priv fn cmp_quad_yx(a: hoofy.doc.TextQuad, b: hoofy.doc.TextQuad) -> std.Ordering {
+    if std.f32.abs(a.rect.y - b.rect.y) > 0.004 {
+        if a.rect.y < b.rect.y { return .Less } else { return .Greater }
+    }
+    if std.f32.abs(a.rect.x - b.rect.x) > 0.0001 {
+        if a.rect.x < b.rect.x { return .Less } else { return .Greater }
+    }
+    if a.start_char < b.start_char {
+        .Less
+    } else if a.start_char > b.start_char {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+/// Detect whether a page's `TextQuad` lines form a single-column or two-column layout.
+pub fn detect_pdf_columns(quads: [hoofy.doc.TextQuad]) -> PdfColumnMode {
+    let left_count: u32 = 0u32
+    let right_count: u32 = 0u32
+    let crossing_count: u32 = 0u32
+
+    for i in 0..quads.len() {
+        let q = quads[i]
+        if q.rect.w <= 0.0 || q.text.trim().is_empty() {
+            continue
+        }
+        let x0 = q.rect.x
+        let x1 = q.rect.x + q.rect.w
+        if is_left_col_rect(q.rect) {
+            left_count += 1u32
+        } else if is_right_col_rect(q.rect) {
+            right_count += 1u32
+        } else if x0 < 0.54 && x1 > 0.46 {
+            crossing_count += 1u32
+        }
+    }
+
+    let total = left_count + right_count + crossing_count
+    if total < 4u32 || left_count < 2u32 || right_count < 2u32 {
+        return .SingleColumn
+    }
+    if left_count * 100u32 >= total * 20u32
+        && right_count * 100u32 >= total * 20u32
+        && crossing_count * 100u32 <= total * 35u32
+    {
+        .TwoColumn
+    } else {
+        .SingleColumn
+    }
+}
+
+/// Order extracted `TextQuad`s into natural human reading flow.
+///
+/// For `TwoColumn` pages: full-width top headers first, then left column top-to-bottom,
+/// then right column top-to-bottom, then bottom footers. For `SingleColumn`: `(y, x)` order.
+pub fn order_quads_reading_flow(quads: [hoofy.doc.TextQuad]) -> Vec<hoofy.doc.TextQuad> {
+    let mode = detect_pdf_columns(quads)
+    match mode {
+        .SingleColumn => {
+            let out: Vec<hoofy.doc.TextQuad> = Vec.with_capacity(quads.len())
+            for i in 0..quads.len() { out.push(clone_quad(quads[i])) }
+            out.sort_by { (a: hoofy.doc.TextQuad, b: hoofy.doc.TextQuad) -> std.Ordering => cmp_quad_yx(a, b) }
+            out
+        }
+        .TwoColumn => {
+            let found_col = false
+            let first_col_y: f32 = 1.0
+            let last_col_bottom: f32 = 0.0
+            for i in 0..quads.len() {
+                let q = quads[i]
+                if q.rect.w <= 0.0 || q.text.trim().is_empty() { continue }
+                if is_left_col_rect(q.rect) || is_right_col_rect(q.rect) {
+                    if !found_col || q.rect.y < first_col_y {
+                        first_col_y = q.rect.y
+                        found_col = true
+                    }
+                    let bottom = q.rect.y + q.rect.h
+                    if bottom > last_col_bottom {
+                        last_col_bottom = bottom
+                    }
+                }
+            }
+
+            let headers: Vec<hoofy.doc.TextQuad> = []
+            let left_col: Vec<hoofy.doc.TextQuad> = []
+            let right_col: Vec<hoofy.doc.TextQuad> = []
+            let footers: Vec<hoofy.doc.TextQuad> = []
+
+            for i in 0..quads.len() {
+                let q = quads[i]
+                if q.rect.y < first_col_y && q.rect.w > 0.55 {
+                    headers.push(clone_quad(q))
+                } else if is_left_col_rect(q.rect) {
+                    left_col.push(clone_quad(q))
+                } else if is_right_col_rect(q.rect) {
+                    right_col.push(clone_quad(q))
+                } else if q.rect.y < first_col_y {
+                    headers.push(clone_quad(q))
+                } else {
+                    footers.push(clone_quad(q))
+                }
+            }
+
+            headers.sort_by { (a: hoofy.doc.TextQuad, b: hoofy.doc.TextQuad) -> std.Ordering => cmp_quad_yx(a, b) }
+            left_col.sort_by { (a: hoofy.doc.TextQuad, b: hoofy.doc.TextQuad) -> std.Ordering => cmp_quad_yx(a, b) }
+            right_col.sort_by { (a: hoofy.doc.TextQuad, b: hoofy.doc.TextQuad) -> std.Ordering => cmp_quad_yx(a, b) }
+            footers.sort_by { (a: hoofy.doc.TextQuad, b: hoofy.doc.TextQuad) -> std.Ordering => cmp_quad_yx(a, b) }
+
+            let out: Vec<hoofy.doc.TextQuad> = Vec.with_capacity(quads.len())
+            for i in 0..headers.len() { out.push(clone_quad(headers[i])) }
+            for i in 0..left_col.len() { out.push(clone_quad(left_col[i])) }
+            for i in 0..right_col.len() { out.push(clone_quad(right_col[i])) }
+            for i in 0..footers.len() { out.push(clone_quad(footers[i])) }
+            out
+        }
+    }
+}
+
+priv fn is_ascii_lower(b: u8) -> bool {
+    b >= 97u8 && b <= 122u8
+}
+
+priv fn ends_with_sentence_punct(s: str) -> bool {
+    let t = s.trim()
+    if t.is_empty() { return false }
+    let last = t.byte(t.len() - 1u64)
+    last == 46u8 || last == 44u8 || last == 59u8 || last == 58u8 || last == 33u8 || last == 63u8
+}
+
+priv fn join_reflow_line(acc: str, next: str) -> str {
+    let a = acc.trim()
+    let b = next.trim()
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    // De-hyphenate wrapped words when a line ends with "word-" and the next starts lowercase.
+    if a.len() >= 2u64
+        && a.byte(a.len() - 1u64) == 45u8
+        && a.byte(a.len() - 2u64) != 32u8
+        && is_ascii_lower(b.byte(0u64))
+    {
+        return "${a[0u64..(a.len() - 1u64)]}$b"
+    }
+    "$a $b"
+}
+
+priv fn median_line_height(quads: [hoofy.doc.TextQuad]) -> f32 {
+    let hs: Vec<f32> = []
+    for i in 0..quads.len() {
+        let h = quads[i].rect.h
+        if h > 0.0 && !quads[i].text.trim().is_empty() {
+            hs.push(h)
+        }
+    }
+    if hs.is_empty() { return 0.015 }
+    hs.sort_by { (a: f32, b: f32) -> std.Ordering =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    hs[hs.len() / 2u64]
+}
+
+priv fn should_join_lines(prev_rect: hoofy.core.NormRect, cur_rect: hoofy.core.NormRect, two_col: bool) -> bool {
+    let prev_h = if prev_rect.h > 0.0 { prev_rect.h } else { 0.015 }
+    // Never join across a column jump or upward reset.
+    if cur_rect.y < prev_rect.y - prev_h * 0.5 {
+        return false
+    }
+    if two_col && is_left_col_rect(prev_rect) && is_right_col_rect(cur_rect) {
+        return false
+    }
+    if two_col && prev_rect.w > 0.55 && cur_rect.w <= 0.55 {
+        return false
+    }
+    if two_col && prev_rect.w <= 0.55 && cur_rect.w > 0.55 {
+        return false
+    }
+    let gap = cur_rect.y - (prev_rect.y + prev_h)
+    gap <= prev_h * 1.6
+}
+
+/// Convert extracted PDF `TextQuad`s into a clean `ReflowChapter` for reflow text reading mode.
+///
+/// Reorders lines with `order_quads_reading_flow`, groups adjacent lines separated by small
+/// vertical gaps (`<= 1.6 * line_h`) into cohesive `Paragraph` blocks, and promotes larger-font
+/// or short standalone lines to `Heading { level: 2 }`.
+pub fn pdf_quads_to_reflow_chapter(
+    page_index: u32,
+    title: str,
+    quads: [hoofy.doc.TextQuad],
+) -> hoofy.doc.ReflowChapter {
+    let two_col = match detect_pdf_columns(quads) {
+        .TwoColumn => true
+        .SingleColumn => false
+    }
+    let ordered = order_quads_reading_flow(quads)
+    let clean: Vec<hoofy.doc.TextQuad> = []
+    for i in 0..ordered.len() {
+        let t = ordered[i].text.trim()
+        if !t.is_empty() {
+            clean.push(hoofy.doc.TextQuad {
+                start_char: ordered[i].start_char
+                end_char: ordered[i].end_char
+                rect: ordered[i].rect
+                text: t
+            })
+        }
+    }
+
+    let blocks: Vec<hoofy.doc.ReflowBlock> = []
+    if clean.is_empty() {
+        return hoofy.doc.ReflowChapter {
+            spine_index: page_index
+            title: title.clone()
+            blocks: move blocks
+        }
+    }
+
+    let body_h = median_line_height(clean.view_of())
+    let heading_h_threshold = body_h * 1.25
+
+    let i: u64 = 0u64
+    let n = clean.len()
+    let next_block_idx: u32 = 0u32
+
+    while i < n {
+        let first_rect = clean[i].rect
+        let is_large = first_rect.h >= heading_h_threshold
+        let text = clean[i].text.clone()
+        let line_count: u32 = 1u32
+        let prev_rect = first_rect
+        let j = i + 1u64
+
+        while j < n {
+            let cur_rect = clean[j].rect
+            let cur_large = cur_rect.h >= heading_h_threshold
+            if cur_large != is_large {
+                break
+            }
+            if !should_join_lines(prev_rect, cur_rect, two_col) {
+                break
+            }
+            text = join_reflow_line(text, clean[j].text)
+            line_count += 1u32
+            prev_rect = cur_rect
+            j += 1u64
+        }
+
+        let is_short_standalone = line_count == 1u32
+            && text.len() <= 64u64
+            && !ends_with_sentence_punct(text)
+            && !two_col_body_pair(prev_rect, clean.view_of(), j)
+        let kind: hoofy.doc.ReflowBlockKind = if is_large || is_short_standalone {
+            .Heading { level: 2u8 }
+        } else {
+            .Paragraph
+        }
+
+        blocks.push(hoofy.doc.ReflowBlock {
+            block_index: next_block_idx
+            kind
+            text
+        })
+        next_block_idx += 1u32
+        i = j
+    }
+
+    hoofy.doc.ReflowChapter {
+        spine_index: page_index
+        title: title.clone()
+        blocks: move blocks
+    }
+}
+
+priv fn two_col_body_pair(cur_rect: hoofy.core.NormRect, all: [hoofy.doc.TextQuad], next_i: u64) -> bool {
+    if next_i >= all.len() { return false }
+    let nxt_rect = all[next_i].rect
+    let cur_h = if cur_rect.h > 0.0 { cur_rect.h } else { 0.015 }
+    std.f32.abs(nxt_rect.y - cur_rect.y) <= cur_h * 0.5 && nxt_rect.h == cur_rect.h
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+priv fn make_test_canvas(
+    w: u32,
+    h: u32,
+    bg_r: u8,
+    bg_g: u8,
+    bg_b: u8,
+) -> Vec<u8> {
+    let n = w.to_u64() * h.to_u64()
+    let rgba: Vec<u8> = Vec.with_capacity(n * 4u64)
+    for _i in 0..n {
+        rgba.push(bg_r)
+        rgba.push(bg_g)
+        rgba.push(bg_b)
+        rgba.push(255u8)
+    }
+    rgba
+}
+
+priv fn paint_rect(
+    mut rgba: Vec<u8>,
+    w: u32,
+    rx: u32,
+    ry: u32,
+    rw: u32,
+    rh: u32,
+    r: u8,
+    g: u8,
+    b: u8,
+) {
+    for y in ry..(ry + rh) {
+        for x in rx..(rx + rw) {
+            let off = (y.to_u64() * w.to_u64() + x.to_u64()) * 4u64
+            rgba[off] = r
+            rgba[off + 1u64] = g
+            rgba[off + 2u64] = b
+            rgba[off + 3u64] = 255u8
+        }
+    }
+}
+
+priv fn make_quad(start: u32, x: f32, y: f32, w: f32, h: f32, text: str) -> hoofy.doc.TextQuad {
+    hoofy.doc.TextQuad {
+        start_char: start
+        end_char: start + text.len().to_u32()
+        rect: hoofy.core.NormRect { x, y, w, h }
+        text: text.clone()
+    }
+}
+
+priv fn approx_eq(a: f32, b: f32, eps: f32) -> bool {
+    std.f32.abs(a - b) <= eps
+}
+
+test "detect_content_bounds and crop_rgba_page crop light paper and remap TextQuads" {
+    let w: u32 = 100u32
+    let h: u32 = 100u32
+    // Archival paper #FCFAF5
+    let rgba = make_test_canvas(w, h, 252u8, 250u8, 245u8)
+    // Dark ink content box at [20..80, 30..70]
+    paint_rect(mut rgba, w, 20u32, 30u32, 60u32, 40u32, 20u8, 20u8, 18u8)
+    // Single-pixel noise specks in margin must be ignored
+    paint_rect(mut rgba, w, 5u32, 5u32, 1u32, 1u32, 0u8, 0u8, 0u8)
+    paint_rect(mut rgba, w, 95u32, 95u32, 1u32, 1u32, 0u8, 0u8, 0u8)
+
+    let bounds = detect_content_bounds(rgba.view_of(), w, h, 5u32)
+    assert bounds == CropBounds { x: 15u32, y: 25u32, w: 70u32, h: 50u32 }
+
+    // Text quad covering [0.20..0.80, 0.30..0.70] maps inside cropped [15..85, 25..75]
+    let q = make_quad(0u32, 0.20, 0.30, 0.60, 0.40, "Body block")
+    let pg = hoofy.doc.RenderedPage {
+        page_index: 0u32
+        width: w
+        height: h
+        rgba: move rgba
+        text_quads: [q]
+    }
+    let cropped = crop_rgba_page(pg, 5u32)
+    assert cropped.width == 70u32
+    assert cropped.height == 50u32
+    assert cropped.rgba.len() == 70u64 * 50u64 * 4u64
+    assert cropped.text_quads.len() == 1u64
+
+    let rq = cropped.text_quads[0u64].rect
+    assert approx_eq(rq.x, 5.0 / 70.0, 0.001)
+    assert approx_eq(rq.y, 5.0 / 50.0, 0.001)
+    assert approx_eq(rq.w, 60.0 / 70.0, 0.001)
+    assert approx_eq(rq.h, 40.0 / 50.0, 0.001)
+}
+
+test "detect_content_bounds handles dark-ink inverted pages and blank/full pages" {
+    let w: u32 = 100u32
+    let h: u32 = 80u32
+    // Dark-ink inverted paper #10100E
+    let dark = make_test_canvas(w, h, 16u8, 16u8, 14u8)
+    paint_rect(mut dark, w, 25u32, 20u32, 50u32, 40u32, 238u8, 236u8, 230u8)
+    let dark_bounds = detect_content_bounds(dark.view_of(), w, h, 2u32)
+    assert dark_bounds == CropBounds { x: 23u32, y: 18u32, w: 54u32, h: 44u32 }
+
+    // Blank page returns full bounds
+    let blank = make_test_canvas(w, h, 255u8, 255u8, 255u8)
+    assert detect_content_bounds(blank.view_of(), w, h, 4u32) == CropBounds { x: 0u32, y: 0u32, w, h }
+
+    // Page already covered >95% returns full bounds
+    let full = make_test_canvas(w, h, 255u8, 255u8, 255u8)
+    paint_rect(mut full, w, 1u32, 1u32, 98u32, 78u32, 20u8, 20u8, 20u8)
+    assert detect_content_bounds(full.view_of(), w, h, 2u32) == CropBounds { x: 0u32, y: 0u32, w, h }
+}
+
+test "detect_pdf_columns and order_quads_reading_flow order two-column pages" {
+    let quads: Vec<hoofy.doc.TextQuad> = [
+        // Scrambled input order to verify full reordering
+        make_quad(40u32, 0.52, 0.30, 0.40, 0.02, "Right line 2"),
+        make_quad(20u32, 0.08, 0.30, 0.40, 0.02, "Left line 2"),
+        make_quad(60u32, 0.10, 0.90, 0.80, 0.02, "Footer"),
+        make_quad(30u32, 0.52, 0.24, 0.40, 0.02, "Right line 1"),
+        make_quad(0u32, 0.10, 0.08, 0.80, 0.04, "Paper Title"),
+        make_quad(10u32, 0.08, 0.24, 0.40, 0.02, "Left line 1"),
+    ]
+
+    assert detect_pdf_columns(quads.view_of()) == .TwoColumn
+    let ordered = order_quads_reading_flow(quads.view_of())
+    assert ordered.len() == 6u64
+    assert ordered[0u64].text == "Paper Title"
+    assert ordered[1u64].text == "Left line 1"
+    assert ordered[2u64].text == "Left line 2"
+    assert ordered[3u64].text == "Right line 1"
+    assert ordered[4u64].text == "Right line 2"
+    assert ordered[5u64].text == "Footer"
+}
+
+test "pdf_quads_to_reflow_chapter detects single-column headings and groups paragraphs" {
+    let quads: Vec<hoofy.doc.TextQuad> = [
+        make_quad(0u32, 0.10, 0.10, 0.60, 0.04, "Chapter One"),
+        make_quad(12u32, 0.10, 0.20, 0.80, 0.02, "First line of the open-"),
+        make_quad(35u32, 0.10, 0.23, 0.78, 0.02, "ing paragraph here."),
+        // Large gap (> 1.6 * 0.02 = 0.032) starts a new block
+        make_quad(60u32, 0.10, 0.31, 0.30, 0.02, "Key Concepts"),
+        make_quad(80u32, 0.10, 0.39, 0.80, 0.02, "Second paragraph line one."),
+        make_quad(110u32, 0.10, 0.42, 0.75, 0.02, "Second paragraph line two."),
+    ]
+
+    assert detect_pdf_columns(quads.view_of()) == .SingleColumn
+    let ch = pdf_quads_to_reflow_chapter(3u32, "Sample Page", quads.view_of())
+    assert ch.spine_index == 3u32
+    assert ch.title == "Sample Page"
+    assert ch.blocks.len() == 4u64
+
+    assert ch.blocks[0u64].block_index == 0u32
+    assert ch.blocks[0u64].kind == .Heading { level: 2u8 }
+    assert ch.blocks[0u64].text == "Chapter One"
+
+    assert ch.blocks[1u64].block_index == 1u32
+    assert ch.blocks[1u64].kind == .Paragraph
+    assert ch.blocks[1u64].text == "First line of the opening paragraph here."
+
+    assert ch.blocks[2u64].block_index == 2u32
+    assert ch.blocks[2u64].kind == .Heading { level: 2u8 }
+    assert ch.blocks[2u64].text == "Key Concepts"
+
+    assert ch.blocks[3u64].block_index == 3u32
+    assert ch.blocks[3u64].kind == .Paragraph
+    assert ch.blocks[3u64].text == "Second paragraph line one. Second paragraph line two."
+}
+
+test "pdf_quads_to_reflow_chapter keeps two-column paragraphs separated across gutter" {
+    let quads: Vec<hoofy.doc.TextQuad> = [
+        make_quad(0u32, 0.10, 0.08, 0.80, 0.035, "Two Column Study"),
+        make_quad(20u32, 0.08, 0.20, 0.40, 0.02, "Left paragraph line one."),
+        make_quad(45u32, 0.08, 0.23, 0.40, 0.02, "Left paragraph line two."),
+        make_quad(70u32, 0.52, 0.20, 0.40, 0.02, "Right paragraph line one."),
+        make_quad(95u32, 0.52, 0.23, 0.40, 0.02, "Right paragraph line two."),
+    ]
+
+    let ch = pdf_quads_to_reflow_chapter(0u32, "Two Col", quads.view_of())
+    assert ch.blocks.len() == 3u64
+    assert ch.blocks[0u64].kind == .Heading { level: 2u8 }
+    assert ch.blocks[0u64].text == "Two Column Study"
+    assert ch.blocks[1u64].kind == .Paragraph
+    assert ch.blocks[1u64].text == "Left paragraph line one. Left paragraph line two."
+    assert ch.blocks[2u64].kind == .Paragraph
+    assert ch.blocks[2u64].text == "Right paragraph line one. Right paragraph line two."
+}
