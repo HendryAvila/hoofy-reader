@@ -1,0 +1,290 @@
+/// 1-click offline OCR engine for manga speech bubbles and PDF diagrams.
+/// Invokes local CLI tools (`manga_ocr` optional for Japanese, `tesseract` primary/fallback)
+/// strictly via argv arrays (never via a shell).
+namespace hoofy.platform
+
+/// OCR language preset for offline recognition.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum OcrLang {
+    Spanish,
+    English,
+    Japanese,
+    Auto,
+}
+
+/// Tesseract `-l` language pack code.
+pub fn OcrLang.tesseract_code(l: OcrLang) -> str {
+    match l {
+        .Spanish => "spa"
+        .English => "eng"
+        .Japanese => "jpn"
+        .Auto => "eng+spa"
+    }
+}
+
+/// Human-readable UI label for the OCR language selector.
+pub fn OcrLang.label(l: OcrLang) -> str {
+    match l {
+        .Spanish => "Español"
+        .English => "English"
+        .Japanese => "日本語"
+        .Auto => "Auto (EN+ES)"
+    }
+}
+
+/// Cycle to the next OCR language preset.
+pub fn OcrLang.next(l: OcrLang) -> OcrLang {
+    match l {
+        .Spanish => .English
+        .English => .Japanese
+        .Japanese => .Auto
+        .Auto => .Spanish
+    }
+}
+
+/// Cleaned offline OCR output returned to the reader UI.
+@derive(Eq, std.Json)
+pub struct OcrResult {
+    pub text: str
+    pub engine: str
+    pub lang: str
+}
+
+priv fn is_ascii_control_to_strip(b: u8) -> bool {
+    (b < 32u8 && b != 9u8 && b != 10u8 && b != 13u8) || b == 127u8
+}
+
+/// Normalize CRLF, strip stray control characters (including form-feed),
+/// trim trailing horizontal whitespace on each line, strip outer blank lines,
+/// and collapse runs of 2+ blank lines to a single blank line while preserving
+/// multi-line speech bubbles and paragraph breaks.
+pub fn clean_ocr_text(raw: str) -> str {
+    let n = raw.len()
+    if n == 0u64 {
+        return ""
+    }
+
+    let out = std.bytes.Bytes.with_capacity(n)
+    let line = std.bytes.Bytes.with_capacity(64u64)
+    let pending_blanks: u64 = 0u64
+    let emitted_any = false
+    let i: u64 = 0u64
+
+    while i <= n {
+        let at_end = i == n
+        let is_nl = false
+        if !at_end {
+            let b = raw.byte(i)
+            if b == 13u8 {
+                if i + 1u64 < n && raw.byte(i + 1u64) == 10u8 {
+                    i += 1u64
+                }
+                is_nl = true
+            } else if b == 10u8 {
+                is_nl = true
+            } else if is_ascii_control_to_strip(b) {
+                i += 1u64
+                continue
+            } else {
+                line.push_byte(b)
+                i += 1u64
+                continue
+            }
+        }
+
+        if at_end || is_nl {
+            let line_end = line.len()
+            while line_end > 0u64 {
+                let last = line.byte(line_end - 1u64)
+                if last == 32u8 || last == 9u8 {
+                    line_end -= 1u64
+                } else {
+                    break
+                }
+            }
+
+            if line_end == 0u64 {
+                if emitted_any {
+                    pending_blanks += 1u64
+                }
+            } else {
+                if emitted_any {
+                    out.push_byte(10u8)
+                    if pending_blanks > 0u64 {
+                        out.push_byte(10u8)
+                    }
+                }
+                for j in 0u64..line_end {
+                    out.push_byte(line.byte(j))
+                }
+                emitted_any = true
+                pending_blanks = 0u64
+            }
+
+            line.clear()
+            if at_end {
+                break
+            }
+            i += 1u64
+        }
+    }
+
+    if !emitted_any {
+        return ""
+    }
+    out.to_str() catch { std.Malformed { .. } => raw.trim() }
+}
+
+priv fn is_safe_image_path(image_path: str) -> bool {
+    let trimmed = image_path.trim()
+    !trimmed.is_empty() && !trimmed.starts_with("-")
+}
+
+/// Run offline OCR on an existing image file using local CLI engines.
+/// Strictly argv-based (never invokes a shell).
+///
+/// For `OcrLang.Japanese`, attempts optional `manga_ocr` first when installed,
+/// then falls back to `tesseract <path> stdout -l jpn --psm 6`.
+/// If `tesseract` fails with a non-zero exit (for example a missing language pack),
+/// falls back cleanly to `tesseract <path> stdout --psm 6` (default `eng`).
+pub fn run_offline_ocr_on_image(
+    image_path: str,
+    lang: OcrLang,
+) -> Option<OcrResult> needs { std.sys.Fs, std.sys.Process } {
+    if !is_safe_image_path(image_path) {
+        return .None
+    }
+    let exists = std.sys.Fs.exists(image_path) ?? false
+    if !exists {
+        return .None
+    }
+
+    if lang == .Japanese {
+        let mcmd = std.sys.command("manga_ocr")
+        std.sys.arg(mut mcmd, image_path)
+        let _ = try {
+            let res = std.sys.Process.run(mcmd)?
+            let cleaned = clean_ocr_text(res.stdout)
+            if !cleaned.is_empty() {
+                return .Some(OcrResult {
+                    text: cleaned,
+                    engine: "manga_ocr",
+                    lang: "jpn"
+                })
+            }
+            false
+        } catch { _ => false }
+    }
+
+    let code = OcrLang.tesseract_code(lang)
+    let tcmd = std.sys.command("tesseract")
+    std.sys.arg(mut tcmd, image_path)
+    std.sys.arg(mut tcmd, "stdout")
+    std.sys.arg(mut tcmd, "-l")
+    std.sys.arg(mut tcmd, code)
+    std.sys.arg(mut tcmd, "--psm")
+    std.sys.arg(mut tcmd, "6")
+    let _ = try {
+        let res = std.sys.Process.run(tcmd)?
+        let cleaned = clean_ocr_text(res.stdout)
+        if !cleaned.is_empty() {
+            return .Some(OcrResult {
+                text: cleaned,
+                engine: "tesseract",
+                lang: code
+            })
+        }
+        return .None
+    } catch { _ => false }
+
+    if lang != .English {
+        let fcmd = std.sys.command("tesseract")
+        std.sys.arg(mut fcmd, image_path)
+        std.sys.arg(mut fcmd, "stdout")
+        std.sys.arg(mut fcmd, "--psm")
+        std.sys.arg(mut fcmd, "6")
+        let _ = try {
+            let res = std.sys.Process.run(fcmd)?
+            let cleaned = clean_ocr_text(res.stdout)
+            if !cleaned.is_empty() {
+                return .Some(OcrResult {
+                    text: cleaned,
+                    engine: "tesseract",
+                    lang: "eng"
+                })
+            }
+            false
+        } catch { _ => false }
+    }
+
+    .None
+}
+
+/// Detect whether a local offline OCR engine (`tesseract`) is available on PATH.
+pub fn detect_available_ocr_engine() -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("tesseract")
+    std.sys.arg(mut cmd, "--version")
+    let _ = try {
+        let res = std.sys.Process.run(cmd)?
+        let out_low = hoofy.core.to_ascii_lower(res.stdout)
+        let err_low = hoofy.core.to_ascii_lower(res.stderr)
+        if out_low.contains("tesseract") || err_low.contains("tesseract") {
+            return .Some("tesseract")
+        }
+        false
+    } catch { _ => false }
+    .None
+}
+
+test "OcrLang codes, labels, and cycling cover all variants" {
+    assert OcrLang.tesseract_code(.Spanish) == "spa"
+    assert OcrLang.tesseract_code(.English) == "eng"
+    assert OcrLang.tesseract_code(.Japanese) == "jpn"
+    assert OcrLang.tesseract_code(.Auto) == "eng+spa"
+
+    assert OcrLang.label(.Spanish) == "Español"
+    assert OcrLang.label(.English) == "English"
+    assert OcrLang.label(.Japanese) == "日本語"
+    assert OcrLang.label(.Auto) == "Auto (EN+ES)"
+
+    assert OcrLang.next(.Spanish) == .English
+    assert OcrLang.next(.English) == .Japanese
+    assert OcrLang.next(.Japanese) == .Auto
+    assert OcrLang.next(.Auto) == .Spanish
+}
+
+test "clean_ocr_text normalizes CRLF, control chars, trailing spaces, and blank lines" {
+    assert clean_ocr_text("") == ""
+    assert clean_ocr_text("\r\n   \r\n\t\x0c\r\n") == ""
+
+    let raw = "\r\n\r\n¡Hola!\x07  \r\n¿Cómo estás?\t \r\n\r\n\r\n\r\nSegundo globo  \r\n   \r\n\x0c\r\n"
+    let cleaned = clean_ocr_text(raw)
+    assert cleaned == "¡Hola!\n¿Cómo estás?\n\nSegundo globo"
+
+    let jp = "こんにちは\x0c\r\n世界  \n\n\n次"
+    assert clean_ocr_text(jp) == "こんにちは\n世界\n\n次"
+}
+
+test "run_offline_ocr_on_image rejects unsafe paths and handles missing files and Process.Test gracefully" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        // Security: reject empty, whitespace, and leading-dash arguments
+        assert run_offline_ocr_on_image("", .English) is .None
+        assert run_offline_ocr_on_image("   ", .English) is .None
+        assert run_offline_ocr_on_image("-flag.png", .English) is .None
+        assert run_offline_ocr_on_image("  --psm", .Spanish) is .None
+
+        // Missing file returns .None cleanly without invoking external tools
+        assert run_offline_ocr_on_image("/virtual/does-not-exist.png", .English) is .None
+
+        // Existing file under Process.Test degrades gracefully to .None
+        std.sys.Fs.make_dir_all("/virtual/manga")?
+        std.sys.write_text("/virtual/manga/bubble.png", "fake-png-bytes")?
+        assert run_offline_ocr_on_image("/virtual/manga/bubble.png", .Spanish) is .None
+        assert run_offline_ocr_on_image("/virtual/manga/bubble.png", .Japanese) is .None
+        assert run_offline_ocr_on_image("/virtual/manga/bubble.png", .English) is .None
+        assert run_offline_ocr_on_image("/virtual/manga/bubble.png", .Auto) is .None
+
+        // Availability probe degrades gracefully under Process.Test
+        assert detect_available_ocr_engine() is .None
+    }
+}
