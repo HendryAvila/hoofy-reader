@@ -1,0 +1,327 @@
+/// In-book search for reflowable chapters (EPUB/MOBI) and PDF text quads.
+namespace hoofy.doc
+
+/// One in-book search match with chapter/page context and a UTF-8 safe snippet.
+@derive(Eq, std.Json)
+pub struct SearchHit {
+    pub spine_index: u32
+    pub block_index: u32
+    pub match_byte: u32
+    pub match_len: u32
+    pub chapter_title: str
+    pub snippet: str
+}
+
+priv fn ascii_lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+priv fn is_utf8_continuation(b: u8) -> bool {
+    (b & 0xC0u8) == 0x80u8
+}
+
+/// Find the next byte offset at or after `from` where `needle_lower` matches `haystack`
+/// using ASCII case-insensitive comparison. Returns `None` if not found.
+priv fn find_ci_ascii(haystack: str, needle_lower: str, from: u64) -> Option<u64> {
+    let hlen = haystack.len()
+    let nlen = needle_lower.len()
+    if nlen == 0u64 || from + nlen > hlen {
+        return .None
+    }
+    let last = hlen - nlen
+    let i = from
+    while i <= last {
+        let j: u64 = 0u64
+        let matched = true
+        while j < nlen {
+            if ascii_lower_byte(haystack.byte(i + j)) != needle_lower.byte(j) {
+                matched = false
+                break
+            }
+            j += 1u64
+        }
+        if matched {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Build a single-line UTF-8 safe context snippet with `±radius` bytes around the match.
+priv fn build_snippet(text: str, match_start: u64, match_len: u64, radius: u64) -> str {
+    let n = text.len()
+    if n == 0u64 {
+        return ""
+    }
+    let ms = std.num.min<u64>(match_start, n)
+    let me = std.num.min<u64>(ms + match_len, n)
+
+    let start: u64 = if ms > radius { ms - radius } else { 0u64 }
+    while start < ms && is_utf8_continuation(text.byte(start)) {
+        start += 1u64
+    }
+
+    let end: u64 = std.num.min<u64>(n, me + radius)
+    while end > me && end < n && is_utf8_continuation(text.byte(end)) {
+        end -= 1u64
+    }
+
+    let raw = text[start..end].clone()
+    let clean = std.bytes.Bytes.with_capacity(raw.len() + 8u64)
+    let prev_space = true
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let is_ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if is_ws {
+            if !prev_space {
+                clean.push_byte(32u8)
+                prev_space = true
+            }
+        } else {
+            clean.push_byte(b)
+            prev_space = false
+        }
+    }
+    let body = (clean.to_str() catch { std.Malformed { .. } => raw }).trim()
+    let prefix = if start > 0u64 { "…" } else { "" }
+    let suffix = if end < n { "…" } else { "" }
+    "${prefix}${body}${suffix}"
+}
+
+/// Case-insensitive ASCII search across all non-Image blocks of reflowable chapters.
+/// Builds UTF-8 safe context snippets (±48 bytes around each match with `…` truncation).
+/// Returns an empty vector for blank queries or when `max_hits == 0`.
+pub fn search_reflow_chapters(chapters: [ReflowChapter], query: str, max_hits: u64) -> Vec<SearchHit> {
+    let hits: Vec<SearchHit> = []
+    let trimmed = query.trim()
+    if trimmed.is_empty() || max_hits == 0u64 {
+        return hits
+    }
+    let needle = hoofy.core.to_ascii_lower(trimmed)
+    let nlen = needle.len()
+    let nlen_u32 = nlen.to_u32()
+
+    for ch in chapters {
+        for blk in ch.blocks {
+            if blk.kind == .Image {
+                continue
+            }
+            let pos: u64 = 0u64
+            while hits.len() < max_hits {
+                match find_ci_ascii(blk.text, needle, pos) {
+                    .Some(m) => {
+                        hits.push(SearchHit {
+                            spine_index: ch.spine_index
+                            block_index: blk.block_index
+                            match_byte: m.to_u32()
+                            match_len: nlen_u32
+                            chapter_title: ch.title.clone()
+                            snippet: build_snippet(blk.text, m, nlen, 48u64)
+                        })
+                        pos = m + nlen
+                    }
+                    .None => break
+                }
+            }
+            if hits.len() >= max_hits {
+                return hits
+            }
+        }
+    }
+    hits
+}
+
+/// Case-insensitive ASCII search over a PDF page's `TextQuad` runs.
+pub fn search_text_quads(page_index: u32, quads: [TextQuad], query: str) -> Vec<SearchHit> {
+    let hits: Vec<SearchHit> = []
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        return hits
+    }
+    let needle = hoofy.core.to_ascii_lower(trimmed)
+    let nlen = needle.len()
+    let nlen_u32 = nlen.to_u32()
+    let page_label = hoofy.core.format_page_location(page_index, 0u32)
+
+    let qi: u64 = 0u64
+    for q in quads {
+        let pos: u64 = 0u64
+        while true {
+            match find_ci_ascii(q.text, needle, pos) {
+                .Some(m) => {
+                    hits.push(SearchHit {
+                        spine_index: page_index
+                        block_index: qi.to_u32()
+                        match_byte: m.to_u32()
+                        match_len: nlen_u32
+                        chapter_title: page_label.clone()
+                        snippet: build_snippet(q.text, m, nlen, 48u64)
+                    })
+                    pos = m + nlen
+                }
+                .None => break
+            }
+        }
+        qi += 1u64
+    }
+    hits
+}
+
+/// Wrap-around navigation index helper for cycling forward/backward through search hits.
+pub fn next_hit_index(current: u64, total: u64, forward: bool) -> u64 {
+    if total == 0u64 {
+        return 0u64
+    }
+    let cur = current % total
+    if forward {
+        (cur + 1u64) % total
+    } else if cur == 0u64 {
+        total - 1u64
+    } else {
+        cur - 1u64
+    }
+}
+
+test "search_reflow_chapters finds case-insensitive hits across chapters and skips images" {
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Capítulo I"
+            blocks: [
+                ReflowBlock {
+                    block_index: 0u32
+                    kind: .Heading { level: 1u8 }
+                    text: "La Biblioteca Infinita"
+                }
+                ReflowBlock {
+                    block_index: 1u32
+                    kind: .Image
+                    text: "biblioteca oculta en alt text"
+                }
+                ReflowBlock {
+                    block_index: 2u32
+                    kind: .Paragraph
+                    text: "Algunos buscan la BIBLIOTECA total."
+                }
+            ]
+        }
+        ReflowChapter {
+            spine_index: 1u32
+            title: "Capítulo II"
+            blocks: [
+                ReflowBlock {
+                    block_index: 0u32
+                    kind: .Paragraph
+                    text: "En cada biblioteca hay un catálogo."
+                }
+            ]
+        }
+    ]
+
+    let empty = search_reflow_chapters(chapters.view_of(), "   ", 10u64)
+    assert empty.len() == 0u64
+
+    let hits = search_reflow_chapters(chapters.view_of(), "biblioteca", 10u64)
+    assert hits.len() == 3u64
+    assert hits[0].spine_index == 0u32
+    assert hits[0].block_index == 0u32
+    assert hits[0].chapter_title == "Capítulo I"
+    assert hits[0].match_byte == 3u32
+    assert hits[0].match_len == 10u32
+    assert hits[1].spine_index == 0u32
+    assert hits[1].block_index == 2u32
+    assert hits[2].spine_index == 1u32
+    assert hits[2].block_index == 0u32
+    assert hits[2].chapter_title == "Capítulo II"
+
+    let capped = search_reflow_chapters(chapters.view_of(), "biblioteca", 2u64)
+    assert capped.len() == 2u64
+}
+
+test "search_reflow_chapters snippet stays UTF-8 safe with ellipsis truncation" {
+    let long_prefix = "áéíóú áéíóú áéíóú áéíóú áéíóú áéíóú áéíóú áéíóú áéíóú "
+    let long_suffix = " —más texto con acentos ñáéíóú— y todavía más contenido después."
+    let text = "${long_prefix}Hexágono${long_suffix}"
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 2u32
+            title: "Hexágonos"
+            blocks: [
+                ReflowBlock {
+                    block_index: 5u32
+                    kind: .Paragraph
+                    text: text
+                }
+            ]
+        }
+    ]
+    let hits = search_reflow_chapters(chapters.view_of(), "HEXágono", 5u64)
+    assert hits.len() == 1u64
+    assert hits[0].snippet.starts_with("…")
+    assert hits[0].snippet.ends_with("…")
+    assert hits[0].snippet.contains("Hexágono")
+    // Verify snippet bytes are valid UTF-8 by round-tripping
+    let s = hits[0].snippet.clone()
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { b.push_byte(s.byte(i)) }
+    let ok = try { let _ = b.to_str()?; true } catch { std.Malformed { .. } => false }
+    assert ok
+}
+
+test "search_reflow_chapters finds multiple matches in the same block" {
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Repeat"
+            blocks: [
+                ReflowBlock {
+                    block_index: 0u32
+                    kind: .Paragraph
+                    text: "index one, INDEX two, inDeX three"
+                }
+            ]
+        }
+    ]
+    let hits = search_reflow_chapters(chapters.view_of(), "index", 10u64)
+    assert hits.len() == 3u64
+    assert hits[0].match_byte == 0u32
+    assert hits[1].match_byte == 11u32
+    assert hits[2].match_byte == 22u32
+}
+
+test "search_text_quads matches PDF page lines case-insensitively" {
+    let quads: Vec<TextQuad> = [
+        TextQuad {
+            start_char: 0u32
+            end_char: 25u32
+            rect: hoofy.core.NormRect { x: 0.1, y: 0.1, w: 0.8, h: 0.04 }
+            text: "Indexes speed up READS."
+        }
+        TextQuad {
+            start_char: 26u32
+            end_char: 50u32
+            rect: hoofy.core.NormRect { x: 0.1, y: 0.2, w: 0.8, h: 0.04 }
+            text: "No match on this line."
+        }
+    ]
+    let hits = search_text_quads(41u32, quads.view_of(), "reads")
+    assert hits.len() == 1u64
+    assert hits[0].spine_index == 41u32
+    assert hits[0].block_index == 0u32
+    assert hits[0].match_byte == 17u32
+    assert hits[0].match_len == 5u32
+    assert hits[0].chapter_title == "Pág. 42"
+    assert hits[0].snippet.contains("READS")
+}
+
+test "next_hit_index wraps forward and backward safely" {
+    assert next_hit_index(0u64, 0u64, true) == 0u64
+    assert next_hit_index(3u64, 0u64, false) == 0u64
+    assert next_hit_index(0u64, 4u64, true) == 1u64
+    assert next_hit_index(3u64, 4u64, true) == 0u64
+    assert next_hit_index(0u64, 4u64, false) == 3u64
+    assert next_hit_index(2u64, 4u64, false) == 1u64
+    assert next_hit_index(0u64, 1u64, true) == 0u64
+    assert next_hit_index(0u64, 1u64, false) == 0u64
+}
