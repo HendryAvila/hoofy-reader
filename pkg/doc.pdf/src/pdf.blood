@@ -44,6 +44,31 @@ pub extern service PdfiumC {
         mut title_buf: [u8],
         mut out_title_len: u32,
     ) -> u32 = "hoofy_pdf_extract_toc"
+    fn add_highlight_annot(
+        handle: u64,
+        page_index: u32,
+        nx: f32,
+        ny: f32,
+        nw: f32,
+        nh: f32,
+        r: u8,
+        g: u8,
+        b: u8,
+        a: u8,
+        contents_utf8: [u8],
+    ) -> i32 = "hoofy_pdf_add_highlight_annot"
+    fn add_text_note_annot(
+        handle: u64,
+        page_index: u32,
+        nx: f32,
+        ny: f32,
+        r: u8,
+        g: u8,
+        b: u8,
+        contents_utf8: [u8],
+    ) -> i32 = "hoofy_pdf_add_text_note_annot"
+    fn save_copy(handle: u64, out_path: [u8]) -> i32 = "hoofy_pdf_save_copy"
+    fn annot_count(handle: u64, page_index: u32) -> u32 = "hoofy_pdf_annot_count"
 }
 
 /// Active PDFium document handle wrapped in a clean Blood struct.
