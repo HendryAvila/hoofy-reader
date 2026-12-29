@@ -1,0 +1,700 @@
+/// Offline layered dictionary and quick English↔Spanish translation engine.
+namespace hoofy.platform
+
+@derive(Eq, std.Json)
+pub struct DictEntry {
+    pub word: str
+    pub pronunciation: str = ""
+    pub part_of_speech: str = ""
+    pub definition: str
+    pub translation_es: str = ""
+    pub source: str
+}
+
+@derive(Eq)
+pub struct UserGlossaryItem {
+    pub term: str
+    pub definition: str
+    pub translation_es: str
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_ascii_punct_trim(b: u8) -> bool {
+    // . , ; : ! ? " ' ( ) [ ] { } -
+    b == 46u8 || b == 44u8 || b == 59u8 || b == 58u8
+        || b == 33u8 || b == 63u8 || b == 34u8 || b == 39u8
+        || b == 40u8 || b == 41u8 || b == 91u8 || b == 93u8
+        || b == 123u8 || b == 125u8 || b == 45u8
+}
+
+/// Byte length of a leading punctuation or whitespace token at `pos`, or 0 if none.
+priv fn leading_trim_len(s: str, pos: u64) -> u64 {
+    let n = s.len()
+    if pos >= n { return 0u64 }
+    let b0 = s.byte(pos)
+    if is_ascii_ws(b0) || is_ascii_punct_trim(b0) {
+        return 1u64
+    }
+    // 2-byte UTF-8: ¡ (C2 A1), ¿ (C2 BF), « (C2 AB), » (C2 BB), NBSP (C2 A0)
+    if b0 == 0xC2u8 && pos + 1u64 < n {
+        let b1 = s.byte(pos + 1u64)
+        if b1 == 0xA1u8 || b1 == 0xBFu8 || b1 == 0xABu8 || b1 == 0xBBu8 || b1 == 0xA0u8 {
+            return 2u64
+        }
+    }
+    // 3-byte UTF-8: – (E2 80 93), — (E2 80 94), ‘ (E2 80 98), ’ (E2 80 99),
+    //               “ (E2 80 9C), ” (E2 80 9D), … (E2 80 A6)
+    if b0 == 0xE2u8 && pos + 2u64 < n && s.byte(pos + 1u64) == 0x80u8 {
+        let b2 = s.byte(pos + 2u64)
+        if b2 == 0x93u8 || b2 == 0x94u8 || b2 == 0x98u8 || b2 == 0x99u8
+            || b2 == 0x9Cu8 || b2 == 0x9Du8 || b2 == 0xA6u8 {
+            return 3u64
+        }
+    }
+    0u64
+}
+
+/// Byte length of a trailing punctuation or whitespace token ending at `end`, or 0 if none.
+priv fn trailing_trim_len(s: str, start: u64, end: u64) -> u64 {
+    if end <= start { return 0u64 }
+    let b_last = s.byte(end - 1u64)
+    if is_ascii_ws(b_last) || is_ascii_punct_trim(b_last) {
+        return 1u64
+    }
+    // 2-byte UTF-8 ending at `end`
+    if end >= start + 2u64 && s.byte(end - 2u64) == 0xC2u8 {
+        if b_last == 0xA1u8 || b_last == 0xBFu8 || b_last == 0xABu8
+            || b_last == 0xBBu8 || b_last == 0xA0u8 {
+            return 2u64
+        }
+    }
+    // 3-byte UTF-8 ending at `end`
+    if end >= start + 3u64 && s.byte(end - 3u64) == 0xE2u8 && s.byte(end - 2u64) == 0x80u8 {
+        if b_last == 0x93u8 || b_last == 0x94u8 || b_last == 0x98u8 || b_last == 0x99u8
+            || b_last == 0x9Cu8 || b_last == 0x9Du8 || b_last == 0xA6u8 {
+            return 3u64
+        }
+    }
+    0u64
+}
+
+priv fn trim_punct(raw: str) -> str {
+    let start: u64 = 0u64
+    let end: u64 = raw.len()
+    while start < end {
+        let step = leading_trim_len(raw, start)
+        if step == 0u64 { break }
+        start += step
+    }
+    while end > start {
+        let step = trailing_trim_len(raw, start, end)
+        if step == 0u64 { break }
+        end -= step
+    }
+    if start >= end { "" } else { raw[start..end].clone() }
+}
+
+priv fn collapse_ws(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let prev_ws = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if is_ascii_ws(b) {
+            if !prev_ws && out.len() > 0u64 {
+                out.push_byte(32u8)
+                prev_ws = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_ws = false
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn first_token(s: str) -> str {
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n && !is_ascii_ws(s.byte(i)) {
+        i += 1u64
+    }
+    if i >= n { s.clone() } else { trim_punct(s[0u64..i].clone()) }
+}
+
+/// Normalize a selected word or short phrase for dictionary lookup:
+/// trims surrounding punctuation (`.,;:!?¡¿"'«»()[]—-`), collapses whitespace,
+/// keeps short phrases or takes the first word for long snippets, and ASCII-lowercases.
+pub fn normalize_lookup_word(raw: str) -> str {
+    let trimmed = trim_punct(raw)
+    if trimmed.is_empty() { return "" }
+    let collapsed = collapse_ws(trimmed)
+    let word_count: u64 = 1u64
+    for i in 0..collapsed.len() {
+        if collapsed.byte(i) == 32u8 {
+            word_count += 1u64
+        }
+    }
+    let cleaned = if word_count > 3u64 {
+        first_token(collapsed)
+    } else {
+        collapsed
+    }
+    hoofy.core.to_ascii_lower(trim_punct(cleaned))
+}
+
+/// Parse a TSV glossary (`term<TAB>definition[<TAB>translation_es]`), skipping comments and blanks.
+pub fn parse_tsv_glossary(text: str) -> Vec<UserGlossaryItem> {
+    let items: Vec<UserGlossaryItem> = []
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let parts: Vec<str> = []
+        for col in line.split("\t") {
+            parts.push(col.trim())
+        }
+        if parts.len() < 2u64 { continue }
+        let term = parts[0u64].clone()
+        let def = parts[1u64].clone()
+        if term.is_empty() || def.is_empty() { continue }
+        let tr = if parts.len() >= 3u64 { parts[2u64].clone() } else { "" }
+        items.push(UserGlossaryItem { term: term, definition: def, translation_es: tr })
+    }
+    items
+}
+
+/// Layer 1 — Look up a word or phrase inside a user TSV glossary file.
+pub fn lookup_tsv_file(path: str, word: str) -> Option<DictEntry> needs { std.sys.Fs } {
+    let target = normalize_lookup_word(word)
+    if target.is_empty() { return .None }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return .None
+    }
+    let items = parse_tsv_glossary(text)
+    let fallback = first_token(target)
+    let fallback_hit: Option<DictEntry> = .None
+    for item in items {
+        let key = normalize_lookup_word(item.term)
+        if key == target {
+            return .Some(DictEntry {
+                word: item.term.clone(),
+                pronunciation: "",
+                part_of_speech: "",
+                definition: item.definition.clone(),
+                translation_es: item.translation_es.clone(),
+                source: "glossary"
+            })
+        }
+        if fallback_hit is .None && !fallback.is_empty() && fallback != target && key == fallback {
+            fallback_hit = .Some(DictEntry {
+                word: item.term.clone(),
+                pronunciation: "",
+                part_of_speech: "",
+                definition: item.definition.clone(),
+                translation_es: item.translation_es.clone(),
+                source: "glossary"
+            })
+        }
+    }
+    fallback_hit
+}
+
+priv fn read_u32_be(b: [u8], off: u64) -> u32 {
+    ((b[off].to_u32()) << 24u32)
+        | ((b[off + 1u64].to_u32()) << 16u32)
+        | ((b[off + 2u64].to_u32()) << 8u32)
+        | b[off + 3u64].to_u32()
+}
+
+priv fn read_u64_be(b: [u8], off: u64) -> u64 {
+    let hi = read_u32_be(b, off).to_u64()
+    let lo = read_u32_be(b, off + 4u64).to_u64()
+    (hi << 32u64) | lo
+}
+
+priv struct StarDictMeta {
+    bookname: str
+    offset_64: bool
+}
+
+priv fn read_stardict_ifo(ifo_path: str, fallback_stem: str) -> StarDictMeta needs { std.sys.Fs } {
+    let bookname = fallback_stem.clone()
+    let offset_64 = false
+    let text = try { std.sys.Fs.read_text(ifo_path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            return StarDictMeta { bookname: bookname, offset_64: offset_64 }
+        }
+    }
+    for raw_line in text.split("\n") {
+        let line = raw_line.trim()
+        if line.starts_with("bookname=") {
+            let v = line[9u64..line.len()].trim()
+            if !v.is_empty() { bookname = v }
+        } else if line == "idxoffsetbits=64" {
+            offset_64 = true
+        }
+    }
+    StarDictMeta { bookname: bookname, offset_64: offset_64 }
+}
+
+priv struct StarDictSpan {
+    word: str
+    offset: u64
+    size: u64
+}
+
+/// Linear scan over an uncompressed StarDict `.idx` binary buffer (`word\0` + big-endian offset + u32 size).
+priv fn scan_stardict_idx(idx_bytes: [u8], target: str, offset_64: bool) -> Option<StarDictSpan> {
+    let n = idx_bytes.len()
+    let pos: u64 = 0u64
+    let meta_len: u64 = if offset_64 { 12u64 } else { 8u64 }
+    while pos < n {
+        let word_start = pos
+        let nul_pos = pos
+        let found_nul = false
+        while nul_pos < n && nul_pos - word_start <= 256u64 {
+            if idx_bytes[nul_pos] == 0u8 {
+                found_nul = true
+                break
+            }
+            nul_pos += 1u64
+        }
+        if !found_nul { return .None }
+        let meta_pos = nul_pos + 1u64
+        if meta_pos + meta_len > n { return .None }
+        let off: u64 = if offset_64 {
+            read_u64_be(idx_bytes, meta_pos)
+        } else {
+            read_u32_be(idx_bytes, meta_pos).to_u64()
+        }
+        let sz_pos = if offset_64 { meta_pos + 8u64 } else { meta_pos + 4u64 }
+        let sz = read_u32_be(idx_bytes, sz_pos).to_u64()
+        pos = meta_pos + meta_len
+
+        let raw_word = try { std.text.from_utf8_slice(idx_bytes[word_start..nul_pos])? } catch {
+            std.Malformed { .. } => continue
+        }
+        if normalize_lookup_word(raw_word) == target {
+            return .Some(StarDictSpan { word: raw_word, offset: off, size: sz })
+        }
+    }
+    .None
+}
+
+priv fn trim_nul_and_ws(s: str) -> str {
+    let end = s.len()
+    while end > 0u64 {
+        let b = s.byte(end - 1u64)
+        if b == 0u8 || is_ascii_ws(b) {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    let start: u64 = 0u64
+    while start < end {
+        let b = s.byte(start)
+        if b == 0u8 || is_ascii_ws(b) {
+            start += 1u64
+        } else {
+            break
+        }
+    }
+    if start >= end { "" } else { s[start..end].clone() }
+}
+
+/// Layer 2 — Look up a word in any uncompressed StarDict `.idx` + `.dict` (+ optional `.ifo`) pair in `dict_dir`.
+pub fn lookup_stardict_dir(dict_dir: str, word: str) -> Option<DictEntry> needs { std.sys.Fs } {
+    let target = normalize_lookup_word(word)
+    if target.is_empty() { return .None }
+    let entries = try { std.sys.Fs.list(dict_dir)? } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    for de in entries {
+        let lower = hoofy.core.to_ascii_lower(de.name)
+        if !lower.ends_with(".idx") { continue }
+        let stem = de.name[0u64..(de.name.len() - 4u64)].clone()
+        let idx_path = std.path.join(dict_dir, de.name)
+        let dict_path = std.path.join(dict_dir, "${stem}.dict")
+        if !(std.sys.Fs.exists(dict_path) ?? false) { continue }
+        let ifo_path = std.path.join(dict_dir, "${stem}.ifo")
+        let meta = read_stardict_ifo(ifo_path, stem)
+
+        let idx_bytes = try { std.sys.Fs.read(idx_path)? } catch {
+            std.sys.IoError { .. } => continue
+        }
+        let span = scan_stardict_idx(idx_bytes.view_of(), target, meta.offset_64)
+        if span is .Some(sp) {
+            let dict_bytes = try { std.sys.Fs.read(dict_path)? } catch {
+                std.sys.IoError { .. } => continue
+            }
+            let dlen = dict_bytes.len()
+            if sp.offset <= dlen && sp.size <= dlen - sp.offset {
+                let end = sp.offset + sp.size
+                let raw_def = try { std.text.from_utf8_slice(dict_bytes.view_of()[sp.offset..end])? } catch {
+                    std.Malformed { .. } => continue
+                }
+                let def = trim_nul_and_ws(raw_def)
+                if !def.is_empty() {
+                    return .Some(DictEntry {
+                        word: sp.word,
+                        pronunciation: "",
+                        part_of_speech: "",
+                        definition: def,
+                        translation_es: "",
+                        source: "stardict:${meta.bookname}"
+                    })
+                }
+            }
+        }
+    }
+    .None
+}
+
+priv fn builtin(word: str, pron: str, pos: str, def: str, es: str) -> DictEntry {
+    DictEntry {
+        word: word.clone(),
+        pronunciation: pron.clone(),
+        part_of_speech: pos.clone(),
+        definition: def.clone(),
+        translation_es: es.clone(),
+        source: "builtin"
+    }
+}
+
+priv fn lookup_builtin_exact(key: str) -> Option<DictEntry> {
+    match key {
+        "harness" => .Some(builtin("harness", "/ˈhɑːrnɪs/", "n./v.", "Scaffolding, tools, and guardrails that constrain and direct a system or AI agent during execution.", "arnés / entorno de ejecución")),
+        "agentic" => .Some(builtin("agentic", "/əˈdʒɛntɪk/", "adj.", "Capable of autonomous goal-directed planning, tool use, and iterative decision-making.", "agéntico")),
+        "heuristic" => .Some(builtin("heuristic", "/hjʊəˈrɪstɪk/", "n./adj.", "A practical rule of thumb or approximation that yields a good-enough answer without guaranteeing optimality.", "heurística")),
+        "ephemeral" => .Some(builtin("ephemeral", "/ɪˈfɛmərəl/", "adj.", "Short-lived and transient; existing only briefly in memory or time before being discarded.", "efímero")),
+        "idempotent" => .Some(builtin("idempotent", "/ˌaɪdəmˈpoʊtənt/", "adj.", "Producing the same result whether an operation is applied once or multiple times.", "idempotente")),
+        "marginalia" => .Some(builtin("marginalia", "/ˌmɑːrdʒɪˈneɪliə/", "n.", "Notes, marks, commentary, or doodles written in the margins of a book or document.", "marginalia / notas al margen")),
+        "palimpsest" => .Some(builtin("palimpsest", "/ˈpælɪmpsɛst/", "n.", "A manuscript reused after earlier writing was erased, or anything showing layered traces of prior forms.", "palimpsesto")),
+        "reflow" => .Some(builtin("reflow", "/ˌriːˈfloʊ/", "v./n.", "To dynamically re-wrap and re-paginate text to fit a changed viewport width or font size.", "refluir / reflujo de texto")),
+        "deterministic" => .Some(builtin("deterministic", "/dɪˌtɜːrmɪˈnɪstɪk/", "adj.", "Always producing the exact same output for a given input and initial state.", "determinista")),
+        "telemetry" => .Some(builtin("telemetry", "/təˈlɛmətri/", "n.", "Automated collection and transmission of runtime measurements, metrics, or diagnostics.", "telemetría")),
+        "leverage" => .Some(builtin("leverage", "/ˈlɛvərɪdʒ/", "v./n.", "To use an existing tool, capability, or advantage for outsized effect.", "aprovechar / apalancamiento")),
+        "architecture" => .Some(builtin("architecture", "/ˈɑːrkɪtɛktʃər/", "n.", "The high-level structure of components, boundaries, and contracts in a system or building.", "arquitectura")),
+        "spec" => .Some(builtin("spec", "/spɛk/", "n.", "A written specification defining expected behavior, interfaces, and constraints.", "especificación")),
+        "loop" => .Some(builtin("loop", "/luːp/", "n.", "A repeating cycle of execution, feedback, evaluation, and adjustment.", "bucle")),
+        "sandbox" => .Some(builtin("sandbox", "/ˈsændbɒks/", "n./v.", "An isolated execution environment restricting access to host files, network, or resources.", "entorno aislado / sandbox")),
+        "consensus" => .Some(builtin("consensus", "/kənˈsɛnsəs/", "n.", "General agreement among participants or distributed nodes on a single state or decision.", "consenso")),
+        "latency" => .Some(builtin("latency", "/ˈleɪtənsi/", "n.", "The elapsed delay between initiating a request or action and observing its response.", "latencia")),
+        "throughput" => .Some(builtin("throughput", "/ˈθruːpʊt/", "n.", "The volume of work, data, or operations completed per unit of time.", "rendimiento / caudal")),
+        "resilient" => .Some(builtin("resilient", "/rɪˈzɪliənt/", "adj.", "Able to recover cleanly from errors, interruptions, or adverse conditions.", "resiliente")),
+        "immutable" => .Some(builtin("immutable", "/ɪˈmjuːtəbəl/", "adj.", "Unchanging after creation; state updates produce new values rather than mutating in place.", "inmutable")),
+        "abstraction" => .Some(builtin("abstraction", "/æbˈstrækʃən/", "n.", "Hiding low-level detail behind a simpler conceptual interface or model.", "abstracción")),
+        "algorithm" => .Some(builtin("algorithm", "/ˈælɡərɪðəm/", "n.", "A finite, step-by-step procedure for solving a well-defined problem.", "algoritmo")),
+        "ambiguity" => .Some(builtin("ambiguity", "/ˌæmbɪˈɡjuːəti/", "n.", "The quality of having more than one plausible interpretation or meaning.", "ambigüedad")),
+        "annotate" => .Some(builtin("annotate", "/ˈænəteɪt/", "v.", "To attach explanatory notes, tags, or commentary to a text or artifact.", "anotar")),
+        "annotation" => .Some(builtin("annotation", "/ˌænəˈteɪʃən/", "n.", "A note, highlight, or remark linked to a specific passage in a document.", "anotación")),
+        "artifact" => .Some(builtin("artifact", "/ˈɑːrtɪfækt/", "n.", "A tangible output produced during development, research, or reading such as a build or report.", "artefacto")),
+        "asynchronous" => .Some(builtin("asynchronous", "/eɪˈsɪŋkrənəs/", "adj.", "Proceeding independently without blocking the caller until completion.", "asíncrono")),
+        "backpressure" => .Some(builtin("backpressure", "/ˈbækˌprɛʃər/", "n.", "A flow-control mechanism slowing producers when downstream consumers cannot keep pace.", "contrapresión")),
+        "benchmark" => .Some(builtin("benchmark", "/ˈbɛntʃmɑːrk/", "n./v.", "A standardized measurement used to compare performance or quality across versions.", "prueba de rendimiento / referencia")),
+        "cache" => .Some(builtin("cache", "/kæʃ/", "n./v.", "A fast temporary store holding previously computed or fetched data for quick reuse.", "caché")),
+        "canonical" => .Some(builtin("canonical", "/kəˈnɒnɪkəl/", "adj.", "Accepted as the authoritative, standard, or primary representation.", "canónico")),
+        "colophon" => .Some(builtin("colophon", "/ˈkɒləfən/", "n.", "A brief notice at the end of a book listing its publisher, typefaces, and production details.", "colofón")),
+        "concurrency" => .Some(builtin("concurrency", "/kənˈkʌrənsi/", "n.", "Structuring independent computations so their lifetimes overlap cleanly.", "concurrencia")),
+        "context" => .Some(builtin("context", "/ˈkɒntɛkst/", "n.", "The surrounding circumstances, text, or state that clarify meaning and behavior.", "contexto")),
+        "corollary" => .Some(builtin("corollary", "/ˈkɒrəlɛri/", "n.", "A proposition or consequence that follows directly from an established truth.", "corolario")),
+        "corpus" => .Some(builtin("corpus", "/ˈkɔːrpəs/", "n.", "A structured collection of written texts or documents gathered for analysis.", "corpus")),
+        "declarative" => .Some(builtin("declarative", "/dɪˈklærətɪv/", "adj.", "Describing the desired outcome rather than the imperative sequence of steps.", "declarativo")),
+        "deprecated" => .Some(builtin("deprecated", "/ˈdɛprɪkeɪtɪd/", "adj.", "Discouraged from new use and slated for removal in favor of a replacement.", "obsoleto / en desuso")),
+        "dialectic" => .Some(builtin("dialectic", "/ˌdaɪəˈlɛktɪk/", "n.", "Reasoning through the interplay and resolution of opposing ideas or perspectives.", "dialéctica")),
+        "epigraph" => .Some(builtin("epigraph", "/ˈɛpɪɡrɑːf/", "n.", "A short quotation placed at the start of a book or chapter to suggest its theme.", "epígrafe")),
+        "ergonomic" => .Some(builtin("ergonomic", "/ˌɜːrɡəˈnɒmɪk/", "adj.", "Designed for comfort, clarity, and low friction during human use.", "ergonómico")),
+        "exegesis" => .Some(builtin("exegesis", "/ˌɛksɪˈdʒiːsɪs/", "n.", "Critical explanation or close interpretation of a text.", "exégesis")),
+        "folio" => .Some(builtin("folio", "/ˈfoʊlioʊ/", "n.", "A large sheet of paper folded once to make two leaves, or a numbered page in a book.", "folio")),
+        "frontispiece" => .Some(builtin("frontispiece", "/ˈfrʌntɪspiːs/", "n.", "An illustration facing the title page of a book.", "frontispicio")),
+        "gloss" => .Some(builtin("gloss", "/ɡlɒs/", "n./v.", "A brief explanatory note or translation placed beside an unfamiliar word or passage.", "glosa")),
+        "glossary" => .Some(builtin("glossary", "/ˈɡlɒsəri/", "n.", "An alphabetical list of specialized terms and their definitions.", "glosario")),
+        "glyph" => .Some(builtin("glyph", "/ɡlɪf/", "n.", "A specific visual shape or drawing used to render a character in a typeface.", "glifo")),
+        "hermeneutics" => .Some(builtin("hermeneutics", "/ˌhɜːrməˈnjuːtɪks/", "n.", "The theory and methodology of textual interpretation.", "hermenéutica")),
+        "hypertext" => .Some(builtin("hypertext", "/ˈhaɪpərtɛkst/", "n.", "Text containing interactive links connecting passages or documents non-linearly.", "hipertexto")),
+        "invariant" => .Some(builtin("invariant", "/ɪnˈvɛəriənt/", "n./adj.", "A property or condition that must remain true throughout execution or transformation.", "invariante")),
+        "kerning" => .Some(builtin("kerning", "/ˈkɜːrnɪŋ/", "n.", "Fine spacing adjustment between specific pairs of adjacent letters.", "interletraje / kerning")),
+        "leading" => .Some(builtin("leading", "/ˈlɛdɪŋ/", "n.", "Vertical spacing between consecutive baselines of type.", "interlineado")),
+        "lexicon" => .Some(builtin("lexicon", "/ˈlɛksɪkɒn/", "n.", "The complete vocabulary of a language, author, or technical domain.", "léxico")),
+        "ligature" => .Some(builtin("ligature", "/ˈlɪɡətʃər/", "n.", "Two or more letters joined into a single typographic glyph.", "ligadura")),
+        "monolith" => .Some(builtin("monolith", "/ˈmɒnəlɪθ/", "n.", "A single unified codebase or deployed unit containing all application functionality.", "monolito")),
+        "ontology" => .Some(builtin("ontology", "/ɒnˈtɒlədʒi/", "n.", "A formal representation of concepts, categories, and their relationships within a domain.", "ontología")),
+        "orthography" => .Some(builtin("orthography", "/ɔːrˈθɒɡrəfi/", "n.", "The conventional spelling and writing rules of a language.", "ortografía")),
+        "paradigm" => .Some(builtin("paradigm", "/ˈpærədaɪm/", "n.", "A foundational pattern, style, or conceptual framework guiding practice.", "paradigma")),
+        "paraphrase" => .Some(builtin("paraphrase", "/ˈpærəfreɪz/", "v./n.", "To restate meaning in different words for clarity or conciseness.", "parafrasear / paráfrasis")),
+        "pipeline" => .Some(builtin("pipeline", "/ˈpaɪplaɪn/", "n.", "A sequence of processing stages where each stage feeds output into the next.", "tubería / canalización")),
+        "pragmatic" => .Some(builtin("pragmatic", "/præɡˈmætɪk/", "adj.", "Focused on practical outcomes and real-world constraints over abstract theory.", "pragmático")),
+        "provenance" => .Some(builtin("provenance", "/ˈprɒvənəns/", "n.", "The documented origin and chain of custody or edits of a work or datum.", "procedencia / trazabilidad")),
+        "recto" => .Some(builtin("recto", "/ˈrɛktoʊ/", "n.", "The right-hand page of an open book, typically bearing an odd page number.", "recto / página impar")),
+        "refactor" => .Some(builtin("refactor", "/ˌriːˈfæktər/", "v.", "To restructure internal code for clarity or maintainability without changing behavior.", "refactorizar")),
+        "schema" => .Some(builtin("schema", "/ˈskiːmə/", "n.", "A formal definition of the structure, fields, and constraints of stored data.", "esquema")),
+        "semantics" => .Some(builtin("semantics", "/sɪˈmæntɪks/", "n.", "The meaning of words, symbols, or language constructs as distinct from syntax.", "semántica")),
+        "serif" => .Some(builtin("serif", "/ˈsɛrɪf/", "n.", "A small decorative stroke finishing the ends of a letterform's main strokes.", "serifa / remate")),
+        "syntax" => .Some(builtin("syntax", "/ˈsɪntæks/", "n.", "The grammatical rules governing how symbols or words combine into valid expressions.", "sintaxis")),
+        "taxonomy" => .Some(builtin("taxonomy", "/tækˈsɒnəmi/", "n.", "A hierarchical classification scheme organizing concepts or items.", "taxonomía")),
+        "typography" => .Some(builtin("typography", "/taɪˈpɒɡrəfi/", "n.", "The craft of arranging type to make written language legible, balanced, and expressive.", "tipografía")),
+        "verso" => .Some(builtin("verso", "/ˈvɜːrsoʊ/", "n.", "The left-hand page of an open book, typically bearing an even page number.", "verso / página par")),
+        "vignette" => .Some(builtin("vignette", "/vɪnˈjɛt/", "n.", "A brief, evocative literary sketch or small decorative illustration.", "viñeta")),
+        "compendio" => .Some(builtin("compendio", "/komˈpendjo/", "s. m.", "Brief, structured summary gathering the essentials of a broad subject.", "compendium / summary")),
+        "ensayo" => .Some(builtin("ensayo", "/enˈsaʝo/", "s. m.", "Non-fiction prose piece exploring or arguing an idea from a personal perspective.", "essay")),
+        "glosa" => .Some(builtin("glosa", "/ˈɡlosa/", "s. f.", "Short commentary or marginal explanation clarifying a word or verse.", "gloss / note")),
+        "palimpsesto" => .Some(builtin("palimpsesto", "/palimˈsesto/", "s. m.", "Manuscript overwritten over earlier erased text, revealing prior layers.", "palimpsest")),
+        "prólogo" => .Some(builtin("prólogo", "/ˈpɾoloɣo/", "s. m.", "Introductory text preceding the main body of a book.", "prologue / foreword")),
+        _ => .None
+    }
+}
+
+/// Layer 3 — Built-in curated editorial, literary, and software-engineering English↔Spanish mini-dictionary.
+pub fn lookup_builtin_dict(word: str) -> Option<DictEntry> {
+    let target = normalize_lookup_word(word)
+    if target.is_empty() { return .None }
+    let exact = lookup_builtin_exact(target)
+    if exact is .Some(hit) { return .Some(hit) }
+    let first = first_token(target)
+    if !first.is_empty() && first != target {
+        return lookup_builtin_exact(first)
+    }
+    .None
+}
+
+/// Layer 4 — Optional local CLI fallback (`dict` or `trans -brief :<lang> <word>`).
+/// Strictly argv-based (never invokes a shell) and returns `.None` gracefully when absent.
+pub fn lookup_cli_fallback(word: str, target_lang: str) -> Option<DictEntry> needs { std.sys.Process } {
+    let clean = normalize_lookup_word(word)
+    if clean.is_empty() || clean.starts_with("-") { return .None }
+
+    let lang = hoofy.core.to_ascii_lower(target_lang.trim())
+    let safe_lang = if lang.is_empty() || lang.starts_with("-") { "es" } else { lang }
+
+    let d_cmd = std.sys.command("dict")
+    std.sys.arg(mut d_cmd, clean)
+    let _ = try {
+        let res = std.sys.Process.run(d_cmd)?
+        let out = res.stdout.trim()
+        if !out.is_empty() {
+            return .Some(DictEntry {
+                word: clean.clone(),
+                pronunciation: "",
+                part_of_speech: "",
+                definition: out,
+                translation_es: "",
+                source: "cli:dict"
+            })
+        }
+        false
+    } catch { _ => false }
+
+    let t_cmd = std.sys.command("trans")
+    std.sys.arg(mut t_cmd, "-brief")
+    std.sys.arg(mut t_cmd, ":${safe_lang}")
+    std.sys.arg(mut t_cmd, clean)
+    let _ = try {
+        let res = std.sys.Process.run(t_cmd)?
+        let out = res.stdout.trim()
+        if !out.is_empty() {
+            let es = if safe_lang == "es" { out.clone() } else { "" }
+            return .Some(DictEntry {
+                word: clean.clone(),
+                pronunciation: "",
+                part_of_speech: "",
+                definition: out,
+                translation_es: es,
+                source: "cli:trans"
+            })
+        }
+        false
+    } catch { _ => false }
+
+    .None
+}
+
+/// Unified layered lookup:
+/// Layer 1 (user TSV glossary) -> Layer 2 (StarDict `.idx`+`.dict`) -> Layer 3 (built-in) -> optional Layer 4 (CLI).
+pub fn lookup_word(word: str, config_dir: str, allow_cli: bool) -> Option<DictEntry> needs { std.sys.Fs, std.sys.Process } {
+    let norm = normalize_lookup_word(word)
+    if norm.is_empty() { return .None }
+
+    let tsv_path = std.path.join(config_dir, "dictionary.tsv")
+    if lookup_tsv_file(tsv_path, norm) is .Some(hit) {
+        return .Some(hit)
+    }
+
+    let dicts_dir = std.path.join(config_dir, "dicts")
+    if lookup_stardict_dir(dicts_dir, norm) is .Some(hit) {
+        return .Some(hit)
+    }
+
+    if lookup_builtin_dict(norm) is .Some(hit) {
+        return .Some(hit)
+    }
+
+    if allow_cli {
+        return lookup_cli_fallback(norm, "es")
+    }
+
+    .None
+}
+
+priv fn push_u32_be(mut buf: Vec<u8>, v: u32) {
+    buf.push(((v >> 24u32) & 0xFFu32).to_u8())
+    buf.push(((v >> 16u32) & 0xFFu32).to_u8())
+    buf.push(((v >> 8u32) & 0xFFu32).to_u8())
+    buf.push((v & 0xFFu32).to_u8())
+}
+
+priv fn push_str_bytes(mut buf: Vec<u8>, s: str) {
+    for i in 0..s.len() {
+        buf.push(s.byte(i))
+    }
+}
+
+test "normalize_lookup_word trims punctuation and lowercases ASCII" {
+    assert normalize_lookup_word("  \"Hello,\"  ") == "hello"
+    assert normalize_lookup_word("¡¿Palimpsest?!") == "palimpsest"
+    assert normalize_lookup_word("«Harness»—") == "harness"
+    assert normalize_lookup_word("(Deterministic)...") == "deterministic"
+    assert normalize_lookup_word("  Event   Loop  ") == "event loop"
+    assert normalize_lookup_word("Marginalia in a long quoted sentence") == "marginalia"
+    assert normalize_lookup_word("  —?!«»  ") == ""
+}
+
+test "lookup_tsv_file parses custom glossary with optional Spanish translation" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg/hoofy-reader")?
+        std.sys.write_text(
+            "/cfg/hoofy-reader/dictionary.tsv",
+            "# Personal glossary\nquorum\tMinimum number of nodes required to validate a decision.\tquórum\nbackstory\tEvents preceding the main narrative.\nEvent Loop\tDispatch cycle processing queued events one turn at a time.\tbucle de eventos\n"
+        )?
+
+        let q = lookup_tsv_file("/cfg/hoofy-reader/dictionary.tsv", "«Quorum»!")
+        if q is .Some(entry) {
+            assert entry.source == "glossary"
+            assert entry.translation_es == "quórum"
+        } else {
+            assert false
+        }
+
+        let b = lookup_tsv_file("/cfg/hoofy-reader/dictionary.tsv", "BACKSTORY.")
+        if b is .Some(entry) {
+            assert entry.translation_es == ""
+        } else {
+            assert false
+        }
+
+        let e = lookup_tsv_file("/cfg/hoofy-reader/dictionary.tsv", "  event  loop, ")
+        if e is .Some(entry) {
+            assert entry.word == "Event Loop"
+        } else {
+            assert false
+        }
+
+        assert lookup_tsv_file("/cfg/hoofy-reader/dictionary.tsv", "nonexistent") is .None
+    }
+}
+
+test "lookup_stardict_dir parses binary idx and slices UTF-8 dict entry" {
+    provide { std.sys.MemFs } {
+        let dir = "/cfg/hoofy-reader/dicts"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text(
+            "${dir}/editorial.ifo",
+            "StarDict's dict ifo file\nversion=2.4.2\nbookname=Editorial Mini\nwordcount=2\n"
+        )?
+
+        let dict_bytes: Vec<u8> = []
+        let def1 = "A concise note added to the outer edge of a page."
+        let def2 = "Tipografía equilibrada con ritmo y margen amplio."
+        let off1: u32 = 0u32
+        let sz1: u32 = def1.len().to_u32()
+        push_str_bytes(mut dict_bytes, def1)
+        let off2: u32 = dict_bytes.len().to_u32()
+        let sz2: u32 = def2.len().to_u32()
+        push_str_bytes(mut dict_bytes, def2)
+        std.sys.Fs.write("${dir}/editorial.dict", dict_bytes)?
+
+        let idx_bytes: Vec<u8> = []
+        push_str_bytes(mut idx_bytes, "scholium")
+        idx_bytes.push(0u8)
+        push_u32_be(mut idx_bytes, off1)
+        push_u32_be(mut idx_bytes, sz1)
+        push_str_bytes(mut idx_bytes, "maquetación")
+        idx_bytes.push(0u8)
+        push_u32_be(mut idx_bytes, off2)
+        push_u32_be(mut idx_bytes, sz2)
+        std.sys.Fs.write("${dir}/editorial.idx", idx_bytes)?
+
+        let hit1 = lookup_stardict_dir(dir, "«Scholium»:")
+        if hit1 is .Some(e1) {
+            assert e1.word == "scholium"
+            assert e1.definition == def1
+            assert e1.source == "stardict:Editorial Mini"
+        } else {
+            assert false
+        }
+
+        let hit2 = lookup_stardict_dir(dir, "¡maquetación!")
+        if hit2 is .Some(e2) {
+            assert e2.definition == def2
+        } else {
+            assert false
+        }
+
+        assert lookup_stardict_dir(dir, "absent") is .None
+    }
+}
+
+test "lookup_builtin_dict returns curated editorial terms and misses gracefully" {
+    let h = lookup_builtin_dict("  «Harness», ")
+    if h is .Some(e) {
+        assert e.word == "harness"
+        assert e.source == "builtin"
+        assert !e.translation_es.is_empty()
+    } else {
+        assert false
+    }
+
+    let p = lookup_builtin_dict("IDEMPOTENT!")
+    if p is .Some(ep) {
+        assert ep.translation_es == "idempotente"
+    } else {
+        assert false
+    }
+
+    assert lookup_builtin_dict("xyzzy_not_a_real_word") is .None
+    assert lookup_builtin_dict("   ") is .None
+}
+
+test "lookup_word chains glossary -> stardict -> builtin and handles misses under Process.Test" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let cfg = "/cfg/hoofy-reader"
+        std.sys.Fs.make_dir_all("${cfg}/dicts")?
+        std.sys.write_text(
+            "${cfg}/dictionary.tsv",
+            "harness\tCustom glossary override for harness.\tarnés propio\n"
+        )?
+
+        // Layer 1 overrides Layer 3
+        let from_tsv = lookup_word("Harness!", cfg, false)
+        if from_tsv is .Some(e1) {
+            assert e1.source == "glossary"
+            assert e1.translation_es == "arnés propio"
+        } else {
+            assert false
+        }
+
+        // Layer 3 catches built-in term when absent from Layer 1 & 2
+        let from_builtin = lookup_word("palimpsest?", cfg, false)
+        if from_builtin is .Some(e2) {
+            assert e2.source == "builtin"
+        } else {
+            assert false
+        }
+
+        // Graceful miss including Layer 4 under Process.Test
+        assert lookup_word("zzzz_unknown_term", cfg, true) is .None
+        assert lookup_cli_fallback("-badflag", "es") is .None
+    }
+}
