@@ -1,0 +1,784 @@
+/// Book Digest / Squeeze Mode: collapse a reflowable book to highlighted passages, notes, and ±1 context.
+namespace hoofy.doc
+
+/// One squeezed passage entry with optional ±1 surrounding context, attached notes, and deduplicated tags.
+@derive(Eq, std.Json)
+pub struct DigestItem {
+    pub spine_index: u32
+    pub block_index: u32
+    pub chapter_title: str
+    pub location_label: str
+    pub color: hoofy.core.HighlightColor
+    pub context_before: Option<str> = .None
+    pub passage: str
+    pub context_after: Option<str> = .None
+    pub note_bodies: Vec<str> = []
+    pub tags: Vec<str> = []
+}
+
+/// Collapsed study-guide digest of a book with compression ratio statistics.
+@derive(Eq, std.Json)
+pub struct BookDigest {
+    pub total_blocks: u64
+    pub highlighted_blocks: u64
+    pub compression_pct: u8
+    pub items: Vec<DigestItem>
+}
+
+priv fn color_matches(item_color: hoofy.core.HighlightColor, filter: Option<hoofy.core.HighlightColor>) -> bool {
+    match filter {
+        .Some(c) => item_color == c
+        .None => true
+    }
+}
+
+priv fn compute_compression_pct(total_blocks: u64, highlighted_blocks: u64) -> u8 {
+    if total_blocks == 0u64 || highlighted_blocks >= total_blocks {
+        return 0u8
+    }
+    let collapsed = total_blocks - highlighted_blocks
+    let pct = (collapsed * 100u64) / total_blocks
+    std.num.clamp<u64>(pct, 0u64, 100u64).to_u8()
+}
+
+/// Insertion-sort chapter indices by `spine_index` ascending (stable for ties).
+priv fn sort_chapter_indices(chapters: [ReflowChapter]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..chapters.len() {
+        order.push(i)
+    }
+    let i: u64 = 1u64
+    while i < order.len() {
+        let key_idx = order[i]
+        let key_spine = chapters[key_idx].spine_index
+        let j = i
+        while j > 0u64 && chapters[order[j - 1u64]].spine_index > key_spine {
+            order[j] = order[j - 1u64]
+            j -= 1u64
+        }
+        order[j] = key_idx
+        i += 1u64
+    }
+    order
+}
+
+/// Insertion-sort block indices within a chapter by `block_index` ascending (stable for ties).
+priv fn sort_block_indices(blocks: [ReflowBlock]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..blocks.len() {
+        order.push(i)
+    }
+    let i: u64 = 1u64
+    while i < order.len() {
+        let key_idx = order[i]
+        let key_blk = blocks[key_idx].block_index
+        let j = i
+        while j > 0u64 && blocks[order[j - 1u64]].block_index > key_blk {
+            order[j] = order[j - 1u64]
+            j -= 1u64
+        }
+        order[j] = key_idx
+        i += 1u64
+    }
+    order
+}
+
+/// Insertion-sort note indices by `anchor.page_index()` ascending (stable for ties).
+priv fn sort_note_indices_by_page(notes: [hoofy.core.Note]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for i in 0..notes.len() {
+        order.push(i)
+    }
+    let i: u64 = 1u64
+    while i < order.len() {
+        let key_idx = order[i]
+        let key_page = notes[key_idx].anchor.page_index()
+        let j = i
+        while j > 0u64 && notes[order[j - 1u64]].anchor.page_index() > key_page {
+            order[j] = order[j - 1u64]
+            j -= 1u64
+        }
+        order[j] = key_idx
+        i += 1u64
+    }
+    order
+}
+
+/// Return the nearest preceding non-Image non-empty block text in the same chapter.
+priv fn find_context_before(blocks: [ReflowBlock], order: [u64], pos: u64) -> Option<str> {
+    let cur = pos
+    while cur > 0u64 {
+        cur -= 1u64
+        let blk = blocks[order[cur]]
+        if blk.kind != .Image && !blk.text.trim().is_empty() {
+            return .Some(blk.text.clone())
+        }
+    }
+    .None
+}
+
+/// Return the nearest following non-Image non-empty block text in the same chapter.
+priv fn find_context_after(blocks: [ReflowBlock], order: [u64], pos: u64) -> Option<str> {
+    let cur = pos + 1u64
+    while cur < order.len() {
+        let blk = blocks[order[cur]]
+        if blk.kind != .Image && !blk.text.trim().is_empty() {
+            return .Some(blk.text.clone())
+        }
+        cur += 1u64
+    }
+    .None
+}
+
+priv fn push_unique_tag(mut tags: Vec<str>, mut seen: Set<str>, raw: str) {
+    let t = raw.trim()
+    if t.is_empty() {
+        return
+    }
+    if !seen.contains(t) {
+        let _ = seen.insert(t.clone())
+        tags.push(t.clone())
+    }
+}
+
+priv fn is_reflow_anchor(anchor: hoofy.core.Anchor) -> bool {
+    match anchor {
+        .ReflowRange { .. } => true
+        _ => false
+    }
+}
+
+/// Build a squeezed study digest from reflowable chapters, highlights, and notes.
+///
+/// - Walks chapters and blocks in reading order (`spine_index`, `block_index`).
+/// - Includes every block with at least one matching `Highlight` or `Note` anchored via
+///   `Anchor.ReflowRange` (respecting `color_filter` when `.Some(c)`).
+/// - Attaches `context_before` and `context_after` from adjacent non-Image blocks in the
+///   same chapter when `include_context` is true.
+/// - Combines all matching `note_bodies` and deduplicated `tags` attached to each block.
+/// - When `chapters` is empty (e.g., PDF/Manga fixed-page books), appends standalone
+///   non-ReflowRange notes sorted by `page_index`.
+pub fn build_book_digest(
+    chapters: [ReflowChapter],
+    highlights: [hoofy.core.Highlight],
+    notes: [hoofy.core.Note],
+    include_context: bool,
+    color_filter: Option<hoofy.core.HighlightColor>,
+) -> BookDigest {
+    let items: Vec<DigestItem> = []
+
+    if chapters.is_empty() {
+        let note_order = sort_note_indices_by_page(notes)
+        let seq: u32 = 0u32
+        for ni in note_order {
+            let n = notes[ni]
+            if is_reflow_anchor(n.anchor) {
+                continue
+            }
+            if !color_matches(n.color, color_filter) {
+                continue
+            }
+            let page = n.anchor.page_index()
+            let page_label = hoofy.core.format_page_location(page, 0u32)
+            let loc = if !n.location_label.trim().is_empty() {
+                n.location_label.clone()
+            } else {
+                page_label.clone()
+            }
+            let passage = match n.quote {
+                .Some(q) => {
+                    if !q.trim().is_empty() {
+                        q.clone()
+                    } else if !n.title.trim().is_empty() {
+                        n.title.trim().clone()
+                    } else {
+                        n.body_md.trim().clone()
+                    }
+                }
+                .None => {
+                    if !n.title.trim().is_empty() {
+                        n.title.trim().clone()
+                    } else {
+                        n.body_md.trim().clone()
+                    }
+                }
+            }
+            let note_bodies: Vec<str> = []
+            let body = n.body_md.trim()
+            if !body.is_empty() {
+                note_bodies.push(body.clone())
+            }
+            let tags: Vec<str> = []
+            let seen_tags = Set.new<str>()
+            for t in n.tags {
+                push_unique_tag(mut tags, mut seen_tags, t)
+            }
+            items.push(DigestItem {
+                spine_index: page
+                block_index: seq
+                chapter_title: page_label
+                location_label: loc
+                color: n.color
+                context_before: .None
+                passage: passage
+                context_after: .None
+                note_bodies: move note_bodies
+                tags: move tags
+            })
+            seq += 1u32
+        }
+        let count = items.len()
+        return BookDigest {
+            total_blocks: 0u64
+            highlighted_blocks: count
+            compression_pct: 0u8
+            items: move items
+        }
+    }
+
+    let chapter_order = sort_chapter_indices(chapters)
+    let total_blocks: u64 = 0u64
+    for ci in chapter_order {
+        let ch = chapters[ci]
+        for blk in ch.blocks {
+            if blk.kind != .Image {
+                total_blocks += 1u64
+            }
+        }
+    }
+
+    let global_pos: u64 = 0u64
+    for ci in chapter_order {
+        let ch = chapters[ci]
+        let block_order = sort_block_indices(ch.blocks)
+        let pos: u64 = 0u64
+        while pos < block_order.len() {
+            let blk = ch.blocks[block_order[pos]]
+            if blk.kind != .Image {
+                global_pos += 1u64
+            }
+
+            let matched = false
+            let color: hoofy.core.HighlightColor = .Yellow
+            let has_hl_color = false
+            let loc = ""
+            let fallback_quote = ""
+
+            for h in highlights {
+                if !color_matches(h.color, color_filter) {
+                    continue
+                }
+                match h.anchor {
+                    .ReflowRange { spine_index, block_index, .. } => {
+                        if spine_index == ch.spine_index && block_index == blk.block_index {
+                            matched = true
+                            if !has_hl_color {
+                                color = h.color
+                                has_hl_color = true
+                            }
+                            if loc.is_empty() && !h.location_label.trim().is_empty() {
+                                loc = h.location_label.clone()
+                            }
+                            if fallback_quote.is_empty() && !h.quote.trim().is_empty() {
+                                fallback_quote = h.quote.clone()
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let note_bodies: Vec<str> = []
+            let tags: Vec<str> = []
+            let seen_tags = Set.new<str>()
+
+            for n in notes {
+                if !color_matches(n.color, color_filter) {
+                    continue
+                }
+                match n.anchor {
+                    .ReflowRange { spine_index, block_index, .. } => {
+                        if spine_index == ch.spine_index && block_index == blk.block_index {
+                            matched = true
+                            if !has_hl_color {
+                                color = n.color
+                                has_hl_color = true
+                            }
+                            if loc.is_empty() && !n.location_label.trim().is_empty() {
+                                loc = n.location_label.clone()
+                            }
+                            if fallback_quote.is_empty() {
+                                match n.quote {
+                                    .Some(q) => {
+                                        if !q.trim().is_empty() {
+                                            fallback_quote = q.clone()
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                            let body = n.body_md.trim()
+                            if !body.is_empty() {
+                                note_bodies.push(body.clone())
+                            }
+                            for t in n.tags {
+                                push_unique_tag(mut tags, mut seen_tags, t)
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            if matched {
+                let final_loc = if !loc.is_empty() {
+                    loc
+                } else {
+                    let progress_bp: u16 = if total_blocks > 0u64 {
+                        ((global_pos * 10000u64) / total_blocks).to_u16()
+                    } else {
+                        0u16
+                    }
+                    hoofy.core.format_reflow_location(ch.title, ch.spine_index, progress_bp)
+                }
+                let passage = if blk.kind != .Image && !blk.text.trim().is_empty() {
+                    blk.text.clone()
+                } else if !fallback_quote.is_empty() {
+                    fallback_quote
+                } else {
+                    blk.text.clone()
+                }
+                let ctx_before: Option<str> = if include_context {
+                    find_context_before(ch.blocks, block_order.view_of(), pos)
+                } else {
+                    .None
+                }
+                let ctx_after: Option<str> = if include_context {
+                    find_context_after(ch.blocks, block_order.view_of(), pos)
+                } else {
+                    .None
+                }
+
+                items.push(DigestItem {
+                    spine_index: ch.spine_index
+                    block_index: blk.block_index
+                    chapter_title: ch.title.clone()
+                    location_label: final_loc
+                    color: color
+                    context_before: ctx_before
+                    passage: passage
+                    context_after: ctx_after
+                    note_bodies: move note_bodies
+                    tags: move tags
+                })
+            }
+
+            pos += 1u64
+        }
+    }
+
+    let highlighted_blocks = items.len()
+    let compression_pct = compute_compression_pct(total_blocks, highlighted_blocks)
+    BookDigest {
+        total_blocks: total_blocks
+        highlighted_blocks: highlighted_blocks
+        compression_pct: compression_pct
+        items: move items
+    }
+}
+
+priv fn push_blockquote(mut out: std.bytes.Bytes, text: str) {
+    for line in text.lines() {
+        out.push_str("> ")
+        out.push_str(line)
+        out.push_str("\n")
+    }
+}
+
+/// Render a `BookDigest` as a clean Markdown study guide.
+pub fn format_digest_markdown(book_title: str, digest: BookDigest) -> str {
+    let out = std.bytes.Bytes.new()
+    let title = if book_title.trim().is_empty() {
+        "Libro sin título"
+    } else {
+        book_title.trim()
+    }
+    out.push_str("# Digest — ${title}\n\n")
+    if digest.total_blocks > 0u64 {
+        out.push_str("_${digest.highlighted_blocks} de ${digest.total_blocks} bloques · ${digest.compression_pct}% comprimido_\n\n")
+    } else {
+        out.push_str("_${digest.highlighted_blocks} pasajes_\n\n")
+    }
+
+    if digest.items.is_empty() {
+        out.push_str("_No hay pasajes destacados para este filtro._\n")
+        return out.to_str() catch { std.Malformed { .. } => "" }
+    }
+
+    let last_chapter = ""
+    let has_last_chapter = false
+    for item in digest.items {
+        let ch_heading = item.chapter_title.trim()
+        if !ch_heading.is_empty() && (!has_last_chapter || ch_heading != last_chapter) {
+            out.push_str("## ${ch_heading}\n\n")
+            last_chapter = ch_heading.clone()
+            has_last_chapter = true
+        }
+
+        out.push_str("### ${item.location_label} · [${item.color.default_label()}]\n\n")
+        if item.context_before is .Some(cb) {
+            out.push_str("_${cb.trim()}_\n\n")
+        }
+        push_blockquote(mut out, item.passage)
+        out.push_str("\n")
+        if item.context_after is .Some(ca) {
+            out.push_str("_${ca.trim()}_\n\n")
+        }
+        if !item.note_bodies.is_empty() {
+            for body in item.note_bodies {
+                out.push_str("- ${body}\n")
+            }
+            out.push_str("\n")
+        }
+        if !item.tags.is_empty() {
+            out.push_str("Etiquetas: ")
+            out.push_str(std.text.join(item.tags.clone(), " "))
+            out.push_str("\n\n")
+        }
+    }
+
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+test "build_book_digest squeezes multiple chapters with +-1 context skipping images" {
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 1u32
+            title: "Capítulo II"
+            blocks: [
+                ReflowBlock { block_index: 0u32, kind: .Paragraph, text: "Antes II." }
+                ReflowBlock { block_index: 1u32, kind: .Paragraph, text: "Idea central II." }
+                ReflowBlock { block_index: 2u32, kind: .Image, text: "img/fig1.png" }
+                ReflowBlock { block_index: 3u32, kind: .Paragraph, text: "Después II." }
+            ]
+        }
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Capítulo I"
+            blocks: [
+                ReflowBlock { block_index: 0u32, kind: .Heading { level: 1u8 }, text: "Inicio" }
+                ReflowBlock { block_index: 1u32, kind: .Image, text: "img/cover.png" }
+                ReflowBlock { block_index: 2u32, kind: .Paragraph, text: "Pasaje clave I." }
+                ReflowBlock { block_index: 3u32, kind: .Paragraph, text: "Cierre I." }
+                ReflowBlock { block_index: 4u32, kind: .Paragraph, text: "Relleno extra I." }
+            ]
+        }
+    ]
+    let highlights: Vec<hoofy.core.Highlight> = [
+        hoofy.core.Highlight {
+            id: "h1"
+            book_id: "b1"
+            anchor: .ReflowRange { spine_index: 0u32, block_index: 2u32, start_byte: 0u32, end_byte: 15u32 }
+            location_label: "Cap. I · p.1"
+            quote: "Pasaje clave I."
+            color: .Yellow
+        }
+        hoofy.core.Highlight {
+            id: "h2"
+            book_id: "b1"
+            anchor: .ReflowRange { spine_index: 1u32, block_index: 1u32, start_byte: 0u32, end_byte: 16u32 }
+            location_label: "Cap. II · p.2"
+            quote: "Idea central II."
+            color: .Blue
+        }
+    ]
+    let notes: Vec<hoofy.core.Note> = []
+
+    let digest = build_book_digest(chapters.view_of(), highlights.view_of(), notes.view_of(), true, .None)
+    // Non-image blocks: 4 in ch0 + 3 in ch1 = 7
+    assert digest.total_blocks == 7u64
+    assert digest.highlighted_blocks == 2u64
+    // (7 - 2) * 100 / 7 = 71%
+    assert digest.compression_pct == 71u8
+    assert digest.items.len() == 2u64
+
+    // Ordered by spine_index ascending even though input chapters were reversed
+    assert digest.items[0].spine_index == 0u32
+    assert digest.items[0].chapter_title == "Capítulo I"
+    assert digest.items[0].location_label == "Cap. I · p.1"
+    assert digest.items[0].color == .Yellow
+    assert digest.items[0].context_before == .Some("Inicio")
+    assert digest.items[0].passage == "Pasaje clave I."
+    assert digest.items[0].context_after == .Some("Cierre I.")
+
+    assert digest.items[1].spine_index == 1u32
+    assert digest.items[1].chapter_title == "Capítulo II"
+    assert digest.items[1].color == .Blue
+    assert digest.items[1].context_before == .Some("Antes II.")
+    assert digest.items[1].passage == "Idea central II."
+    assert digest.items[1].context_after == .Some("Después II.")
+
+    // Without context
+    let compact = build_book_digest(chapters.view_of(), highlights.view_of(), notes.view_of(), false, .None)
+    assert compact.items[0].context_before == .None
+    assert compact.items[0].context_after == .None
+}
+
+test "build_book_digest respects color filter" {
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Filtro"
+            blocks: [
+                ReflowBlock { block_index: 0u32, kind: .Paragraph, text: "Uno" }
+                ReflowBlock { block_index: 1u32, kind: .Paragraph, text: "Dos" }
+                ReflowBlock { block_index: 2u32, kind: .Paragraph, text: "Tres" }
+                ReflowBlock { block_index: 3u32, kind: .Paragraph, text: "Cuatro" }
+            ]
+        }
+    ]
+    let highlights: Vec<hoofy.core.Highlight> = [
+        hoofy.core.Highlight {
+            id: "h1"
+            book_id: "b1"
+            anchor: .ReflowRange { spine_index: 0u32, block_index: 0u32, start_byte: 0u32, end_byte: 3u32 }
+            location_label: "L1"
+            quote: "Uno"
+            color: .Yellow
+        }
+        hoofy.core.Highlight {
+            id: "h2"
+            book_id: "b1"
+            anchor: .ReflowRange { spine_index: 0u32, block_index: 2u32, start_byte: 0u32, end_byte: 4u32 }
+            location_label: "L3"
+            quote: "Tres"
+            color: .Rose
+        }
+    ]
+    let notes: Vec<hoofy.core.Note> = [
+        hoofy.core.Note {
+            id: "n1"
+            book_id: "b1"
+            anchor: .ReflowRange { spine_index: 0u32, block_index: 1u32, start_byte: 0u32, end_byte: 3u32 }
+            location_label: "L2"
+            color: .Rose
+            body_md: "Objeción al segundo bloque"
+            tags: ["#critica"]
+        }
+    ]
+
+    let rose = build_book_digest(chapters.view_of(), highlights.view_of(), notes.view_of(), false, .Some(.Rose))
+    assert rose.total_blocks == 4u64
+    assert rose.highlighted_blocks == 2u64
+    assert rose.compression_pct == 50u8
+    assert rose.items[0].block_index == 1u32
+    assert rose.items[0].color == .Rose
+    assert rose.items[0].note_bodies.len() == 1u64
+    assert rose.items[1].block_index == 2u32
+    assert rose.items[1].color == .Rose
+
+    let green = build_book_digest(chapters.view_of(), highlights.view_of(), notes.view_of(), false, .Some(.Green))
+    assert green.items.len() == 0u64
+    assert green.compression_pct == 100u8
+}
+
+test "build_book_digest combines highlight with multiple notes and deduplicates tags" {
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Estudio"
+            blocks: [
+                ReflowBlock { block_index: 0u32, kind: .Paragraph, text: "Contexto inicial." }
+                ReflowBlock { block_index: 1u32, kind: .Paragraph, text: "Definición formal del sistema." }
+                ReflowBlock { block_index: 2u32, kind: .Paragraph, text: "Ejemplo aplicado." }
+            ]
+        }
+    ]
+    let highlights: Vec<hoofy.core.Highlight> = [
+        hoofy.core.Highlight {
+            id: "h1"
+            book_id: "b1"
+            anchor: .ReflowRange { spine_index: 0u32, block_index: 1u32, start_byte: 0u32, end_byte: 18u32 }
+            location_label: "Estudio · 66%"
+            quote: "Definición formal"
+            color: .Blue
+        }
+    ]
+    let notes: Vec<hoofy.core.Note> = [
+        hoofy.core.Note {
+            id: "n1"
+            book_id: "b1"
+            highlight_id: .Some("h1")
+            anchor: .ReflowRange { spine_index: 0u32, block_index: 1u32, start_byte: 0u32, end_byte: 18u32 }
+            location_label: "Estudio · 66%"
+            color: .Blue
+            body_md: "Primera nota clave."
+            tags: ["#arquitectura", "#core", "  "]
+        }
+        hoofy.core.Note {
+            id: "n2"
+            book_id: "b1"
+            highlight_id: .Some("h1")
+            anchor: .ReflowRange { spine_index: 0u32, block_index: 1u32, start_byte: 0u32, end_byte: 18u32 }
+            location_label: "Estudio · 66%"
+            color: .Green
+            body_md: "  Segunda nota conectada.  "
+            tags: ["#core", "#repaso"]
+        }
+    ]
+
+    let digest = build_book_digest(chapters.view_of(), highlights.view_of(), notes.view_of(), true, .None)
+    assert digest.items.len() == 1u64
+    let item = digest.items[0]
+    assert item.color == .Blue
+    assert item.note_bodies.len() == 2u64
+    assert item.note_bodies[0] == "Primera nota clave."
+    assert item.note_bodies[1] == "Segunda nota conectada."
+    assert item.tags.len() == 3u64
+    assert item.tags[0] == "#arquitectura"
+    assert item.tags[1] == "#core"
+    assert item.tags[2] == "#repaso"
+}
+
+test "build_book_digest falls back to non-reflow notes sorted by page when chapters empty" {
+    let chapters: Vec<ReflowChapter> = []
+    let highlights: Vec<hoofy.core.Highlight> = []
+    let notes: Vec<hoofy.core.Note> = [
+        hoofy.core.Note {
+            id: "n_late"
+            book_id: "pdf1"
+            anchor: .BookmarkSpot { page: 14u32, spine_index: .None, progress_bp: 5000u16 }
+            location_label: "Pág. 15"
+            color: .Green
+            title: "Resumen del capítulo"
+            body_md: "Punto importante de cierre."
+            tags: ["#resumen"]
+        }
+        hoofy.core.Note {
+            id: "n_early"
+            book_id: "pdf1"
+            anchor: .PdfText { page: 2u32, start_char: 10u32, end_char: 40u32, quads: [] }
+            location_label: "Pág. 3"
+            quote: .Some("Cita textual en PDF.")
+            color: .Yellow
+            body_md: "Revisar luego."
+            tags: ["#pdf", "#cita"]
+        }
+        hoofy.core.Note {
+            id: "n_mid"
+            book_id: "pdf1"
+            anchor: .Region { page: 7u32, rect: hoofy.core.NormRect { x: 0.1, y: 0.2, w: 0.5, h: 0.3 } }
+            location_label: "Pág. 8"
+            color: .Rose
+            title: "Diagrama clave"
+            body_md: "Explica el flujo."
+            tags: ["#diagrama"]
+        }
+        hoofy.core.Note {
+            id: "n_reflow_ignored"
+            book_id: "pdf1"
+            anchor: .ReflowRange { spine_index: 0u32, block_index: 0u32, start_byte: 0u32, end_byte: 5u32 }
+            location_label: "Reflow"
+            color: .Yellow
+            body_md: "Should be skipped."
+        }
+    ]
+
+    let digest = build_book_digest(chapters.view_of(), highlights.view_of(), notes.view_of(), true, .None)
+    assert digest.total_blocks == 0u64
+    assert digest.highlighted_blocks == 3u64
+    assert digest.compression_pct == 0u8
+    assert digest.items.len() == 3u64
+
+    assert digest.items[0].spine_index == 2u32
+    assert digest.items[0].passage == "Cita textual en PDF."
+    assert digest.items[0].note_bodies[0] == "Revisar luego."
+
+    assert digest.items[1].spine_index == 7u32
+    assert digest.items[1].passage == "Diagrama clave"
+    assert digest.items[1].color == .Rose
+
+    assert digest.items[2].spine_index == 14u32
+    assert digest.items[2].passage == "Resumen del capítulo"
+    assert digest.items[2].tags[0] == "#resumen"
+
+    // Color filter applies to fallback too
+    let only_rose = build_book_digest(chapters.view_of(), highlights.view_of(), notes.view_of(), true, .Some(.Rose))
+    assert only_rose.items.len() == 1u64
+    assert only_rose.items[0].spine_index == 7u32
+}
+
+test "build_book_digest handles zero compression and empty input" {
+    let empty = build_book_digest([], [], [], true, .None)
+    assert empty.total_blocks == 0u64
+    assert empty.highlighted_blocks == 0u64
+    assert empty.compression_pct == 0u8
+    assert empty.items.is_empty()
+
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Único"
+            blocks: [
+                ReflowBlock { block_index: 0u32, kind: .Paragraph, text: "Todo destacado." }
+            ]
+        }
+    ]
+    let highlights: Vec<hoofy.core.Highlight> = [
+        hoofy.core.Highlight {
+            id: "h1"
+            book_id: "b1"
+            anchor: .ReflowRange { spine_index: 0u32, block_index: 0u32, start_byte: 0u32, end_byte: 5u32 }
+            location_label: "Único · 100%"
+            quote: "Todo"
+            color: .Yellow
+        }
+    ]
+    let full = build_book_digest(chapters.view_of(), highlights.view_of(), [], true, .None)
+    assert full.total_blocks == 1u64
+    assert full.highlighted_blocks == 1u64
+    assert full.compression_pct == 0u8
+}
+
+test "format_digest_markdown renders readable study guide" {
+    let digest = BookDigest {
+        total_blocks: 10u64
+        highlighted_blocks: 1u64
+        compression_pct: 90u8
+        items: [
+            DigestItem {
+                spine_index: 0u32
+                block_index: 2u32
+                chapter_title: "Capítulo I"
+                location_label: "Cap. I · 30%"
+                color: .Blue
+                context_before: .Some("Párrafo anterior.")
+                passage: "Definición importante.\nSegunda línea."
+                context_after: .Some("Párrafo siguiente.")
+                note_bodies: ["Recordar para el examen."]
+                tags: ["#estudio", "#definicion"]
+            }
+        ]
+    }
+    let md = format_digest_markdown("Ficciones", digest)
+    assert md.contains("# Digest — Ficciones")
+    assert md.contains("1 de 10 bloques · 90% comprimido")
+    assert md.contains("## Capítulo I")
+    assert md.contains("### Cap. I · 30% · [Definición]")
+    assert md.contains("_Párrafo anterior._")
+    assert md.contains("> Definición importante.")
+    assert md.contains("> Segunda línea.")
+    assert md.contains("_Párrafo siguiente._")
+    assert md.contains("- Recordar para el examen.")
+    assert md.contains("Etiquetas: #estudio #definicion")
+
+    let empty_digest = BookDigest {
+        total_blocks: 5u64
+        highlighted_blocks: 0u64
+        compression_pct: 100u8
+        items: []
+    }
+    let empty_md = format_digest_markdown("", empty_digest)
+    assert empty_md.contains("# Digest — Libro sin título")
+    assert empty_md.contains("No hay pasajes destacados")
+}
