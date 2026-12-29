@@ -1,0 +1,508 @@
+/// Cross-book note linking (`[[wikilinks]]`), backlinks index, and autocomplete suggestions.
+namespace hoofy.storage
+
+/// Directed link from one note to another note (within the same book or across books).
+@derive(Eq, std.Json)
+pub struct NoteLink {
+    pub source_note_id: str
+    pub target_note_id: str
+    pub target_book_id: str
+    pub label: str
+    pub created_at: i64
+}
+
+/// Resolved note link target or backlink source enriched with book and location metadata.
+@derive(Eq, std.Json)
+pub struct ResolvedLink {
+    pub note_id: str
+    pub book_id: str
+    pub book_title: str
+    pub location_label: str
+    pub page_index: u32
+    pub excerpt: str
+}
+
+pub const LINKS_SCHEMA_SQL: str = r##"
+CREATE TABLE IF NOT EXISTS note_links (
+    source_note_id TEXT NOT NULL,
+    target_note_id TEXT NOT NULL,
+    target_book_id TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(source_note_id, target_note_id)
+);
+CREATE INDEX IF NOT EXISTS idx_note_links_target ON note_links(target_note_id);
+"##
+
+@derive(sql.Row)
+priv struct ResolvedLinkRow {
+    note_id: str
+    book_id: str
+    book_title: str
+    anchor_json: str
+    location_label: str
+    title: str
+    body_md: str
+    quote: Option<str>
+    label: str
+}
+
+priv fn is_utf8_cont_byte(b: u8) -> bool {
+    (b & 0xC0u8) == 0x80u8
+}
+
+priv fn collapse_and_truncate(raw: str, max_bytes: u64) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(std.num.min<u64>(trimmed.len(), max_bytes + 4u64))
+    let prev_space = true
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            if !prev_space {
+                out.push_byte(32u8)
+                prev_space = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    let collapsed = (out.to_str() catch { std.Malformed { .. } => trimmed }).trim()
+    if collapsed.len() <= max_bytes {
+        return collapsed
+    }
+    let end = max_bytes
+    while end > 0u64 && is_utf8_cont_byte(collapsed.byte(end)) {
+        end -= 1u64
+    }
+    let prefix = collapsed[0u64..end].trim()
+    "${prefix}…"
+}
+
+priv fn build_excerpt(title: str, body_md: str, quote: Option<str>, label: str) -> str {
+    let t = collapse_and_truncate(title, 80u64)
+    let b = collapse_and_truncate(body_md, 120u64)
+    let q = match quote {
+        .Some(qv) => collapse_and_truncate(qv, 120u64)
+        .None => ""
+    }
+    let l = collapse_and_truncate(label, 80u64)
+    if !t.is_empty() && !b.is_empty() {
+        collapse_and_truncate("${t} — ${b}", 140u64)
+    } else if !t.is_empty() {
+        t
+    } else if !b.is_empty() {
+        b
+    } else if !q.is_empty() {
+        q
+    } else {
+        l
+    }
+}
+
+priv fn page_from_anchor_json(raw: str) -> u32 {
+    let anchor = try { hoofy.core.Anchor.from_json(raw)? } catch {
+        std.json.Bad { .. } => return 0u32
+    }
+    anchor.page_index()
+}
+
+priv fn resolved_link_from_row(move r: ResolvedLinkRow) -> ResolvedLink {
+    ResolvedLink {
+        note_id: r.note_id
+        book_id: r.book_id
+        book_title: r.book_title
+        location_label: r.location_label
+        page_index: page_from_anchor_json(r.anchor_json)
+        excerpt: build_excerpt(r.title, r.body_md, r.quote, r.label)
+    }
+}
+
+priv fn like_escape(q: str) -> str {
+    let escaped = q.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    "%${escaped}%"
+}
+
+priv fn vec_contains_str(items: Vec<str>, needle: str) -> bool {
+    for item in items {
+        if item == needle {
+            return true
+        }
+    }
+    false
+}
+
+/// Ensure the `note_links` table and target index exist in the active SQLite database.
+pub fn migrate_links() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(LINKS_SCHEMA_SQL)?
+}
+
+/// Create or update a directed link between two notes. Ignores self-links (`source == target`).
+pub fn link_notes(link: NoteLink) needs { sql.Db } fails { sql.Error } {
+    if link.source_note_id == link.target_note_id {
+        return
+    }
+    if link.source_note_id.is_empty() || link.target_note_id.is_empty() {
+        return
+    }
+    let _ = sql"""
+        INSERT INTO note_links(source_note_id, target_note_id, target_book_id, label, created_at)
+        VALUES(${link.source_note_id}, ${link.target_note_id}, ${link.target_book_id}, ${link.label}, ${link.created_at})
+        ON CONFLICT(source_note_id, target_note_id) DO UPDATE SET
+            target_book_id = excluded.target_book_id,
+            label = excluded.label,
+            created_at = excluded.created_at
+    """.exec()?
+}
+
+/// Remove a directed link between two notes.
+pub fn unlink_notes(source_note_id: str, target_note_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        DELETE FROM note_links
+        WHERE source_note_id = $source_note_id AND target_note_id = $target_note_id
+    """.exec()?
+}
+
+/// List all outgoing links from `source_note_id`, joined with target notes and books
+/// so clicking a link can jump straight to the target book and exact page.
+pub fn list_outgoing_links(source_note_id: str) -> Vec<ResolvedLink> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT n.id AS note_id,
+               n.book_id AS book_id,
+               COALESCE(b.title, '') AS book_title,
+               n.anchor_json AS anchor_json,
+               n.location_label AS location_label,
+               n.title AS title,
+               n.body_md AS body_md,
+               n.quote AS quote,
+               l.label AS label
+        FROM note_links l
+        INNER JOIN notes n ON n.id = l.target_note_id
+        LEFT JOIN books b ON b.id = n.book_id
+        WHERE l.source_note_id = $source_note_id
+        ORDER BY l.created_at DESC, n.updated_at DESC
+    """.query_as<ResolvedLinkRow>()?
+    let out: Vec<ResolvedLink> = []
+    for r in move rows {
+        out.push(resolved_link_from_row(move r))
+    }
+    out
+}
+
+/// List all notes across all books that link to `target_note_id`.
+pub fn list_backlinks(target_note_id: str) -> Vec<ResolvedLink> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT n.id AS note_id,
+               n.book_id AS book_id,
+               COALESCE(b.title, '') AS book_title,
+               n.anchor_json AS anchor_json,
+               n.location_label AS location_label,
+               n.title AS title,
+               n.body_md AS body_md,
+               n.quote AS quote,
+               l.label AS label
+        FROM note_links l
+        INNER JOIN notes n ON n.id = l.source_note_id
+        LEFT JOIN books b ON b.id = n.book_id
+        WHERE l.target_note_id = $target_note_id
+        ORDER BY l.created_at DESC, n.updated_at DESC
+    """.query_as<ResolvedLinkRow>()?
+    let out: Vec<ResolvedLink> = []
+    for r in move rows {
+        out.push(resolved_link_from_row(move r))
+    }
+    out
+}
+
+/// Parse unique `[[target]]` and `[[target|alias]]` wikilink targets from Markdown text.
+/// Empty `[[]]`, whitespace-only targets, `[[|alias]]`, and unclosed brackets are ignored.
+pub fn extract_wikilinks(body_md: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = body_md.len()
+    if n < 4u64 {
+        return out
+    }
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        if body_md.byte(i) == 91u8 && body_md.byte(i + 1u64) == 91u8 {
+            if i + 2u64 < n && body_md.byte(i + 2u64) == 91u8 {
+                i += 1u64
+                continue
+            }
+            let start = i + 2u64
+            let j = start
+            let closed = false
+            while j + 1u64 < n {
+                let bj = body_md.byte(j)
+                if bj == 10u8 || bj == 13u8 {
+                    i = j + 1u64
+                    break
+                }
+                if bj == 91u8 && body_md.byte(j + 1u64) == 91u8 {
+                    start = j + 2u64
+                    j += 2u64
+                    continue
+                }
+                if bj == 93u8 && body_md.byte(j + 1u64) == 93u8 {
+                    let raw_inner = body_md[start..j]
+                    let target = raw_inner
+                    let pipe_pos: Option<u64> = .None
+                    for k in 0..raw_inner.len() {
+                        if raw_inner.byte(k) == 124u8 {
+                            pipe_pos = .Some(k)
+                            break
+                        }
+                    }
+                    if pipe_pos is .Some(pk) {
+                        target = raw_inner[0u64..pk]
+                    }
+                    let clean = target.trim()
+                    if !clean.is_empty() && !vec_contains_str(out, clean) {
+                        out.push(clean.clone())
+                    }
+                    i = j + 2u64
+                    closed = true
+                    break
+                }
+                j += 1u64
+            }
+            if !closed && j + 1u64 >= n {
+                break
+            }
+        } else {
+            i += 1u64
+        }
+    }
+    out
+}
+
+/// Search across all notes and books to power `[[` autocomplete inside a note editor.
+/// Excludes `exclude_note_id` and caps results at `limit`.
+pub fn suggest_link_candidates(query: str, exclude_note_id: str, limit: u32) -> Vec<ResolvedLink> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<ResolvedLink> = []
+    if limit == 0u32 {
+        return out
+    }
+    let cap = limit.to_u64()
+    let trimmed = query.trim()
+
+    let rows = if trimmed.is_empty() {
+        sql"""
+            SELECT n.id AS note_id,
+                   n.book_id AS book_id,
+                   COALESCE(b.title, '') AS book_title,
+                   n.anchor_json AS anchor_json,
+                   n.location_label AS location_label,
+                   n.title AS title,
+                   n.body_md AS body_md,
+                   n.quote AS quote,
+                   '' AS label
+            FROM notes n
+            LEFT JOIN books b ON b.id = n.book_id
+            WHERE n.id != $exclude_note_id
+            ORDER BY n.updated_at DESC, n.created_at DESC
+        """.query_as<ResolvedLinkRow>()?
+    } else {
+        let lower = hoofy.core.to_ascii_lower(trimmed)
+        let pat = like_escape(lower)
+        sql"""
+            SELECT n.id AS note_id,
+                   n.book_id AS book_id,
+                   COALESCE(b.title, '') AS book_title,
+                   n.anchor_json AS anchor_json,
+                   n.location_label AS location_label,
+                   n.title AS title,
+                   n.body_md AS body_md,
+                   n.quote AS quote,
+                   '' AS label
+            FROM notes n
+            LEFT JOIN books b ON b.id = n.book_id
+            WHERE n.id != $exclude_note_id
+              AND (lower(n.title) LIKE $pat ESCAPE '!'
+                OR lower(n.body_md) LIKE $pat ESCAPE '!'
+                OR lower(COALESCE(n.quote, '')) LIKE $pat ESCAPE '!'
+                OR lower(n.tags_csv) LIKE $pat ESCAPE '!'
+                OR lower(n.location_label) LIKE $pat ESCAPE '!'
+                OR lower(COALESCE(b.title, '')) LIKE $pat ESCAPE '!'
+                OR lower(n.id) LIKE $pat ESCAPE '!')
+            ORDER BY n.updated_at DESC, n.created_at DESC
+        """.query_as<ResolvedLinkRow>()?
+    }
+
+    for r in move rows {
+        if out.len() >= cap {
+            return out
+        }
+        out.push(resolved_link_from_row(move r))
+    }
+    out
+}
+
+test "cross-book note links, backlinks, autocomplete, and wikilink parsing" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+        migrate_links()?
+        // Calling migrate_links twice must be idempotent
+        migrate_links()?
+
+        let book_a = hoofy.core.Book {
+            id: "book-a"
+            file_path: "/books/ddia.pdf"
+            title: "Designing Data-Intensive Applications"
+            author: "Martin Kleppmann"
+            format: .Pdf
+            total_units: 611u32
+            added_at: 100i64
+            last_opened_at: 200i64
+        }
+        let book_b = hoofy.core.Book {
+            id: "book-b"
+            file_path: "/books/sicp.epub"
+            title: "Structure and Interpretation"
+            author: "Abelson & Sussman"
+            format: .Epub
+            total_units: 120u32
+            added_at: 110i64
+            last_opened_at: 210i64
+        }
+        upsert_book(book_a)?
+        upsert_book(book_b)?
+
+        let note_a = hoofy.core.Note {
+            id: "note-a"
+            book_id: "book-a"
+            highlight_id: .None
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 14u32, spine_index: .None, progress_bp: 500u16 }
+            location_label: "Pág. 15"
+            quote: .None
+            color: .Yellow
+            title: "Consensus tradeoff"
+            body_md: "Compare with [[note-b|Recursion note]] and [[]]"
+            tags: ["#distributed"]
+            created_at: 300i64
+            updated_at: 300i64
+        }
+        let note_b = hoofy.core.Note {
+            id: "note-b"
+            book_id: "book-b"
+            highlight_id: .None
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 41u32, spine_index: .Some(3u32), progress_bp: 3500u16 }
+            location_label: "Cap. 3 · Pág. 42"
+            quote: .Some("Abstraction barriers separate interface from implementation.")
+            color: .Blue
+            title: "Abstraction barriers"
+            body_md: "Clean layering keeps distributed systems composable."
+            tags: ["#abstraction"]
+            created_at: 310i64
+            updated_at: 320i64
+        }
+        let note_c = hoofy.core.Note {
+            id: "note-c"
+            book_id: "book-a"
+            highlight_id: .None
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 88u32, spine_index: .None, progress_bp: 1400u16 }
+            location_label: "Pág. 89"
+            quote: .None
+            color: .Green
+            title: "Storage engines"
+            body_md: "LSM-trees optimize sequential writes."
+            tags: ["#storage"]
+            created_at: 330i64
+            updated_at: 330i64
+        }
+        save_note(note_a)?
+        save_note(note_b)?
+        save_note(note_c)?
+
+        // Self-link must be ignored
+        link_notes(NoteLink {
+            source_note_id: "note-a"
+            target_note_id: "note-a"
+            target_book_id: "book-a"
+            label: "self"
+            created_at: 400i64
+        })?
+        assert list_outgoing_links("note-a")?.len() == 0u64
+
+        // Cross-book link Note A -> Note B
+        link_notes(NoteLink {
+            source_note_id: "note-a"
+            target_note_id: "note-b"
+            target_book_id: "book-b"
+            label: "initial"
+            created_at: 410i64
+        })?
+        // Upsert updates existing link without duplicating
+        link_notes(NoteLink {
+            source_note_id: "note-a"
+            target_note_id: "note-b"
+            target_book_id: "book-b"
+            label: "Recursion note"
+            created_at: 420i64
+        })?
+
+        let outgoing = list_outgoing_links("note-a")?
+        assert outgoing.len() == 1u64
+        assert outgoing[0].note_id == "note-b"
+        assert outgoing[0].book_id == "book-b"
+        assert outgoing[0].book_title == "Structure and Interpretation"
+        assert outgoing[0].location_label == "Cap. 3 · Pág. 42"
+        assert outgoing[0].page_index == 41u32
+        assert outgoing[0].excerpt.contains("Abstraction barriers")
+
+        // Backlinks on Note B resolve Note A across books
+        let backlinks = list_backlinks("note-b")?
+        assert backlinks.len() == 1u64
+        assert backlinks[0].note_id == "note-a"
+        assert backlinks[0].book_id == "book-a"
+        assert backlinks[0].book_title == "Designing Data-Intensive Applications"
+        assert backlinks[0].location_label == "Pág. 15"
+        assert backlinks[0].page_index == 14u32
+
+        // Autocomplete suggestions across books, excluding source note
+        let empty_query = suggest_link_candidates("", "note-a", 10u32)?
+        assert empty_query.len() == 2u64
+        assert empty_query[0].note_id == "note-c"
+        assert empty_query[1].note_id == "note-b"
+
+        let filtered = suggest_link_candidates("abstraction", "note-a", 5u32)?
+        assert filtered.len() == 1u64
+        assert filtered[0].note_id == "note-b"
+        assert filtered[0].book_title == "Structure and Interpretation"
+
+        let by_book = suggest_link_candidates("interpretation", "note-a", 5u32)?
+        assert by_book.len() == 1u64
+        assert by_book[0].note_id == "note-b"
+
+        let capped = suggest_link_candidates("", "note-a", 1u32)?
+        assert capped.len() == 1u64
+
+        // Unlink removes both outgoing and backlink results
+        unlink_notes("note-a", "note-b")?
+        assert list_outgoing_links("note-a")?.len() == 0u64
+        assert list_backlinks("note-b")?.len() == 0u64
+    }
+}
+
+test "extract_wikilinks handles plain, alias, empty, nested, and malformed patterns" {
+    let links = extract_wikilinks("See [[alpha]] and [[beta|Beta Label]] plus [[]], [[   ]], [[|only-alias]], [[alpha]], [[[gamma]]], and [[unclosed")
+    assert links.len() == 3u64
+    assert links[0] == "alpha"
+    assert links[1] == "beta"
+    assert links[2] == "gamma"
+
+    let multiline = extract_wikilinks("Broken [[first\nsecond]] then [[ valid-id | Alias ]]")
+    assert multiline.len() == 1u64
+    assert multiline[0] == "valid-id"
+
+    let utf8_links = extract_wikilinks("Ver [[índice-general|Índice]] y [[capítulo-2]]")
+    assert utf8_links.len() == 2u64
+    assert utf8_links[0] == "índice-general"
+    assert utf8_links[1] == "capítulo-2"
+
+    assert extract_wikilinks("").len() == 0u64
+    assert extract_wikilinks("[[]]").len() == 0u64
+}
