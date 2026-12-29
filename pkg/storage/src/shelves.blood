@@ -1,0 +1,640 @@
+/// Library shelves, reading status tracking, and manga/book series grouping.
+namespace hoofy.storage
+
+/// User-assigned reading state for a book in the library.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ReadingStatus {
+    ToRead,
+    Reading,
+    Finished,
+}
+
+pub fn ReadingStatus.as_str(st: ReadingStatus) -> str {
+    match st {
+        .ToRead => "to_read"
+        .Reading => "reading"
+        .Finished => "finished"
+    }
+}
+
+pub fn ReadingStatus.label(st: ReadingStatus) -> str {
+    match st {
+        .ToRead => "Por leer"
+        .Reading => "Leyendo"
+        .Finished => "Terminado"
+    }
+}
+
+pub fn ReadingStatus.from_str(s: str) -> ReadingStatus {
+    let lower = hoofy.core.to_ascii_lower(s.trim())
+    if lower == "to_read" || lower == "toread" || lower == "por leer" || lower == "por_leer" {
+        return .ToRead
+    }
+    if lower == "finished" || lower == "done" || lower == "terminado" || lower == "completado" {
+        return .Finished
+    }
+    .Reading
+}
+
+pub fn ReadingStatus.next(st: ReadingStatus) -> ReadingStatus {
+    match st {
+        .ToRead => .Reading
+        .Reading => .Finished
+        .Finished => .ToRead
+    }
+}
+
+/// Library organization metadata for a book (status, optional series, optional shelf).
+@derive(Eq, std.Json)
+pub struct BookLibraryMeta {
+    pub book_id: str
+    pub status: ReadingStatus = .Reading
+    pub series_name: str = ""
+    pub series_index: u32 = 0u32
+    pub shelf_name: str = ""
+}
+
+/// Named user shelf / collection in the library.
+@derive(Eq, std.Json)
+pub struct Shelf {
+    pub id: str
+    pub name: str
+    pub created_at: i64
+}
+
+/// Grouped multi-volume manga or book series ordered by volume number.
+@derive(Eq, std.Json)
+pub struct SeriesGroup {
+    pub series_name: str
+    pub book_ids: Vec<str>
+    pub total_volumes: u32
+}
+
+pub const SHELVES_SCHEMA_SQL: str = r##"
+CREATE TABLE IF NOT EXISTS book_library_meta (
+    book_id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'reading',
+    series_name TEXT NOT NULL DEFAULT '',
+    series_index INTEGER NOT NULL DEFAULT 0,
+    shelf_name TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS shelves (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+"##
+
+@derive(sql.Row)
+priv struct BookLibraryMetaRow {
+    book_id: str
+    status: str
+    series_name: str
+    series_index: i64
+    shelf_name: str
+}
+
+@derive(sql.Row)
+priv struct ShelfRow {
+    id: str
+    name: str
+    created_at: i64
+}
+
+priv fn meta_from_row(move r: BookLibraryMetaRow) -> BookLibraryMeta {
+    let idx: u32 = if r.series_index <= 0i64 { 0u32 } else { r.series_index.to_u64().to_u32() }
+    BookLibraryMeta {
+        book_id: r.book_id
+        status: ReadingStatus.from_str(r.status)
+        series_name: r.series_name
+        series_index: idx
+        shelf_name: r.shelf_name
+    }
+}
+
+/// Ensure library shelves and book metadata tables exist in the active SQLite database.
+pub fn migrate_shelves() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SHELVES_SCHEMA_SQL)?
+}
+
+/// Insert or update library organization metadata for a book.
+pub fn upsert_book_meta(meta: BookLibraryMeta) needs { sql.Db } fails { sql.Error } {
+    let status = meta.status.as_str()
+    let idx = meta.series_index.to_u64().to_i64()
+    let _ = sql"""
+        INSERT INTO book_library_meta(book_id, status, series_name, series_index, shelf_name)
+        VALUES(${meta.book_id}, $status, ${meta.series_name}, $idx, ${meta.shelf_name})
+        ON CONFLICT(book_id) DO UPDATE SET
+            status = excluded.status,
+            series_name = excluded.series_name,
+            series_index = excluded.series_index,
+            shelf_name = excluded.shelf_name
+    """.exec()?
+}
+
+/// Load library organization metadata for a book, returning defaults if none is saved.
+pub fn get_book_meta(book_id: str) -> BookLibraryMeta needs { sql.Db } fails { sql.Error } {
+    let row = sql"""
+        SELECT book_id, status, series_name, series_index, shelf_name
+        FROM book_library_meta
+        WHERE book_id = $book_id
+    """.query_opt<BookLibraryMetaRow>()?
+    match move row {
+        .Some(r) => meta_from_row(move r)
+        .None => BookLibraryMeta { book_id: book_id.clone() }
+    }
+}
+
+/// Load all persisted book library metadata keyed by `book_id`.
+pub fn list_all_book_meta() -> Map<str, BookLibraryMeta> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT book_id, status, series_name, series_index, shelf_name
+        FROM book_library_meta
+    """.query_as<BookLibraryMetaRow>()?
+    let out = Map.new<str, BookLibraryMeta>()
+    for r in move rows {
+        let m = meta_from_row(move r)
+        let key = m.book_id.clone()
+        out.insert(key, move m)
+    }
+    out
+}
+
+/// Create a named library shelf (or rename if `id` already exists).
+pub fn create_shelf(id: str, name: str, ts: i64) needs { sql.Db } fails { sql.Error } {
+    let clean_name = name.trim()
+    let _ = sql"""
+        INSERT INTO shelves(id, name, created_at)
+        VALUES($id, $clean_name, $ts)
+        ON CONFLICT(id) DO UPDATE SET name = excluded.name
+    """.exec()?
+}
+
+/// List all shelves ordered by creation time ascending, then name ascending.
+pub fn list_shelves() -> Vec<Shelf> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT id, name, created_at
+        FROM shelves
+        ORDER BY created_at ASC, name ASC
+    """.query_as<ShelfRow>()?
+    let out: Vec<Shelf> = []
+    for r in move rows {
+        out.push(Shelf {
+            id: r.id
+            name: r.name
+            created_at: r.created_at
+        })
+    }
+    out
+}
+
+/// Delete a shelf by id and clear `shelf_name` on books assigned to it.
+pub fn delete_shelf(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        UPDATE book_library_meta
+        SET shelf_name = ''
+        WHERE shelf_name = (SELECT name FROM shelves WHERE id = $id)
+    """.exec()?
+    let _ = sql"DELETE FROM shelves WHERE id = $id".exec()?
+}
+
+// ---------------------------------------------------------------------------
+// Series inference & grouping helpers
+// ---------------------------------------------------------------------------
+
+priv fn is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn is_ascii_space(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn is_sep_byte(b: u8) -> bool {
+    // space, '-', ':', ',', '_', '/'
+    is_ascii_space(b) || b == 45u8 || b == 58u8 || b == 44u8 || b == 95u8 || b == 47u8
+}
+
+priv fn strip_trailing_seps(s: str) -> str {
+    let trimmed = s.trim()
+    let end = trimmed.len()
+    while end > 0u64 {
+        let b = trimmed.byte(end - 1u64)
+        if is_sep_byte(b) {
+            end -= 1u64
+        } else if end >= 3u64 && trimmed.byte(end - 3u64) == 226u8 && trimmed.byte(end - 2u64) == 128u8 && (b == 147u8 || b == 148u8) {
+            // UTF-8 en-dash (U+2013) or em-dash (U+2014)
+            end -= 3u64
+        } else {
+            break
+        }
+    }
+    trimmed[0u64..end].trim().clone()
+}
+
+priv fn parse_u32_digits(s: str) -> Option<u32> {
+    if s.is_empty() || s.len() > 9u64 {
+        return .None
+    }
+    let acc: u64 = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !is_ascii_digit(b) {
+            return .None
+        }
+        acc = acc * 10u64 + (b - 48u8).to_u64()
+    }
+    if acc == 0u64 {
+        return .None
+    }
+    .Some(acc.to_u32())
+}
+
+/// If `s` ends with ASCII digits, return `(prefix_before_digits, digits_str)`.
+priv fn split_trailing_digits(s: str) -> Option<(str, str)> {
+    let n = s.len()
+    if n == 0u64 { return .None }
+    let start = n
+    while start > 0u64 && is_ascii_digit(s.byte(start - 1u64)) {
+        start -= 1u64
+    }
+    if start == n { return .None }
+    .Some((s[0u64..start].clone(), s[start..n].clone()))
+}
+
+priv fn is_volume_keyword(kw: str) -> bool {
+    kw == "vol." || kw == "vol" || kw == "volume" || kw == "volumen"
+        || kw == "book" || kw == "bk." || kw == "bk"
+        || kw == "tomo" || kw == "t." || kw == "libro"
+        || kw == "part" || kw == "pt." || kw == "pt" || kw == "parte"
+        || kw == "chapter" || kw == "ch." || kw == "ch"
+        || kw == "cap." || kw == "cap"
+        || kw == "no." || kw == "num." || kw == "#"
+}
+
+priv fn try_parse_keyword_prefix(prefix_raw: str) -> Option<str> {
+    let trimmed = prefix_raw.trim()
+    if trimmed.is_empty() { return .None }
+    // Handle trailing `#` directly (e.g. "Berserk #3" or "Berserk # 3")
+    if trimmed.ends_with("#") {
+        let before = strip_trailing_seps(trimmed[0u64..(trimmed.len() - 1u64)].clone())
+        if !before.is_empty() {
+            return .Some(before)
+        }
+        return .None
+    }
+    // Extract the last whitespace/separator-delimited token
+    let n = trimmed.len()
+    let tok_start = n
+    while tok_start > 0u64 && !is_sep_byte(trimmed.byte(tok_start - 1u64)) {
+        tok_start -= 1u64
+    }
+    let last_tok = hoofy.core.to_ascii_lower(trimmed[tok_start..n].clone())
+    if is_volume_keyword(last_tok) {
+        let before = strip_trailing_seps(trimmed[0u64..tok_start].clone())
+        if !before.is_empty() {
+            return .Some(before)
+        }
+    }
+    .None
+}
+
+/// Infer `(series_name, volume_number)` from common manga and book title patterns.
+/// Supports:
+/// - `"Vagabond Vol. 14"`, `"Akira Volume 2"`, `"El Quijote Tomo 1"`, `"Series v14"`
+/// - `"Berserk #3"`
+/// - `"One Piece 102"`, `"Naruto 07"`
+/// - `"Dune (Book 2)"`, `"Dune (Vol. 2)"`
+/// Returns `("", 0u32)` when the title appears to be a standalone work.
+pub fn infer_series_from_title(title: str) -> (str, u32) {
+    let clean = title.trim()
+    if clean.is_empty() {
+        return ("", 0u32)
+    }
+
+    // 1. Parenthesized volume suffix: e.g. "Dune (Book 2)", "Dune (Vol. 3)", "Berserk (#3)"
+    if clean.ends_with(")") {
+        let open_idx_opt: Option<u64> = .None
+        let scan = clean.len() - 1u64
+        while scan > 0u64 {
+            scan -= 1u64
+            if clean.byte(scan) == 40u8 {
+                open_idx_opt = .Some(scan)
+                break
+            }
+        }
+        if open_idx_opt is .Some(open_idx) {
+            if open_idx > 0u64 {
+                let inner = clean[(open_idx + 1u64)..(clean.len() - 1u64)].trim()
+                if split_trailing_digits(inner) is .Some((in_prefix, in_digits)) {
+                    if parse_u32_digits(in_digits) is .Some(vol) {
+                        let in_kw = hoofy.core.to_ascii_lower(in_prefix.trim().clone())
+                        if is_volume_keyword(in_kw) {
+                            let base = strip_trailing_seps(clean[0u64..open_idx].clone())
+                            if !base.is_empty() {
+                                return (base, vol)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Split trailing digits for patterns 2, 3, 4
+    if split_trailing_digits(clean) is .Some((prefix_raw, digits)) {
+        if parse_u32_digits(digits) is .Some(vol) {
+            // 2. Compact `v14` / `v.14` suffix preceded by a separator (e.g. "Vagabond v14")
+            let p_trim = prefix_raw.trim()
+            let p_lower = hoofy.core.to_ascii_lower(p_trim.clone())
+            if p_lower.ends_with("v.") || p_lower.ends_with("v") {
+                let suffix_len: u64 = if p_lower.ends_with("v.") { 2u64 } else { 1u64 }
+                let before_idx = p_trim.len() - suffix_len
+                if before_idx > 0u64 && is_sep_byte(p_trim.byte(before_idx - 1u64)) {
+                    let base = strip_trailing_seps(p_trim[0u64..before_idx].clone())
+                    if !base.is_empty() {
+                        return (base, vol)
+                    }
+                }
+            }
+
+            // 3. Keyword or hash prefix (e.g. "Vagabond Vol. 14", "Berserk #3")
+            if try_parse_keyword_prefix(prefix_raw) is .Some(base) {
+                return (base, vol)
+            }
+
+            // 4. Bare trailing volume number (e.g. "One Piece 102", "Akira 01")
+            // Guard against 4-digit standalone years like "Blade Runner 2049".
+            let is_likely_vol = digits.len() <= 3u64 || digits.starts_with("0")
+            if is_likely_vol && !prefix_raw.is_empty() {
+                let last_b = prefix_raw.byte(prefix_raw.len() - 1u64)
+                if is_sep_byte(last_b) {
+                    let base = strip_trailing_seps(prefix_raw)
+                    if !base.is_empty() {
+                        return (base, vol)
+                    }
+                }
+            }
+        }
+    }
+
+    ("", 0u32)
+}
+
+priv struct SeriesEntry {
+    book_id: str
+    series_index: u32
+    title: str
+}
+
+priv struct SeriesBucket {
+    display_name: str
+    entries: Vec<SeriesEntry>
+}
+
+priv fn cmp_str_ci(a: str, b: str) -> std.Ordering {
+    let la = hoofy.core.to_ascii_lower(a)
+    let lb = hoofy.core.to_ascii_lower(b)
+    let na = la.len()
+    let nb = lb.len()
+    let n = std.num.min<u64>(na, nb)
+    for i in 0..n {
+        let ba = la.byte(i)
+        let bb = lb.byte(i)
+        if ba != bb {
+            return if ba < bb { .Less } else { .Greater }
+        }
+    }
+    if na < nb { .Less } else if na > nb { .Greater } else { .Equal }
+}
+
+/// Group books that belong to multi-volume series, sorted by `series_index` ascending.
+/// Explicit `BookLibraryMeta.series_name` takes precedence; otherwise falls back to
+/// `infer_series_from_title`. Standalone books (1 volume) are excluded.
+pub fn group_books_by_series(books: [hoofy.core.Book], metas: Map<str, BookLibraryMeta>) -> Vec<SeriesGroup> {
+    let key_to_idx = Map.new<str, u64>()
+    let buckets: Vec<SeriesBucket> = []
+
+    for b in books {
+        let s_name = ""
+        let s_idx = 0u32
+        if metas.lookup(b.id) is .Some(m) {
+            let trimmed = m.series_name.trim()
+            if !trimmed.is_empty() {
+                s_name = trimmed.clone()
+                s_idx = m.series_index
+            }
+        }
+        if s_name.is_empty() {
+            let (inferred_name, inferred_idx) = infer_series_from_title(b.title)
+            s_name = inferred_name
+            s_idx = inferred_idx
+        }
+        if s_name.is_empty() {
+            continue
+        }
+
+        let norm_key = hoofy.core.to_ascii_lower(s_name.clone())
+        let entry = SeriesEntry {
+            book_id: b.id.clone()
+            series_index: s_idx
+            title: b.title.clone()
+        }
+        if key_to_idx.lookup(norm_key) is .Some(idx) {
+            buckets[idx].entries.push(move entry)
+        } else {
+            let new_idx = buckets.len()
+            key_to_idx.insert(norm_key, new_idx)
+            let entries: Vec<SeriesEntry> = [move entry]
+            buckets.push(SeriesBucket {
+                display_name: s_name
+                entries: move entries
+            })
+        }
+    }
+
+    let groups: Vec<SeriesGroup> = []
+    for bucket in move buckets {
+        if bucket.entries.len() < 2u64 {
+            continue
+        }
+        let sorted = move bucket.entries
+        sorted.sort_by { (a: SeriesEntry, b: SeriesEntry) -> std.Ordering =>
+            if a.series_index != b.series_index {
+                return if a.series_index < b.series_index { .Less } else { .Greater }
+            }
+            let by_title = cmp_str_ci(a.title, b.title)
+            if by_title != .Equal {
+                return by_title
+            }
+            cmp_str_ci(a.book_id, b.book_id)
+        }
+        let ids: Vec<str> = []
+        for e in move sorted {
+            ids.push(e.book_id)
+        }
+        let count = ids.len().to_u32()
+        groups.push(SeriesGroup {
+            series_name: bucket.display_name
+            book_ids: move ids
+            total_volumes: count
+        })
+    }
+
+    groups.sort_by { (a: SeriesGroup, b: SeriesGroup) -> std.Ordering =>
+        cmp_str_ci(a.series_name, b.series_name)
+    }
+    groups
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+test "reading status labels, parsing, and cycle transitions" {
+    assert ReadingStatus.ToRead.as_str() == "to_read"
+    assert ReadingStatus.Reading.as_str() == "reading"
+    assert ReadingStatus.Finished.as_str() == "finished"
+
+    assert ReadingStatus.ToRead.label() == "Por leer"
+    assert ReadingStatus.Reading.label() == "Leyendo"
+    assert ReadingStatus.Finished.label() == "Terminado"
+
+    assert ReadingStatus.from_str("to_read") == .ToRead
+    assert ReadingStatus.from_str("Por leer") == .ToRead
+    assert ReadingStatus.from_str("reading") == .Reading
+    assert ReadingStatus.from_str("Leyendo") == .Reading
+    assert ReadingStatus.from_str("finished") == .Finished
+    assert ReadingStatus.from_str("Terminado") == .Finished
+    assert ReadingStatus.from_str("unknown") == .Reading
+
+    assert ReadingStatus.ToRead.next() == .Reading
+    assert ReadingStatus.Reading.next() == .Finished
+    assert ReadingStatus.Finished.next() == .ToRead
+}
+
+test "shelves CRUD and book library meta persistence in memory" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+        migrate_shelves()?
+        // Calling migrate_shelves twice must be idempotent
+        migrate_shelves()?
+
+        // Shelves CRUD
+        create_shelf("sh-1", "Manga", 100i64)?
+        create_shelf("sh-2", "Favoritos", 200i64)?
+        let shelves = list_shelves()?
+        assert shelves.len() == 2u64
+        assert shelves[0].id == "sh-1"
+        assert shelves[0].name == "Manga"
+        assert shelves[1].name == "Favoritos"
+
+        // Rename via upsert on same id
+        create_shelf("sh-1", "Manga Seinen", 100i64)?
+        let renamed = list_shelves()?
+        assert renamed.len() == 2u64
+        assert renamed[0].name == "Manga Seinen"
+
+        // Default meta when absent
+        let missing = get_book_meta("book-unknown")?
+        assert missing.book_id == "book-unknown"
+        assert missing.status == .Reading
+        assert missing.series_name == ""
+        assert missing.series_index == 0u32
+        assert missing.shelf_name == ""
+
+        // Upsert & read back
+        upsert_book_meta(BookLibraryMeta {
+            book_id: "b-1"
+            status: .ToRead
+            series_name: "Vagabond"
+            series_index: 14u32
+            shelf_name: "Manga Seinen"
+        })?
+        upsert_book_meta(BookLibraryMeta {
+            book_id: "b-2"
+            status: .Finished
+            series_name: "Dune"
+            series_index: 2u32
+            shelf_name: "Favoritos"
+        })?
+
+        let m1 = get_book_meta("b-1")?
+        assert m1.status == .ToRead
+        assert m1.series_name == "Vagabond"
+        assert m1.series_index == 14u32
+        assert m1.shelf_name == "Manga Seinen"
+
+        // Transition status and persist
+        upsert_book_meta(BookLibraryMeta {
+            status: m1.status.next()
+            ..m1
+        })?
+        assert get_book_meta("b-1")?.status == .Reading
+
+        let all = list_all_book_meta()?
+        assert all.len() == 2u64
+        assert all.lookup("b-2").is_some()
+
+        // Delete shelf clears shelf_name on assigned books
+        delete_shelf("sh-1")?
+        let after_del = list_shelves()?
+        assert after_del.len() == 1u64
+        assert after_del[0].id == "sh-2"
+        assert get_book_meta("b-1")?.shelf_name == ""
+        assert get_book_meta("b-2")?.shelf_name == "Favoritos"
+    }
+}
+
+test "infer_series_from_title recognizes 4 volume naming patterns" {
+    let (s1, v1) = infer_series_from_title("Vagabond Vol. 14")
+    assert s1 == "Vagabond"
+    assert v1 == 14u32
+
+    let (s2, v2) = infer_series_from_title("Berserk #3")
+    assert s2 == "Berserk"
+    assert v2 == 3u32
+
+    let (s3, v3) = infer_series_from_title("One Piece 102")
+    assert s3 == "One Piece"
+    assert v3 == 102u32
+
+    let (s4, v4) = infer_series_from_title("Dune (Book 2)")
+    assert s4 == "Dune"
+    assert v4 == 2u32
+
+    let (s5, v5) = infer_series_from_title("Designing Data-Intensive Applications")
+    assert s5 == ""
+    assert v5 == 0u32
+}
+
+test "group_books_by_series groups and sorts multi-volume series by series_index" {
+    let books: Vec<hoofy.core.Book> = [
+        hoofy.core.Book { id: "v14", file_path: "/m/v14.cbz", title: "Vagabond Vol. 14", author: "Takehiko Inoue", format: .Manga },
+        hoofy.core.Book { id: "v02", file_path: "/m/v02.cbz", title: "Vagabond Vol. 2", author: "Takehiko Inoue", format: .Manga },
+        hoofy.core.Book { id: "v01", file_path: "/m/v01.cbz", title: "Vagabond Vol. 1", author: "Takehiko Inoue", format: .Manga },
+        hoofy.core.Book { id: "d2", file_path: "/b/d2.epub", title: "Dune Messiah", author: "Frank Herbert", format: .Epub },
+        hoofy.core.Book { id: "d1", file_path: "/b/d1.epub", title: "Dune", author: "Frank Herbert", format: .Epub },
+        hoofy.core.Book { id: "solo", file_path: "/b/solo.pdf", title: "Standalone Essay", author: "Author", format: .Pdf },
+        hoofy.core.Book { id: "single_vol", file_path: "/m/b1.cbz", title: "Akira #1", author: "Otomo", format: .Manga },
+    ]
+
+    let metas = Map.new<str, BookLibraryMeta>()
+    metas.insert("d1", BookLibraryMeta { book_id: "d1", status: .Finished, series_name: "Dune", series_index: 1u32 })
+    metas.insert("d2", BookLibraryMeta { book_id: "d2", status: .Reading, series_name: "Dune", series_index: 2u32 })
+
+    let groups = group_books_by_series(books.view_of(), metas)
+    assert groups.len() == 2u64
+
+    assert groups[0].series_name == "Dune"
+    assert groups[0].total_volumes == 2u32
+    assert groups[0].book_ids[0] == "d1"
+    assert groups[0].book_ids[1] == "d2"
+
+    assert groups[1].series_name == "Vagabond"
+    assert groups[1].total_volumes == 3u32
+    assert groups[1].book_ids[0] == "v01"
+    assert groups[1].book_ids[1] == "v02"
+    assert groups[1].book_ids[2] == "v14"
+}
