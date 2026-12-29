@@ -266,3 +266,114 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         assert fh <= 950.0
     }
 }
+
+test "settings studio: 12 themes gallery, app fonts, and live theme editor create/edit/save/delete" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 5000i64)
+
+        let scene = ui.Scene.open<AppMsg>(256, 1280.0, 820.0)
+        let sh = ui.FakeShell {}
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        // 1. Open Settings -> Appearance and render all filter states & switch across curated themes
+        handle_msg(mut s, mut doc, .OpenSettings { tab: .Appearance }, paths, false, mut cmds)
+        assert s.modal == .Settings
+        assert s.settings_tab == .Appearance
+        assert hoofy.theme.builtin_themes().len() == 12u64
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        handle_msg(mut s, mut doc, .SetThemeFilter { filter: .Dark }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SelectTheme { id: "atelier-nord" }, paths, false, mut cmds)
+        assert s.theme.id == "atelier-nord"
+        assert s.theme.is_dark
+        assert s.modal == .Settings // stays open while browsing themes in Settings
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        handle_msg(mut s, mut doc, .SetThemeFilter { filter: .Light }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SelectTheme { id: "atelier-sage" }, paths, false, mut cmds)
+        assert s.theme.id == "atelier-sage"
+        assert !s.theme.is_dark
+
+        // 2. Change App UI font, Reading font, and Mono font (verified persisted in SQLite prefs)
+        handle_msg(mut s, mut doc, .SetAppUiFont { family: "Noto Sans" }, paths, false, mut cmds)
+        assert s.app_ui_font == "Noto Sans"
+        assert s.fonts_dirty
+        assert hoofy.storage.get_pref("app_ui_font")? == .Some("Noto Sans")
+
+        handle_msg(mut s, mut doc, .SetCustomReadingFontInput { value: "Liberation Serif" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .ApplyCustomReadingFont, paths, false, mut cmds)
+        assert s.app_reading_font == "Liberation Serif"
+        assert hoofy.storage.get_pref("app_reading_font")? == .Some("Liberation Serif")
+
+        handle_msg(mut s, mut doc, .SetAppMonoFont { family: "JetBrainsMono Nerd Font" }, paths, false, mut cmds)
+        assert s.app_mono_font == "JetBrainsMono Nerd Font"
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // 3. Open Theme Studio for current theme, modify colors via Hex, RGB channel, nudge, swatch, auto-derive, and radii
+        handle_msg(mut s, mut doc, .OpenThemeEditorForCurrent, paths, false, mut cmds)
+        assert s.settings_tab == .ThemeEditor
+        handle_msg(mut s, mut doc, .SetThemeEditorName { value: "Bosque Nocturno" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetThemeEditorDark { is_dark: true }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SelectThemeEditorToken { token: .Bg }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetThemeEditorHexInput { value: "#121a16" }, paths, false, mut cmds)
+        assert s.editor_theme.bg == hoofy.theme.Rgb8.new(18u8, 26u8, 22u8)
+
+        handle_msg(mut s, mut doc, .SelectThemeEditorToken { token: .Text }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetThemeEditorSwatch { hex: "#e6eee8" }, paths, false, mut cmds)
+
+        handle_msg(mut s, mut doc, .SelectThemeEditorToken { token: .Accent }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetThemeEditorChannel { channel: 1u8, value: 200u8 }, paths, false, mut cmds)
+        assert s.editor_theme.accent.g == 200u8
+        handle_msg(mut s, mut doc, .NudgeThemeEditorColor { delta: -10i32 }, paths, false, mut cmds)
+        assert s.editor_theme.accent.g == 190u8
+
+        handle_msg(mut s, mut doc, .AutoDeriveThemePalette, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetThemeEditorRadiusSm { value: 7.0 }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetThemeEditorRadiusMd { value: 14.0 }, paths, false, mut cmds)
+        assert effective_display_theme(s).bg == hoofy.theme.Rgb8.new(18u8, 26u8, 22u8)
+        assert effective_display_theme(s).radius_md == 14.0
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // 4. Save custom theme -> persists TOML to themes_dir, reloads user_themes, activates it
+        handle_msg(mut s, mut doc, .SaveEditedTheme { save_as_new: false }, paths, false, mut cmds)
+        assert s.user_themes.len() == 1u64
+        assert s.selected_theme_id == "bosque-nocturno"
+        assert s.theme.name == "Bosque Nocturno"
+        assert s.theme.radius_sm == 7.0
+        assert s.theme.radius_md == 14.0
+        assert std.sys.Fs.exists("/cfg/hoofy-reader/themes/bosque-nocturno.toml")?
+
+        // 5. Render Reading and Sync tabs inside Settings cleanly
+        handle_msg(mut s, mut doc, .SetSettingsTab { tab: .Reading }, paths, false, mut cmds)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .SetSettingsTab { tab: .Sync }, paths, false, mut cmds)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // 6. Delete custom theme -> removes TOML and safely falls back to atelier-paper
+        handle_msg(mut s, mut doc, .DeleteCustomTheme { id: "bosque-nocturno" }, paths, false, mut cmds)
+        assert s.user_themes.is_empty()
+        assert s.selected_theme_id == "atelier-paper"
+        assert !std.sys.Fs.exists("/cfg/hoofy-reader/themes/bosque-nocturno.toml")?
+
+        // 7. Reset fonts clears persisted font preferences
+        handle_msg(mut s, mut doc, .ResetAppFonts, paths, false, mut cmds)
+        assert s.app_ui_font.is_empty()
+        assert s.app_reading_font.is_empty()
+        assert s.app_mono_font.is_empty()
+    }
+}

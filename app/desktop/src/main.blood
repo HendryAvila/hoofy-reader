@@ -310,7 +310,12 @@ pub fn handle_msg(
         }
 
         .ToggleAppearance => {
-            s.modal = if s.modal == .Appearance { .None } else { .Appearance }
+            if s.modal == .Settings && s.settings_tab == .Appearance {
+                s.modal = .None
+            } else {
+                s.settings_tab = .Appearance
+                s.modal = .Settings
+            }
         }
         .SelectTheme { id } => {
             s.selected_theme_id = id.clone()
@@ -319,7 +324,9 @@ pub fn handle_msg(
             }
             refresh_effective_theme(mut s)
             let _ = try { hoofy.storage.set_pref("theme", id)?; true } catch { _ => false }
-            s.modal = .None
+            if s.modal != .Settings {
+                s.modal = .None
+            }
             s.status_msg = "Tema activo: ${s.theme.name}"
         }
         .ToggleMangaAutoDark => {
@@ -333,6 +340,278 @@ pub fn handle_msg(
             refresh_effective_theme(mut s)
             if s.omarchy is .Some(snap) {
                 s.status_msg = "Omarchy sincronizado: ${snap.theme_name}"
+            } else {
+                s.status_msg = "Omarchy no detectado en este sistema"
+            }
+        }
+
+        // Settings hub, App Fonts & Theme Studio
+        .OpenSettings { tab } => {
+            s.settings_tab = tab
+            if tab == .ThemeEditor && !s.editor_dirty {
+                load_theme_into_editor(mut s, s.theme.clone())
+            }
+            s.modal = .Settings
+        }
+        .SetSettingsTab { tab } => {
+            s.settings_tab = tab
+            if tab == .ThemeEditor && !s.editor_dirty {
+                load_theme_into_editor(mut s, s.theme.clone())
+            }
+        }
+        .SetThemeFilter { filter } => { s.theme_filter = filter }
+
+        .SetAppUiFont { family } => {
+            let clean = family.trim()
+            s.app_ui_font = clean.clone()
+            s.ui_font_custom_input = clean.clone()
+            s.fonts_dirty = true
+            let _ = try { hoofy.storage.set_pref("app_ui_font", clean)?; true } catch { _ => false }
+            s.status_msg = if s.app_ui_font.is_empty() {
+                "Fuente de la app: Sistema (por defecto)"
+            } else {
+                "Fuente de la app: ${s.app_ui_font}"
+            }
+        }
+        .SetAppReadingFont { family } => {
+            let clean = family.trim()
+            s.app_reading_font = clean.clone()
+            s.reading_font_custom_input = clean.clone()
+            s.fonts_dirty = true
+            let _ = try { hoofy.storage.set_pref("app_reading_font", clean)?; true } catch { _ => false }
+            s.status_msg = if s.app_reading_font.is_empty() {
+                "Fuente de lectura: Atelier Serif (por defecto)"
+            } else {
+                "Fuente de lectura: ${s.app_reading_font}"
+            }
+        }
+        .SetAppMonoFont { family } => {
+            let clean = family.trim()
+            s.app_mono_font = clean.clone()
+            s.fonts_dirty = true
+            let _ = try { hoofy.storage.set_pref("app_mono_font", clean)?; true } catch { _ => false }
+            s.status_msg = if s.app_mono_font.is_empty() {
+                "Fuente mono: Sistema Mono"
+            } else {
+                "Fuente mono: ${s.app_mono_font}"
+            }
+        }
+        .SetCustomUiFontInput { value } => { s.ui_font_custom_input = value }
+        .ApplyCustomUiFont => {
+            let clean = s.ui_font_custom_input.trim()
+            s.app_ui_font = clean.clone()
+            s.fonts_dirty = true
+            let _ = try { hoofy.storage.set_pref("app_ui_font", clean)?; true } catch { _ => false }
+            s.status_msg = if clean.is_empty() { "Fuente de la app restablecida" } else { "Aplicando fuente UI: ${clean}" }
+        }
+        .SetCustomReadingFontInput { value } => { s.reading_font_custom_input = value }
+        .ApplyCustomReadingFont => {
+            let clean = s.reading_font_custom_input.trim()
+            s.app_reading_font = clean.clone()
+            s.fonts_dirty = true
+            let _ = try { hoofy.storage.set_pref("app_reading_font", clean)?; true } catch { _ => false }
+            s.status_msg = if clean.is_empty() { "Fuente de lectura restablecida" } else { "Aplicando fuente de lectura: ${clean}" }
+        }
+        .ResetAppFonts => {
+            s.app_ui_font = ""
+            s.app_reading_font = ""
+            s.app_mono_font = ""
+            s.ui_font_custom_input = ""
+            s.reading_font_custom_input = ""
+            s.fonts_dirty = true
+            let _ = try { hoofy.storage.set_pref("app_ui_font", "")?; true } catch { _ => false }
+            let _ = try { hoofy.storage.set_pref("app_reading_font", "")?; true } catch { _ => false }
+            let _ = try { hoofy.storage.set_pref("app_mono_font", "")?; true } catch { _ => false }
+            s.status_msg = "Fuentes restablecidas a Atelier Editorial"
+        }
+
+        .OpenThemeEditorForCurrent => {
+            load_theme_into_editor(mut s, s.theme.clone())
+            s.settings_tab = .ThemeEditor
+            s.modal = .Settings
+        }
+        .OpenThemeEditorFor { id } => {
+            let found: Option<hoofy.theme.AtelierTheme> = {
+                let res: Option<hoofy.theme.AtelierTheme> = .None
+                for ut in s.user_themes {
+                    if hoofy.core.to_ascii_lower(ut.id) == hoofy.core.to_ascii_lower(id) {
+                        res = .Some(ut.clone())
+                        break
+                    }
+                }
+                if res.is_none() {
+                    res = hoofy.theme.find_builtin_theme(id)
+                }
+                res
+            }
+            let src = found ?? s.theme.clone()
+            load_theme_into_editor(mut s, src)
+            s.settings_tab = .ThemeEditor
+            s.modal = .Settings
+        }
+        .StartNewCustomTheme => {
+            let base = s.theme.clone()
+            let fresh = hoofy.theme.AtelierTheme {
+                id: "mi-tema"
+                name: "Mi Tema Personalizado"
+                source: .UserToml
+                ..base
+            }
+            load_theme_into_editor(mut s, fresh)
+            s.editor_dirty = true
+            s.settings_tab = .ThemeEditor
+            s.modal = .Settings
+        }
+        .SetThemeEditorName { value } => {
+            let base = s.editor_theme.clone()
+            s.editor_theme = hoofy.theme.AtelierTheme { name: value, ..base }
+            s.editor_dirty = true
+        }
+        .SetThemeEditorDark { is_dark } => {
+            let base = s.editor_theme.clone()
+            s.editor_theme = hoofy.theme.AtelierTheme { is_dark, ..base }
+            s.editor_dirty = true
+        }
+        .SelectThemeEditorToken { token } => {
+            s.editor_token = token
+            s.editor_hex_input = token.get(s.editor_theme).to_hex()
+        }
+        .SetThemeEditorHexInput { value } => {
+            s.editor_hex_input = value.clone()
+            if hoofy.theme.parse_hex_rgb(value) is .Some(parsed) {
+                s.editor_theme = s.editor_token.set(s.editor_theme, parsed)
+                s.editor_dirty = true
+            }
+        }
+        .ApplyThemeEditorHex => {
+            if hoofy.theme.parse_hex_rgb(s.editor_hex_input) is .Some(parsed) {
+                s.editor_theme = s.editor_token.set(s.editor_theme, parsed)
+                s.editor_hex_input = parsed.to_hex()
+                s.editor_dirty = true
+            } else {
+                s.status_msg = "Hex inválido (usa formato #RRGGBB)"
+            }
+        }
+        .SetThemeEditorChannel { channel, value } => {
+            let cur = s.editor_token.get(s.editor_theme)
+            let next = if channel == 0u8 {
+                hoofy.theme.Rgb8.new(value, cur.g, cur.b)
+            } else if channel == 1u8 {
+                hoofy.theme.Rgb8.new(cur.r, value, cur.b)
+            } else {
+                hoofy.theme.Rgb8.new(cur.r, cur.g, value)
+            }
+            s.editor_theme = s.editor_token.set(s.editor_theme, next)
+            s.editor_hex_input = next.to_hex()
+            s.editor_dirty = true
+        }
+        .NudgeThemeEditorColor { delta } => {
+            let cur = s.editor_token.get(s.editor_theme)
+            let next = hoofy.theme.adjust_brightness(cur, delta)
+            s.editor_theme = s.editor_token.set(s.editor_theme, next)
+            s.editor_hex_input = next.to_hex()
+            s.editor_dirty = true
+        }
+        .SetThemeEditorSwatch { hex } => {
+            if hoofy.theme.parse_hex_rgb(hex) is .Some(parsed) {
+                s.editor_theme = s.editor_token.set(s.editor_theme, parsed)
+                s.editor_hex_input = parsed.to_hex()
+                s.editor_dirty = true
+            }
+        }
+        .AutoDeriveThemePalette => {
+            s.editor_theme = hoofy.theme.derive_ordered_theme(s.editor_theme)
+            s.editor_hex_input = s.editor_token.get(s.editor_theme).to_hex()
+            s.editor_dirty = true
+            s.status_msg = "Jerarquía de superficies y contrastes derivada automáticamente"
+        }
+        .AutoContrastAccentFg => {
+            let fg = hoofy.theme.contrast_fg(s.editor_theme.accent)
+            let base = s.editor_theme.clone()
+            s.editor_theme = hoofy.theme.AtelierTheme { accent_fg: fg, ..base }
+            if s.editor_token == .AccentFg {
+                s.editor_hex_input = fg.to_hex()
+            }
+            s.editor_dirty = true
+        }
+        .SetThemeEditorRadiusSm { value } => {
+            let r = std.num.clamp<f32>(value, 0.0, 16.0)
+            let base = s.editor_theme.clone()
+            s.editor_theme = hoofy.theme.AtelierTheme { radius_sm: r, ..base }
+            s.editor_dirty = true
+        }
+        .SetThemeEditorRadiusMd { value } => {
+            let r = std.num.clamp<f32>(value, 0.0, 22.0)
+            let base = s.editor_theme.clone()
+            s.editor_theme = hoofy.theme.AtelierTheme { radius_md: r, ..base }
+            s.editor_dirty = true
+        }
+        .ToggleThemeEditorLivePreview => {
+            s.editor_live_preview = !s.editor_live_preview
+        }
+        .SaveEditedTheme { save_as_new } => {
+            let raw_name = s.editor_theme.name.trim()
+            let final_name = if raw_name.is_empty() { "Tema Personalizado" } else { raw_name }
+            let slug = if !save_as_new && s.editor_theme.source == .UserToml && !s.editor_theme.id.trim().is_empty() {
+                hoofy.theme.slugify_theme_id(s.editor_theme.id)
+            } else {
+                hoofy.theme.slugify_theme_id(final_name)
+            }
+            // Avoid clobbering reserved names or built-in theme IDs so curated presets stay intact
+            if slug == "omarchy" || slug == "system" || hoofy.theme.find_builtin_theme(slug).is_some() {
+                slug = "${slug}-custom"
+                if hoofy.theme.find_builtin_theme(s.editor_theme.id) is .Some(bth) {
+                    if hoofy.core.to_ascii_lower(final_name) == hoofy.core.to_ascii_lower(bth.name) {
+                        final_name = "${final_name} (Personal)"
+                    }
+                }
+            }
+            // When saving as new and slug collides with an existing user theme, suffix cleanly
+            if save_as_new {
+                let collision = false
+                for ut in s.user_themes {
+                    if hoofy.core.to_ascii_lower(ut.id) == slug { collision = true }
+                }
+                if collision {
+                    slug = "${slug}-${(ts % 1000i64)}"
+                }
+            }
+            let base = s.editor_theme.clone()
+            let to_save = hoofy.theme.AtelierTheme {
+                id: slug.clone()
+                name: final_name.clone()
+                source: .UserToml
+                ..base
+            }
+            let saved_ok = try {
+                let _ = hoofy.platform.save_user_theme(paths.themes_dir, to_save.clone())?
+                true
+            } catch { std.sys.IoError { .. } => false }
+            if saved_ok {
+                s.user_themes = hoofy.platform.load_user_themes(paths.themes_dir)
+                s.selected_theme_id = slug.clone()
+                let _ = try { hoofy.storage.set_pref("theme", slug.clone())?; true } catch { _ => false }
+                refresh_effective_theme(mut s)
+                load_theme_into_editor(mut s, s.theme.clone())
+                s.status_msg = "Tema «${final_name}» guardado en themes/${slug}.toml"
+            } else {
+                s.status_msg = "Error guardando tema personalizado en disco"
+            }
+        }
+        .ResetThemeEditor => {
+            load_theme_into_editor(mut s, s.theme.clone())
+            s.status_msg = "Cambios del editor restablecidos"
+        }
+        .DeleteCustomTheme { id } => {
+            if hoofy.platform.delete_user_theme(paths.themes_dir, id.clone()) {
+                s.user_themes = hoofy.platform.load_user_themes(paths.themes_dir)
+                if hoofy.core.to_ascii_lower(s.selected_theme_id) == hoofy.core.to_ascii_lower(id) {
+                    s.selected_theme_id = "atelier-paper"
+                    let _ = try { hoofy.storage.set_pref("theme", "atelier-paper")?; true } catch { _ => false }
+                }
+                refresh_effective_theme(mut s)
+                load_theme_into_editor(mut s, s.theme.clone())
+                s.status_msg = "Tema personalizado eliminado"
             }
         }
 
@@ -1685,6 +1964,74 @@ pub fn register_atelier_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
     }
 }
 
+/// Dynamically register or re-register App UI, Reading, and Mono fonts whenever `s.fonts_dirty` is set.
+priv fn sync_app_fonts(
+    mut s: AppState,
+    mut sh: ui.Window,
+    mut scene: ui.Scene<AppMsg>,
+) needs { ui.WindowHost } {
+    if !s.fonts_dirty { return }
+    s.fonts_dirty = false
+
+    // 1. Reading & Display faces
+    let rfam = s.app_reading_font.trim()
+    if rfam.is_empty() {
+        register_atelier_fonts(mut sh)
+    } else {
+        let ok = sh.font(FACE_SERIF, rfam, 0u8)
+        if ok {
+            if !sh.font(FACE_SERIF_BOLD, rfam, 3u8) {
+                let _ = sh.font(FACE_SERIF_BOLD, rfam, 0u8)
+            }
+            if !sh.font(FACE_SERIF_ITALIC, "${rfam} Italic", 0u8) {
+                let _ = sh.font(FACE_SERIF_ITALIC, rfam, 0u8)
+            }
+            if !sh.font(FACE_DISPLAY, rfam, 3u8) {
+                let _ = sh.font(FACE_DISPLAY, rfam, 0u8)
+            }
+        } else {
+            register_atelier_fonts(mut sh)
+            s.status_msg = "Fuente de lectura no encontrada: ${rfam} (usando Atelier Serif)"
+        }
+    }
+
+    // 2. Application UI faces (menus, buttons, sidebars, library, notes, modals)
+    let ufam = s.app_ui_font.trim()
+    if ufam.is_empty() {
+        s.ui_font_loaded = false
+    } else {
+        let ok = sh.font(FACE_UI_REGULAR, ufam, 0u8)
+        if ok {
+            if !sh.font(FACE_UI_MEDIUM, ufam, 1u8) {
+                let _ = sh.font(FACE_UI_MEDIUM, ufam, 0u8)
+            }
+            if !sh.font(FACE_UI_SEMIBOLD, ufam, 2u8) {
+                if !sh.font(FACE_UI_SEMIBOLD, ufam, 3u8) {
+                    let _ = sh.font(FACE_UI_SEMIBOLD, ufam, 0u8)
+                }
+            }
+            s.ui_font_loaded = true
+        } else {
+            s.ui_font_loaded = false
+            s.status_msg = "Fuente UI no encontrada: ${ufam} (usando Sistema)"
+        }
+    }
+
+    // 3. Monospace face
+    let mfam = s.app_mono_font.trim()
+    if mfam.is_empty() {
+        s.mono_font_loaded = false
+    } else {
+        let ok = sh.font(FACE_UI_MONO, mfam, 0u8)
+        s.mono_font_loaded = ok
+        if !ok {
+            s.status_msg = "Fuente mono no encontrada: ${mfam}"
+        }
+    }
+
+    scene.invalidate()
+}
+
 priv fn run_desktop_session(
     paths: hoofy.platform.AppPaths,
 ) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, sql.Db, hoofy.doc.pdf.PdfiumC, ui.WindowHost } {
@@ -1715,7 +2062,21 @@ priv fn run_desktop_session(
     if try { hoofy.storage.get_pref("auto_smart_profile")? } catch { _ => .None } is .Some(sp) {
         state.auto_smart_profile = sp == "1"
     }
+    if try { hoofy.storage.get_pref("app_ui_font")? } catch { _ => .None } is .Some(uf) {
+        state.app_ui_font = uf.clone()
+        state.ui_font_custom_input = uf
+    }
+    if try { hoofy.storage.get_pref("app_reading_font")? } catch { _ => .None } is .Some(rf) {
+        state.app_reading_font = rf.clone()
+        state.reading_font_custom_input = rf
+    }
+    if try { hoofy.storage.get_pref("app_mono_font")? } catch { _ => .None } is .Some(mf) {
+        state.app_mono_font = mf
+    }
+    state.system_fonts = hoofy.platform.discover_system_fonts()
+    state.fonts_dirty = true
     refresh_effective_theme(mut state)
+    load_theme_into_editor(mut state, state.theme.clone())
 
     let active_doc = ActiveDoc.None
     defer active_doc.close()
@@ -1756,6 +2117,7 @@ priv fn run_desktop_session(
     register_atelier_fonts(mut sh)
 
     let scene = ui.Scene.new<AppMsg>(1280.0, 820.0)
+    sync_app_fonts(mut state, mut sh, mut scene)
     sync_library_covers(mut state, paths.cache_dir, mut sh)
     sync_gpu_pages(mut state, active_doc, mut sh)
     sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
@@ -1769,6 +2131,7 @@ priv fn run_desktop_session(
             .Done => break
             .Draw => {
                 omarchy_watcher = poll_omarchy_watch(mut state, move omarchy_watcher, mut scene)
+                sync_app_fonts(mut state, mut sh, mut scene)
                 sync_pdf_scroll_position(mut state, scene, now_secs())
                 sync_library_covers(mut state, paths.cache_dir, mut sh)
                 sync_gpu_pages(mut state, active_doc, mut sh)
@@ -1781,6 +2144,7 @@ priv fn run_desktop_session(
             .On { msg } => {
                 let sink = ui.dispatch_prepare(mut scene)
                 handle_msg(mut state, mut active_doc, move msg, paths, true, mut sink)
+                sync_app_fonts(mut state, mut sh, mut scene)
                 sync_library_covers(mut state, paths.cache_dir, mut sh)
                 sync_gpu_pages(mut state, active_doc, mut sh)
                 sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)

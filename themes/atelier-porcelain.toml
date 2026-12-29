@@ -1,0 +1,21 @@
+# Hoofy Reader — Atelier Porcelain (crisp Nordic daylight gallery)
+name = "Atelier Porcelain"
+mode = "light"
+bg = "#F2F4F7"
+bg_elev = "#F9FAFC"
+bg_subtle = "#E6EAF0"
+bg_hover = "#DCE2EA"
+sheet_bg = "#FFFFFF"
+border = "#D2D9E3"
+border_strong = "#B6C0CF"
+text = "#18202C"
+text_muted = "#5A6577"
+text_faint = "#8B96A8"
+accent = "#265EC7"
+accent_fg = "#FFFFFF"
+hl_yellow = "#D9A11E"
+hl_blue = "#2E7DD1"
+hl_green = "#2F9460"
+hl_rose = "#CF4A6B"
+radius_sm = 5
+radius_md = 10

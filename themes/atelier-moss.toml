@@ -1,0 +1,21 @@
+# Hoofy Reader — Atelier Moss Dark (deep cedar library)
+name = "Atelier Moss Dark"
+mode = "dark"
+bg = "#141B17"
+bg_elev = "#1B241F"
+bg_subtle = "#222E27"
+bg_hover = "#2B3A32"
+sheet_bg = "#18201B"
+border = "#2F3F36"
+border_strong = "#465C50"
+text = "#E4EAE3"
+text_muted = "#97A89D"
+text_faint = "#64756A"
+accent = "#68B684"
+accent_fg = "#111A14"
+hl_yellow = "#E0B655"
+hl_blue = "#6CAAD4"
+hl_green = "#6EC48C"
+hl_rose = "#DC7B88"
+radius_sm = 5
+radius_md = 10

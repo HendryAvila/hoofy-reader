@@ -1,11 +1,15 @@
 /// Application state and message vocabulary for Hoofy Reader (01 · Atelier Editorial).
 namespace hoofy.desktop
 
-/// Custom editorial serif font face slots registered on the native `ui.Window` (`>= ui.FACE_USER`).
+/// Custom editorial serif + dynamic app UI/mono font face slots (`>= ui.FACE_USER`).
 pub const FACE_SERIF: u8 = 16u8
 pub const FACE_SERIF_BOLD: u8 = 17u8
 pub const FACE_SERIF_ITALIC: u8 = 18u8
 pub const FACE_DISPLAY: u8 = 19u8
+pub const FACE_UI_REGULAR: u8 = 20u8
+pub const FACE_UI_MEDIUM: u8 = 21u8
+pub const FACE_UI_SEMIBOLD: u8 = 22u8
+pub const FACE_UI_MONO: u8 = 23u8
 
 /// Maximum reflow blocks rendered continuously in one vertical scroll window before offering continuation.
 pub const MAX_STREAM_BLOCKS: u64 = 900u64
@@ -20,6 +24,7 @@ pub enum ViewMode {
 pub enum ModalKind {
     None,
     Appearance,
+    Settings,
     Export,
     OpenPath,
     CommandPalette,
@@ -27,6 +32,127 @@ pub enum ModalKind {
     Stats,
     Review,
     SyncSettings,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum SettingsTab {
+    Appearance,
+    ThemeEditor,
+    Reading,
+    Sync,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ThemeFilter {
+    All,
+    Light,
+    Dark,
+    Custom,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ThemeColorToken {
+    Bg,
+    BgElev,
+    SheetBg,
+    BgSubtle,
+    BgHover,
+    Text,
+    TextMuted,
+    TextFaint,
+    Border,
+    BorderStrong,
+    Accent,
+    AccentFg,
+    HlYellow,
+    HlBlue,
+    HlGreen,
+    HlRose,
+}
+
+pub fn ThemeColorToken.label(tok: ThemeColorToken) -> str {
+    match tok {
+        .Bg => "Fondo principal"
+        .BgElev => "Panel elevado"
+        .SheetBg => "Hoja de lectura"
+        .BgSubtle => "Superficie sutil"
+        .BgHover => "Fondo hover"
+        .Text => "Texto principal"
+        .TextMuted => "Texto secundario"
+        .TextFaint => "Texto tenue"
+        .Border => "Borde sutil"
+        .BorderStrong => "Borde fuerte"
+        .Accent => "Color acento"
+        .AccentFg => "Texto en acento"
+        .HlYellow => "Subrayado Amarillo"
+        .HlBlue => "Subrayado Azul"
+        .HlGreen => "Subrayado Verde"
+        .HlRose => "Subrayado Rosa"
+    }
+}
+
+pub fn ThemeColorToken.short_key(tok: ThemeColorToken) -> str {
+    match tok {
+        .Bg => "bg"
+        .BgElev => "bg_elev"
+        .SheetBg => "sheet_bg"
+        .BgSubtle => "bg_subtle"
+        .BgHover => "bg_hover"
+        .Text => "text"
+        .TextMuted => "text_muted"
+        .TextFaint => "text_faint"
+        .Border => "border"
+        .BorderStrong => "border_strong"
+        .Accent => "accent"
+        .AccentFg => "accent_fg"
+        .HlYellow => "hl_yellow"
+        .HlBlue => "hl_blue"
+        .HlGreen => "hl_green"
+        .HlRose => "hl_rose"
+    }
+}
+
+pub fn ThemeColorToken.get(tok: ThemeColorToken, t: hoofy.theme.AtelierTheme) -> hoofy.theme.Rgb8 {
+    match tok {
+        .Bg => t.bg
+        .BgElev => t.bg_elev
+        .SheetBg => t.sheet_bg
+        .BgSubtle => t.bg_subtle
+        .BgHover => t.bg_hover
+        .Text => t.text
+        .TextMuted => t.text_muted
+        .TextFaint => t.text_faint
+        .Border => t.border
+        .BorderStrong => t.border_strong
+        .Accent => t.accent
+        .AccentFg => t.accent_fg
+        .HlYellow => t.hl_yellow
+        .HlBlue => t.hl_blue
+        .HlGreen => t.hl_green
+        .HlRose => t.hl_rose
+    }
+}
+
+pub fn ThemeColorToken.set(tok: ThemeColorToken, t: hoofy.theme.AtelierTheme, c: hoofy.theme.Rgb8) -> hoofy.theme.AtelierTheme {
+    let base = t.clone()
+    match tok {
+        .Bg => hoofy.theme.AtelierTheme { bg: c, ..base }
+        .BgElev => hoofy.theme.AtelierTheme { bg_elev: c, ..base }
+        .SheetBg => hoofy.theme.AtelierTheme { sheet_bg: c, ..base }
+        .BgSubtle => hoofy.theme.AtelierTheme { bg_subtle: c, ..base }
+        .BgHover => hoofy.theme.AtelierTheme { bg_hover: c, ..base }
+        .Text => hoofy.theme.AtelierTheme { text: c, ..base }
+        .TextMuted => hoofy.theme.AtelierTheme { text_muted: c, ..base }
+        .TextFaint => hoofy.theme.AtelierTheme { text_faint: c, ..base }
+        .Border => hoofy.theme.AtelierTheme { border: c, ..base }
+        .BorderStrong => hoofy.theme.AtelierTheme { border_strong: c, ..base }
+        .Accent => hoofy.theme.AtelierTheme { accent: c, ..base }
+        .AccentFg => hoofy.theme.AtelierTheme { accent_fg: c, ..base }
+        .HlYellow => hoofy.theme.AtelierTheme { hl_yellow: c, ..base }
+        .HlBlue => hoofy.theme.AtelierTheme { hl_blue: c, ..base }
+        .HlGreen => hoofy.theme.AtelierTheme { hl_green: c, ..base }
+        .HlRose => hoofy.theme.AtelierTheme { hl_rose: c, ..base }
+    }
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -83,6 +209,38 @@ pub enum AppMsg {
     SelectTheme { id: str },
     ToggleMangaAutoDark,
     SyncOmarchyNow,
+
+    // Settings hub, App Fonts & Theme Studio (create/modify theme colors & geometry)
+    OpenSettings { tab: SettingsTab },
+    SetSettingsTab { tab: SettingsTab },
+    SetThemeFilter { filter: ThemeFilter },
+    SetAppUiFont { family: str },
+    SetAppReadingFont { family: str },
+    SetAppMonoFont { family: str },
+    SetCustomUiFontInput { value: str },
+    ApplyCustomUiFont,
+    SetCustomReadingFontInput { value: str },
+    ApplyCustomReadingFont,
+    ResetAppFonts,
+    OpenThemeEditorForCurrent,
+    OpenThemeEditorFor { id: str },
+    StartNewCustomTheme,
+    SetThemeEditorName { value: str },
+    SetThemeEditorDark { is_dark: bool },
+    SelectThemeEditorToken { token: ThemeColorToken },
+    SetThemeEditorHexInput { value: str },
+    ApplyThemeEditorHex,
+    SetThemeEditorChannel { channel: u8, value: u8 },
+    NudgeThemeEditorColor { delta: i32 },
+    SetThemeEditorSwatch { hex: str },
+    AutoDeriveThemePalette,
+    AutoContrastAccentFg,
+    SetThemeEditorRadiusSm { value: f32 },
+    SetThemeEditorRadiusMd { value: f32 },
+    ToggleThemeEditorLivePreview,
+    SaveEditedTheme { save_as_new: bool },
+    ResetThemeEditor,
+    DeleteCustomTheme { id: str },
 
     // Highlighting & anchored notes
     SelectReflowBlock { spine_index: u32, block_index: u32, quote: str },
@@ -226,11 +384,32 @@ pub struct AppState {
     // Workspace & theme
     pub view: ViewMode = .Reader
     pub modal: ModalKind = .None
+    pub settings_tab: SettingsTab = .Appearance
+    pub theme_filter: ThemeFilter = .All
     pub selected_theme_id: str = "atelier-paper"
     pub theme: hoofy.theme.AtelierTheme = hoofy.theme.atelier_paper()
     pub omarchy: Option<hoofy.theme.OmarchySnapshot> = .None
     pub user_themes: Vec<hoofy.theme.AtelierTheme> = []
     pub manga_auto_dark: bool = true
+
+    // Dynamic App UI / Reading / Mono Fonts
+    pub app_ui_font: str = ""
+    pub app_reading_font: str = ""
+    pub app_mono_font: str = ""
+    pub ui_font_custom_input: str = ""
+    pub reading_font_custom_input: str = ""
+    pub system_fonts: Vec<str> = []
+    pub fonts_dirty: bool = true
+    pub ui_font_loaded: bool = false
+    pub mono_font_loaded: bool = false
+
+    // Theme Studio (live create / modify theme draft)
+    pub editor_theme: hoofy.theme.AtelierTheme = hoofy.theme.atelier_paper()
+    pub editor_origin_id: str = "atelier-paper"
+    pub editor_token: ThemeColorToken = .Accent
+    pub editor_hex_input: str = "#b84a27"
+    pub editor_live_preview: bool = true
+    pub editor_dirty: bool = false
 
     // Library
     pub books: Vec<hoofy.core.Book> = []
@@ -456,6 +635,40 @@ pub fn refresh_effective_theme(mut s: AppState) {
         s.omarchy.clone(),
         s.user_themes.view_of(),
     )
+}
+
+/// Active theme to paint on screen — reflects live Theme Studio edits while previewing!
+pub fn effective_display_theme(s: AppState) -> hoofy.theme.AtelierTheme {
+    if s.modal == .Settings && s.settings_tab == .ThemeEditor && s.editor_live_preview {
+        s.editor_theme.clone()
+    } else {
+        s.theme.clone()
+    }
+}
+
+/// Load a theme snapshot into the Theme Studio editor draft.
+pub fn load_theme_into_editor(mut s: AppState, src: hoofy.theme.AtelierTheme) {
+    s.editor_origin_id = src.id.clone()
+    s.editor_theme = src.clone()
+    s.editor_hex_input = s.editor_token.get(src).to_hex()
+    s.editor_dirty = false
+}
+
+/// Resolve the active App UI font faces (dynamically overridden when user chooses a custom app font).
+pub fn ui_face_regular(s: AppState) -> u8 {
+    if !s.app_ui_font.trim().is_empty() && s.ui_font_loaded { FACE_UI_REGULAR } else { ui.FACE_REGULAR }
+}
+
+pub fn ui_face_medium(s: AppState) -> u8 {
+    if !s.app_ui_font.trim().is_empty() && s.ui_font_loaded { FACE_UI_MEDIUM } else { ui.FACE_MEDIUM }
+}
+
+pub fn ui_face_semibold(s: AppState) -> u8 {
+    if !s.app_ui_font.trim().is_empty() && s.ui_font_loaded { FACE_UI_SEMIBOLD } else { ui.FACE_SEMIBOLD }
+}
+
+pub fn ui_face_mono(s: AppState) -> u8 {
+    if !s.app_mono_font.trim().is_empty() && s.mono_font_loaded { FACE_UI_MONO } else { ui.FACE_MONO }
 }
 
 /// Rebuild the live export preview text for the active book.

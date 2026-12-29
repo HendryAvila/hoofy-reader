@@ -1,0 +1,21 @@
+# Hoofy Reader — Atelier Nord Night (calm polar slate blue)
+name = "Atelier Nord Night"
+mode = "dark"
+bg = "#1D222B"
+bg_elev = "#242A35"
+bg_subtle = "#2C3340"
+bg_hover = "#353E4E"
+sheet_bg = "#212630"
+border = "#394252"
+border_strong = "#4F5B70"
+text = "#E5E9F0"
+text_muted = "#9DA9BC"
+text_faint = "#6D788A"
+accent = "#7AA8D6"
+accent_fg = "#141A22"
+hl_yellow = "#E5C068"
+hl_blue = "#74B2E8"
+hl_green = "#7BBF95"
+hl_rose = "#D9788C"
+radius_sm = 5
+radius_md = 10

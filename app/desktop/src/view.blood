@@ -11,11 +11,11 @@ pub fn truncate_label(s: str, max_bytes: u64) -> str {
     "${s[0u64..cut]}…"
 }
 
-priv fn reading_body_face(s: AppState) -> u8 {
+pub fn reading_body_face(s: AppState) -> u8 {
     match s.typography.font_family {
         .Serif => FACE_SERIF
-        .Sans => ui.FACE_REGULAR
-        .Mono => ui.FACE_MONO
+        .Sans => ui_face_regular(s)
+        .Mono => ui_face_mono(s)
     }
 }
 
@@ -27,6 +27,71 @@ pub fn draw_h_rule(key: str, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>
 pub fn draw_v_rule(key: str, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
     let st = v.style(ui.Style { bg: .Some(rgb(t.border, 1.0)) })
     v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st })
+}
+
+pub fn make_btn_style_s(mut v: ui.View<AppMsg>, s: AppState, t: hoofy.theme.AtelierTheme, active: bool) -> ui.StyleId {
+    if active {
+        v.style(ui.Style {
+            pad: ui.Insets.xy(10.0, 5.0)
+            radius: t.radius_sm
+            border_w: 1.0
+            bg: .Some(rgb(t.accent, 0.13))
+            hover_bg: .Some(rgb(t.accent, 0.20))
+            pressed_bg: .Some(rgb(t.accent, 0.26))
+            border: .Some(rgb(t.accent, 0.85))
+            color: .Some(rgb(t.accent, 1.0))
+            font: ui.Font.sized(12.0, ui_face_semibold(s))
+        })
+    } else {
+        v.style(ui.Style {
+            pad: ui.Insets.xy(10.0, 5.0)
+            radius: t.radius_sm
+            border_w: 1.0
+            bg: .Some(rgb(t.bg_elev, 1.0))
+            hover_bg: .Some(rgb(t.bg_hover, 1.0))
+            pressed_bg: .Some(rgb(t.bg_subtle, 1.0))
+            border: .Some(rgb(t.border, 1.0))
+            color: .Some(rgb(t.text, 1.0))
+            font: ui.Font.sized(12.0, ui_face_medium(s))
+        })
+    }
+}
+
+pub fn make_ghost_btn_style_s(mut v: ui.View<AppMsg>, s: AppState, t: hoofy.theme.AtelierTheme, active: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 5.0)
+        radius: t.radius_sm
+        bg: if active { .Some(rgb(t.accent, 0.13)) } else { .None }
+        hover_bg: .Some(rgb(t.bg_subtle, 1.0))
+        pressed_bg: .Some(rgb(t.bg_hover, 1.0))
+        color: .Some(if active { rgb(t.accent, 1.0) } else { rgb(t.text_muted, 1.0) })
+        hover_color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(12.0, if active { ui_face_semibold(s) } else { ui_face_medium(s) })
+    })
+}
+
+pub fn make_accent_btn_style_s(mut v: ui.View<AppMsg>, s: AppState, t: hoofy.theme.AtelierTheme) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 5.0)
+        radius: t.radius_sm
+        bg: .Some(rgb(t.accent, 1.0))
+        hover_bg: .Some(ui.Color.mix_srgb(rgb(t.accent, 1.0), rgb(t.accent_fg, 1.0), 0.10))
+        pressed_bg: .Some(ui.Color.mix_srgb(rgb(t.accent, 1.0), rgb(t.bg, 1.0), 0.14))
+        color: .Some(rgb(t.accent_fg, 1.0))
+        font: ui.Font.sized(12.0, ui_face_semibold(s))
+    })
+}
+
+pub fn make_badge_style_s(mut v: ui.View<AppMsg>, s: AppState, t: hoofy.theme.AtelierTheme, accented: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(7.0, 2.0)
+        radius: 4.0
+        border_w: if accented { 0.0 } else { 1.0 }
+        bg: .Some(if accented { rgb(t.accent, 0.12) } else { rgb(t.bg_subtle, 1.0) })
+        border: if accented { .None } else { .Some(rgb(t.border, 1.0)) }
+        color: .Some(if accented { rgb(t.accent, 1.0) } else { rgb(t.text_muted, 1.0) })
+        font: ui.Font.sized(10.5, ui_face_mono(s))
+    })
 }
 
 pub fn make_btn_style(mut v: ui.View<AppMsg>, t: hoofy.theme.AtelierTheme, active: bool) -> ui.StyleId {
@@ -148,7 +213,7 @@ pub fn edit_note_field_id(ix: u64) -> ui.Id {
 
 /// Root UI declaration for Hoofy Reader (`01 · Atelier Editorial`).
 pub fn draw_app(s: AppState, mut v: ui.View<AppMsg>) {
-    let t = s.theme.clone()
+    let t = effective_display_theme(s)
     let root_st = v.style(ui.Style { bg: .Some(rgb(t.bg, 1.0)) })
     let side_notes_visible = !s.zen_mode && (s.right_open || s.composing_side_note || s.editing_note_id.is_some())
     let is_fixed_format = match s.active_book {
@@ -159,6 +224,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<AppMsg>) {
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         // Safe modifier-based shortcuts (never hijack plain letters like e/b/z while typing in note or search fields!)
         v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseModal)
+        v.key(ui.KeyIn.Char { ch: 44u32 }, ui.Mods { cmd: true }, .OpenSettings { tab: .Appearance })
         v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true }, .ToggleBookSearch)
         v.key(ui.KeyIn.Char { ch: 102u32 }, ui.Mods { cmd: true, shift: true }, .OpenGlobalSearch)
         v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, .OpenCommandPalette)
@@ -196,9 +262,9 @@ pub fn draw_app(s: AppState, mut v: ui.View<AppMsg>) {
             }
         }
 
-        // Modal overlays (Appearance/Themes, Export Studio, Open Path, Command Palette, Search, Stats, Review, Sync)
+        // Modal overlays (Settings Studio, Export Studio, Open Path, Command Palette, Search, Stats, Review, Sync)
         match s.modal {
-            .Appearance => draw_appearance_modal(s, t.clone(), mut v)
+            .Settings | .Appearance => draw_settings_modal(s, t.clone(), mut v)
             .Export => draw_export_modal(s, t.clone(), mut v)
             .OpenPath => draw_open_path_modal(s, t.clone(), mut v)
             .CommandPalette => draw_command_palette(s, t.clone(), mut v)
@@ -221,17 +287,17 @@ priv fn draw_masthead(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<A
         color: .Some(rgb(t.text, 1.0))
         font: ui.Font.sized(15.5, FACE_SERIF_ITALIC)
     })
-    let ghost_lib = make_ghost_btn_style(mut v, t.clone(), s.view == .Library)
-    let ghost_toc = make_ghost_btn_style(mut v, t.clone(), s.view == .Reader && s.left_open)
-    let ghost_plain = make_ghost_btn_style(mut v, t.clone(), false)
-    let ghost_theme = make_ghost_btn_style(mut v, t.clone(), s.modal == .Appearance)
-    let ghost_search = make_ghost_btn_style(mut v, t.clone(), s.book_search_open)
-    let ghost_digest = make_ghost_btn_style(mut v, t.clone(), s.digest_mode)
-    let ghost_zen = make_ghost_btn_style(mut v, t.clone(), s.zen_mode)
-    let notes_btn = make_btn_style(mut v, t.clone(), s.view == .Reader && s.right_open)
-    let export_btn = make_accent_btn_style(mut v, t.clone())
-    let fmt_badge = make_badge_style(mut v, t.clone(), true)
-    let loc_badge = make_badge_style(mut v, t.clone(), false)
+    let ghost_lib = make_ghost_btn_style_s(mut v, s, t.clone(), s.view == .Library)
+    let ghost_toc = make_ghost_btn_style_s(mut v, s, t.clone(), s.view == .Reader && s.left_open)
+    let ghost_plain = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let ghost_cfg = make_ghost_btn_style_s(mut v, s, t.clone(), s.modal == .Settings || s.modal == .Appearance)
+    let ghost_search = make_ghost_btn_style_s(mut v, s, t.clone(), s.book_search_open)
+    let ghost_digest = make_ghost_btn_style_s(mut v, s, t.clone(), s.digest_mode)
+    let ghost_zen = make_ghost_btn_style_s(mut v, s, t.clone(), s.zen_mode)
+    let notes_btn = make_btn_style_s(mut v, s, t.clone(), s.view == .Reader && s.right_open)
+    let export_btn = make_accent_btn_style_s(mut v, s, t.clone())
+    let fmt_badge = make_badge_style_s(mut v, s, t.clone(), true)
+    let loc_badge = make_badge_style_s(mut v, s, t.clone(), false)
 
     v.col("masthead_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.row("masthead", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0, style: bar_st }) { mut v =>
@@ -265,11 +331,11 @@ priv fn draw_masthead(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<A
                     v.button_styled("btn_stats", "Estadísticas", ghost_plain, .OpenStatsModal)
                     v.button_styled("btn_rev", "Repasar (${s.review_due.len()})", ghost_plain, .OpenReviewModal)
                     v.button_styled("btn_sync", "Sync", ghost_plain, .OpenSyncModal)
-                    v.button_styled("btn_theme", "Aa", ghost_theme, .ToggleAppearance)
+                    v.button_styled("btn_cfg", "Config", ghost_cfg, .OpenSettings { tab: .Appearance })
                 } else {
                     v.button_styled("btn_find", "Buscar", ghost_search, .ToggleBookSearch)
                     v.button_styled("btn_digest", "Resumen", ghost_digest, .ToggleDigestMode)
-                    v.button_styled("btn_theme", "Aa", ghost_theme, .ToggleAppearance)
+                    v.button_styled("btn_cfg", "Config", ghost_cfg, .OpenSettings { tab: .Appearance })
                     v.button_styled("btn_bm", "★", ghost_plain, .ToggleBookmark)
                     v.button_styled("btn_zen", "Zen", ghost_zen, .ToggleZen)
                     v.button_styled("btn_notes", "Notas (${s.notes.len()})", notes_btn, .ToggleRightNotes)
@@ -302,12 +368,12 @@ priv fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
         bg: .Some(rgb(t.sheet_bg, 1.0))
         border: .Some(rgb(t.border_strong, 1.0))
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        font: ui.Font.sized(13.0, ui_face_regular(s))
     })
-    let accent_btn = make_accent_btn_style(mut v, t.clone())
-    let plain_btn = make_btn_style(mut v, t.clone(), false)
-    let fmt_badge = make_badge_style(mut v, t.clone(), true)
-    let meta_badge = make_badge_style(mut v, t.clone(), false)
+    let accent_btn = make_accent_btn_style_s(mut v, s, t.clone())
+    let plain_btn = make_btn_style_s(mut v, s, t.clone(), false)
+    let fmt_badge = make_badge_style_s(mut v, s, t.clone(), true)
+    let meta_badge = make_badge_style_s(mut v, s, t.clone(), false)
 
     v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(36.0, 28.0) }) { mut v =>
         v.col("lib_center", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
@@ -332,12 +398,12 @@ priv fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
                         ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 34.0 }, style: field_st },
                     ) { move q => AppMsg.SetLibSearch { query: move q } }
 
-                    let f_all = make_btn_style(mut v, t.clone(), s.lib_filter.is_none())
-                    let f_pdf = make_btn_style(mut v, t.clone(), s.lib_filter == .Some(.Pdf))
-                    let f_epub = make_btn_style(mut v, t.clone(), s.lib_filter == .Some(.Epub))
-                    let f_mobi = make_btn_style(mut v, t.clone(), s.lib_filter == .Some(.Mobi))
-                    let f_manga = make_btn_style(mut v, t.clone(), s.lib_filter == .Some(.Manga))
-                    let f_ser = make_btn_style(mut v, t.clone(), s.lib_group_series)
+                    let f_all = make_btn_style_s(mut v, s, t.clone(), s.lib_filter.is_none())
+                    let f_pdf = make_btn_style_s(mut v, s, t.clone(), s.lib_filter == .Some(.Pdf))
+                    let f_epub = make_btn_style_s(mut v, s, t.clone(), s.lib_filter == .Some(.Epub))
+                    let f_mobi = make_btn_style_s(mut v, s, t.clone(), s.lib_filter == .Some(.Mobi))
+                    let f_manga = make_btn_style_s(mut v, s, t.clone(), s.lib_filter == .Some(.Manga))
+                    let f_ser = make_btn_style_s(mut v, s, t.clone(), s.lib_group_series)
                     v.button_styled("flt_all", "Todos", f_all, .SetLibFilter { format: .None })
                     v.button_styled("flt_pdf", "PDF", f_pdf, .SetLibFilter { format: .Some(.Pdf) })
                     v.button_styled("flt_epub", "EPUB", f_epub, .SetLibFilter { format: .Some(.Epub) })
@@ -349,10 +415,10 @@ priv fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
                 // F5: Reading status & custom Shelves row
                 v.row("lib_shelves_row", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
                     v.row("lib_status_pills", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-                        let sa = make_btn_style(mut v, t.clone(), s.lib_status_filter.is_none())
-                        let s_tr = make_btn_style(mut v, t.clone(), s.lib_status_filter == .Some(.ToRead))
-                        let s_rd = make_btn_style(mut v, t.clone(), s.lib_status_filter == .Some(.Reading))
-                        let s_fn = make_btn_style(mut v, t.clone(), s.lib_status_filter == .Some(.Finished))
+                        let sa = make_btn_style_s(mut v, s, t.clone(), s.lib_status_filter.is_none())
+                        let s_tr = make_btn_style_s(mut v, s, t.clone(), s.lib_status_filter == .Some(.ToRead))
+                        let s_rd = make_btn_style_s(mut v, s, t.clone(), s.lib_status_filter == .Some(.Reading))
+                        let s_fn = make_btn_style_s(mut v, s, t.clone(), s.lib_status_filter == .Some(.Finished))
                         v.button_styled("st_all", "Todos los estados", sa, .SetLibStatusFilter { status: .None })
                         v.button_styled("st_tr", "Por leer", s_tr, .SetLibStatusFilter { status: .Some(.ToRead) })
                         v.button_styled("st_rd", "Leyendo", s_rd, .SetLibStatusFilter { status: .Some(.Reading) })
@@ -360,7 +426,7 @@ priv fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
                         for si in 0..s.shelves.len() {
                             let shf = s.shelves[si]
                             let act = s.lib_shelf_filter == .Some(shf.name.clone())
-                            let sh_st = make_btn_style(mut v, t.clone(), act)
+                            let sh_st = make_btn_style_s(mut v, s, t.clone(), act)
                             let next_f: Option<str> = if act { .None } else { .Some(shf.name.clone()) }
                             v.button_styled("shf_${si}", "▤ ${shf.name}", sh_st, .SetLibShelfFilter { shelf: next_f })
                         }
@@ -470,7 +536,7 @@ priv fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
                     })
                     let card_auth_st = v.style(ui.Style {
                         color: .Some(rgb(t.text_muted, 1.0))
-                        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                        font: ui.Font.sized(11.5, ui_face_regular(s))
                     })
 
                     v.grid("book_grid", ui.Box { w: .Fill, h: .Hug, gap: 20.0 }, tracks.view_of()) { mut v =>
@@ -534,7 +600,7 @@ priv fn draw_left_toc(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<A
     let rail_st = v.style(ui.Style { bg: .Some(rgb(t.bg_elev, 1.0)) })
     let sec_hdr_st = v.style(ui.Style {
         color: .Some(rgb(t.text_faint, 1.0))
-        font: ui.Font.sized(10.5, ui.FACE_MONO)
+        font: ui.Font.sized(10.5, ui_face_mono(s))
     })
     let item_box_st = v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 7.0)
@@ -548,11 +614,11 @@ priv fn draw_left_toc(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<A
     })
     let item_txt_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
-        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        font: ui.Font.sized(12.5, ui_face_regular(s))
     })
     let item_active_txt_st = v.style(ui.Style {
         color: .Some(rgb(t.accent, 1.0))
-        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(12.5, ui_face_semibold(s))
     })
 
     v.row("left_toc_wrap", ui.Box { w: .Hug, h: .Fill }) { mut v =>
@@ -664,10 +730,10 @@ priv fn draw_dict_popover(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vi
     })
     let word_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.5, FACE_SERIF_BOLD) })
     let def_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(12.5, FACE_SERIF) })
-    let meta_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(11.0, ui.FACE_MONO) })
-    let badge = make_badge_style(mut v, t.clone(), true)
-    let plain = make_btn_style(mut v, t.clone(), false)
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let meta_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(11.0, ui_face_mono(s)) })
+    let badge = make_badge_style_s(mut v, s, t.clone(), true)
+    let plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     v.col("dict_card", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: card_st }) { mut v =>
         if s.dict_entry is .Some(d) {
@@ -701,15 +767,15 @@ priv fn draw_selection_toolbar(s: AppState, quote: str, loc: str, t: hoofy.theme
     })
     let lbl_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
-        font: ui.Font.sized(11.5, ui.FACE_MONO)
+        font: ui.Font.sized(11.5, ui_face_mono(s))
     })
-    let y_st = make_color_chip_style(mut v, t.hl_yellow, t.radius_sm)
-    let b_st = make_color_chip_style(mut v, t.hl_blue, t.radius_sm)
-    let g_st = make_color_chip_style(mut v, t.hl_green, t.radius_sm)
-    let r_st = make_color_chip_style(mut v, t.hl_rose, t.radius_sm)
-    let plain_st = make_btn_style(mut v, t.clone(), false)
-    let note_st = make_accent_btn_style(mut v, t.clone())
-    let ghost_st = make_ghost_btn_style(mut v, t.clone(), false)
+    let y_st = make_color_chip_style(mut v, s, t.hl_yellow, t.radius_sm)
+    let b_st = make_color_chip_style(mut v, s, t.hl_blue, t.radius_sm)
+    let g_st = make_color_chip_style(mut v, s, t.hl_green, t.radius_sm)
+    let r_st = make_color_chip_style(mut v, s, t.hl_rose, t.radius_sm)
+    let plain_st = make_btn_style_s(mut v, s, t.clone(), false)
+    let note_st = make_accent_btn_style_s(mut v, s, t.clone())
+    let ghost_st = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     let short_q = truncate_label(quote, 46u64)
 
@@ -738,7 +804,7 @@ priv fn draw_selection_toolbar(s: AppState, quote: str, loc: str, t: hoofy.theme
     }
 }
 
-priv fn make_color_chip_style(mut v: ui.View<AppMsg>, col: hoofy.theme.Rgb8, radius: f32) -> ui.StyleId {
+priv fn make_color_chip_style(mut v: ui.View<AppMsg>, s: AppState, col: hoofy.theme.Rgb8, radius: f32) -> ui.StyleId {
     let fg = hoofy.theme.contrast_fg(col)
     v.style(ui.Style {
         pad: ui.Insets.xy(9.0, 4.0)
@@ -746,7 +812,7 @@ priv fn make_color_chip_style(mut v: ui.View<AppMsg>, col: hoofy.theme.Rgb8, rad
         bg: .Some(rgb(col, 0.92))
         hover_bg: .Some(rgb(col, 1.0))
         color: .Some(rgb(fg, 1.0))
-        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+        font: ui.Font.sized(11.5, ui_face_semibold(s))
     })
 }
 
@@ -755,15 +821,15 @@ priv fn draw_manga_controls(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.
         bg: .Some(rgb(t.bg_elev, 1.0))
         pad: ui.Insets.xy(16.0, 6.0)
     })
-    let b_plain = make_btn_style(mut v, t.clone(), false)
-    let b_single = make_btn_style(mut v, t.clone(), s.layout_mode == .Single)
-    let b_spread = make_btn_style(mut v, t.clone(), s.layout_mode == .Spread)
-    let b_web = make_btn_style(mut v, t.clone(), s.layout_mode == .Webtoon)
-    let b_dir = make_btn_style(mut v, t.clone(), s.direction == .Rtl)
-    let b_pz = make_btn_style(mut v, t.clone(), s.manga_panel_zoom)
+    let b_plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let b_single = make_btn_style_s(mut v, s, t.clone(), s.layout_mode == .Single)
+    let b_spread = make_btn_style_s(mut v, s, t.clone(), s.layout_mode == .Spread)
+    let b_web = make_btn_style_s(mut v, s, t.clone(), s.layout_mode == .Webtoon)
+    let b_dir = make_btn_style_s(mut v, s, t.clone(), s.direction == .Rtl)
+    let b_pz = make_btn_style_s(mut v, s, t.clone(), s.manga_panel_zoom)
     let lbl_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
-        font: ui.Font.sized(11.0, ui.FACE_MONO)
+        font: ui.Font.sized(11.0, ui_face_mono(s))
     })
 
     v.col("manga_ctrl_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -792,17 +858,17 @@ priv fn draw_pdf_controls(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vi
         bg: .Some(rgb(t.bg_elev, 1.0))
         pad: ui.Insets.xy(16.0, 6.0)
     })
-    let b_plain = make_btn_style(mut v, t.clone(), false)
-    let b_ink = make_btn_style(mut v, t.clone(), s.typography.pdf_dark_ink)
-    let b_crop = make_btn_style(mut v, t.clone(), s.pdf_auto_crop)
-    let b_reflow = make_btn_style(mut v, t.clone(), s.pdf_reflow_mode)
-    let b_fit = make_btn_style(mut v, t.clone(), s.pdf_fit_mode == .FitPage)
-    let b_lines = make_btn_style(mut v, t.clone(), s.pdf_show_text_lines)
-    let badge = make_badge_style(mut v, t.clone(), false)
+    let b_plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let b_ink = make_btn_style_s(mut v, s, t.clone(), s.typography.pdf_dark_ink)
+    let b_crop = make_btn_style_s(mut v, s, t.clone(), s.pdf_auto_crop)
+    let b_reflow = make_btn_style_s(mut v, s, t.clone(), s.pdf_reflow_mode)
+    let b_fit = make_btn_style_s(mut v, s, t.clone(), s.pdf_fit_mode == .FitPage)
+    let b_lines = make_btn_style_s(mut v, s, t.clone(), s.pdf_show_text_lines)
+    let badge = make_badge_style_s(mut v, s, t.clone(), false)
     let pct = (s.zoom * 100.0 + 0.5).to_u64()
     let lbl_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
-        font: ui.Font.sized(11.0, ui.FACE_MONO)
+        font: ui.Font.sized(11.0, ui_face_mono(s))
     })
 
     v.col("pdf_ctrl_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
@@ -856,13 +922,13 @@ priv fn draw_inline_selection_bar(s: AppState, t: hoofy.theme.AtelierTheme, mut 
         color: .Some(rgb(t.text, 1.0))
         font: ui.Font.sized(13.0, FACE_SERIF_ITALIC)
     })
-    let loc_st = make_badge_style(mut v, t.clone(), true)
-    let y_st = make_color_chip_style(mut v, t.hl_yellow, t.radius_sm)
-    let b_st = make_color_chip_style(mut v, t.hl_blue, t.radius_sm)
-    let g_st = make_color_chip_style(mut v, t.hl_green, t.radius_sm)
-    let r_st = make_color_chip_style(mut v, t.hl_rose, t.radius_sm)
-    let note_st = make_accent_btn_style(mut v, t.clone())
-    let ghost_st = make_ghost_btn_style(mut v, t.clone(), false)
+    let loc_st = make_badge_style_s(mut v, s, t.clone(), true)
+    let y_st = make_color_chip_style(mut v, s, t.hl_yellow, t.radius_sm)
+    let b_st = make_color_chip_style(mut v, s, t.hl_blue, t.radius_sm)
+    let g_st = make_color_chip_style(mut v, s, t.hl_green, t.radius_sm)
+    let r_st = make_color_chip_style(mut v, s, t.hl_rose, t.radius_sm)
+    let note_st = make_accent_btn_style_s(mut v, s, t.clone())
+    let ghost_st = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     let is_partial = match s.pending_full_block {
         .Some(full) => quote.len() < full.len()
@@ -1016,7 +1082,7 @@ priv fn draw_reflow_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Ate
     // Typography text styles — every v.text receives explicit Font.sized(...) + color!
     let kicker_st = v.style(ui.Style {
         color: .Some(rgb(t.text_faint, 1.0))
-        font: ui.Font.sized(10.5, ui.FACE_MONO)
+        font: ui.Font.sized(10.5, ui_face_mono(s))
     })
     let h1_txt_st = v.style(ui.Style {
         color: .Some(rgb(t.text, 1.0))
@@ -1036,7 +1102,7 @@ priv fn draw_reflow_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Ate
     })
     let code_txt_st = v.style(ui.Style {
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(std.num.max<f32>(11.5, fs - 3.5), ui.FACE_MONO)
+        font: ui.Font.sized(std.num.max<f32>(11.5, fs - 3.5), ui_face_mono(s))
     })
     let bullet_st = v.style(ui.Style {
         color: .Some(rgb(t.accent, 0.9))
@@ -1084,7 +1150,7 @@ priv fn draw_reflow_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Ate
         pad: ui.Insets.xy(14.0, 10.0)
         radius: 6.0
     })
-    let ghost_nav_st = make_ghost_btn_style(mut v, t.clone(), false)
+    let ghost_nav_st = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     let start_ch = s.current_page.to_u64()
     let end_ch = stream_end_chapter(s)
@@ -1305,7 +1371,7 @@ priv fn draw_pdf_reflow_sheet(
         shadow_dy: 2.0
         shadow_alpha: if t.is_dark { 0.30 } else { 0.06 }
     })
-    let kicker_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui.FACE_MONO) })
+    let kicker_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui_face_mono(s)) })
     let body_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(fs, body_face) })
     let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(fs + 5.0, FACE_SERIF_BOLD) })
     let p_box_st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 4.0), radius: 4.0, hover_bg: .Some(rgb(t.bg_subtle, 0.50)) })
@@ -1354,13 +1420,13 @@ priv fn draw_pdf_sheet(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
     })
     let line_txt_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
-        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        font: ui.Font.sized(12.0, ui_face_regular(s))
     })
     let hdr_st = v.style(ui.Style {
         color: .Some(rgb(t.text_faint, 1.0))
-        font: ui.Font.sized(10.5, ui.FACE_MONO)
+        font: ui.Font.sized(10.5, ui_face_mono(s))
     })
-    let ghost_st = make_ghost_btn_style(mut v, t.clone(), false)
+    let ghost_st = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     let start_p = s.pdf_stream_start
     let end_p = pdf_stream_end(s)
@@ -1454,7 +1520,7 @@ priv fn draw_manga_sheet(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
     })
     let lbl_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
-        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        font: ui.Font.sized(12.5, ui_face_regular(s))
     })
 
     if s.layout_mode == .Webtoon {
@@ -1527,7 +1593,7 @@ priv fn draw_manga_slot(
 priv fn draw_atelier_marginalia(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
     let hdr_st = v.style(ui.Style {
         color: .Some(rgb(t.text_faint, 1.0))
-        font: ui.Font.sized(10.0, ui.FACE_MONO)
+        font: ui.Font.sized(10.0, ui_face_mono(s))
     })
     let body_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
@@ -1582,7 +1648,7 @@ priv fn draw_right_notes(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
     let drawer_st = v.style(ui.Style { bg: .Some(rgb(t.bg_elev, 1.0)) })
     let hdr_st = v.style(ui.Style {
         color: .Some(rgb(t.text_faint, 1.0))
-        font: ui.Font.sized(10.5, ui.FACE_MONO)
+        font: ui.Font.sized(10.5, ui_face_mono(s))
     })
     let quote_box_st = v.style(ui.Style {
         bg: .Some(rgb(t.bg_subtle, 0.65))
@@ -1595,7 +1661,7 @@ priv fn draw_right_notes(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
     })
     let body_st = v.style(ui.Style {
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        font: ui.Font.sized(13.0, ui_face_regular(s))
     })
     let field_st = v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 8.0)
@@ -1604,23 +1670,23 @@ priv fn draw_right_notes(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
         bg: .Some(rgb(t.sheet_bg, 1.0))
         border: .Some(rgb(t.accent, 0.78))
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        font: ui.Font.sized(13.0, ui_face_regular(s))
     })
     let hint_st = v.style(ui.Style {
         color: .Some(rgb(t.text_faint, 1.0))
-        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+        font: ui.Font.sized(10.5, ui_face_regular(s))
     })
-    let loc_btn_st = make_badge_style(mut v, t.clone(), true)
-    let ghost_st = make_ghost_btn_style(mut v, t.clone(), false)
-    let save_st = make_accent_btn_style(mut v, t.clone())
+    let loc_btn_st = make_badge_style_s(mut v, s, t.clone(), true)
+    let ghost_st = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let save_st = make_accent_btn_style_s(mut v, s, t.clone())
 
     v.row("right_notes_wrap", ui.Box { w: .Hug, h: .Fill }) { mut v =>
         draw_v_rule("right_notes_rule", t.clone(), mut v)
         v.col("right_notes", ui.Box { w: .Fixed { pt: 368.0 }, h: .Fill, style: drawer_st }) { mut v =>
             // Header with sleek 3-tab switcher: Notas | X-Ray | Portal
-            let tab_notes = make_btn_style(mut v, t.clone(), s.right_tab == .Notes)
-            let tab_xray = make_btn_style(mut v, t.clone(), s.right_tab == .XRay)
-            let tab_portal = make_btn_style(mut v, t.clone(), s.right_tab == .Portal)
+            let tab_notes = make_btn_style_s(mut v, s, t.clone(), s.right_tab == .Notes)
+            let tab_xray = make_btn_style_s(mut v, s, t.clone(), s.right_tab == .XRay)
+            let tab_portal = make_btn_style_s(mut v, s, t.clone(), s.right_tab == .Portal)
             v.row("n_hdr", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 9.0), justify: .SpaceBetween, align: .Center, gap: 4.0 }) { mut v =>
                 v.row("n_tabs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
                     v.button_styled("tb_notes", "Notas (${s.notes.len()})", tab_notes, .SetRightPaneTab { tab: .Notes })
@@ -1692,10 +1758,10 @@ priv fn draw_right_notes(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
 
                                 v.row("sc_foot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 4.0 }) { mut v =>
                                     v.row("sc_cols", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
-                                        let cy = make_btn_style(mut v, t.clone(), s.new_note_color == .Yellow)
-                                        let cb = make_btn_style(mut v, t.clone(), s.new_note_color == .Blue)
-                                        let cg = make_btn_style(mut v, t.clone(), s.new_note_color == .Green)
-                                        let cr = make_btn_style(mut v, t.clone(), s.new_note_color == .Rose)
+                                        let cy = make_btn_style_s(mut v, s, t.clone(), s.new_note_color == .Yellow)
+                                        let cb = make_btn_style_s(mut v, s, t.clone(), s.new_note_color == .Blue)
+                                        let cg = make_btn_style_s(mut v, s, t.clone(), s.new_note_color == .Green)
+                                        let cr = make_btn_style_s(mut v, s, t.clone(), s.new_note_color == .Rose)
                                         v.button_styled("nc_y", "Am", cy, .SetNewNoteColor { color: .Yellow })
                                         v.button_styled("nc_b", "Az", cb, .SetNewNoteColor { color: .Blue })
                                         v.button_styled("nc_g", "Ve", cg, .SetNewNoteColor { color: .Green })
@@ -1716,11 +1782,11 @@ priv fn draw_right_notes(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
 
                 // Color filters
                 v.row("n_filters", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 8.0), gap: 5.0 }) { mut v =>
-                    let fa = make_btn_style(mut v, t.clone(), s.filter_color.is_none())
-                    let fy = make_btn_style(mut v, t.clone(), s.filter_color == .Some(.Yellow))
-                    let fb = make_btn_style(mut v, t.clone(), s.filter_color == .Some(.Blue))
-                    let fg = make_btn_style(mut v, t.clone(), s.filter_color == .Some(.Green))
-                    let fr = make_btn_style(mut v, t.clone(), s.filter_color == .Some(.Rose))
+                    let fa = make_btn_style_s(mut v, s, t.clone(), s.filter_color.is_none())
+                    let fy = make_btn_style_s(mut v, s, t.clone(), s.filter_color == .Some(.Yellow))
+                    let fb = make_btn_style_s(mut v, s, t.clone(), s.filter_color == .Some(.Blue))
+                    let fg = make_btn_style_s(mut v, s, t.clone(), s.filter_color == .Some(.Green))
+                    let fr = make_btn_style_s(mut v, s, t.clone(), s.filter_color == .Some(.Rose))
                     v.button_styled("nf_a", "Todo", fa, .FilterNoteColor { color: .None })
                     v.button_styled("nf_y", "Am", fy, .FilterNoteColor { color: .Some(.Yellow) })
                     v.button_styled("nf_b", "Az", fb, .FilterNoteColor { color: .Some(.Blue) })
@@ -1732,13 +1798,13 @@ priv fn draw_right_notes(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
                 let book_tags = hoofy.core.collect_all_book_tags(s.notes.view_of())
                 if !book_tags.is_empty() {
                     v.row("n_tag_filters", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 2.0), gap: 4.0 }) { mut v =>
-                        let tall_st = make_btn_style(mut v, t.clone(), s.filter_tag.is_none())
+                        let tall_st = make_btn_style_s(mut v, s, t.clone(), s.filter_tag.is_none())
                         v.button_styled("tf_all", "#Todo", tall_st, .FilterNoteTag { tag: .None })
                         let lim = std.num.min<u64>(book_tags.len(), 5u64)
                         for ti in 0..lim {
                             let (tg, cnt) = book_tags[ti]
                             let act = s.filter_tag == .Some(tg.clone())
-                            let tst = make_btn_style(mut v, t.clone(), act)
+                            let tst = make_btn_style_s(mut v, s, t.clone(), act)
                             let next_t: Option<str> = if act { .None } else { .Some(tg.clone()) }
                             v.button_styled("tf_${ti}", "${tg} (${cnt})", tst, .FilterNoteTag { tag: next_t })
                         }
@@ -1746,7 +1812,7 @@ priv fn draw_right_notes(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
                 }
 
                 // Scrollable saved notes list (click-to-jump, inline edit, snapshots, [[links]], SM-2 review!)
-                let plain_sm = make_btn_style(mut v, t.clone(), false)
+                let plain_sm = make_btn_style_s(mut v, s, t.clone(), false)
                 v.scroll("notes_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
                     v.col("notes_col", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
                         let shown: u64 = 0u64
@@ -1818,10 +1884,10 @@ priv fn draw_right_notes(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
 
                                         v.row("ed_foot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 4.0 }) { mut v =>
                                             v.row("ed_cols", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
-                                                let cy = make_btn_style(mut v, t.clone(), s.edit_color == .Yellow)
-                                                let cb = make_btn_style(mut v, t.clone(), s.edit_color == .Blue)
-                                                let cg = make_btn_style(mut v, t.clone(), s.edit_color == .Green)
-                                                let cr = make_btn_style(mut v, t.clone(), s.edit_color == .Rose)
+                                                let cy = make_btn_style_s(mut v, s, t.clone(), s.edit_color == .Yellow)
+                                                let cb = make_btn_style_s(mut v, s, t.clone(), s.edit_color == .Blue)
+                                                let cg = make_btn_style_s(mut v, s, t.clone(), s.edit_color == .Green)
+                                                let cr = make_btn_style_s(mut v, s, t.clone(), s.edit_color == .Rose)
                                                 v.button_styled("ec_y", "Am", cy, .SetEditColor { color: .Yellow })
                                                 v.button_styled("ec_b", "Az", cb, .SetEditColor { color: .Blue })
                                                 v.button_styled("ec_g", "Ve", cg, .SetEditColor { color: .Green })
@@ -1913,110 +1979,15 @@ priv fn draw_zen_strip(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
     })
     let lbl_st = v.style(ui.Style {
         color: .Some(rgb(t.text_faint, 1.0))
-        font: ui.Font.sized(11.0, ui.FACE_MONO)
+        font: ui.Font.sized(11.0, ui_face_mono(s))
     })
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     v.col("zen_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         draw_h_rule("zen_rule", t, mut v)
         v.row("zen_strip", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, style: bar_st }) { mut v =>
             v.text("z_loc", current_location_label(s), lbl_st)
             v.button_styled("z_exit", "Salir de Zen (Esc)", ghost, .ToggleZen)
-        }
-    }
-}
-
-priv fn draw_appearance_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
-    let backdrop_st = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.48))
-        overlay: true
-        blocks_input: true
-    })
-    let card_st = v.style(ui.Style {
-        bg: .Some(rgb(t.bg_elev, 1.0))
-        border: .Some(rgb(t.border_strong, 1.0))
-        border_w: 1.0
-        radius: t.radius_md
-        pad: ui.Insets.all(22.0)
-        shadow_blur: 28.0
-        shadow_dy: 8.0
-        shadow_alpha: 0.30
-    })
-    let h_st = v.style(ui.Style {
-        color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(18.0, FACE_DISPLAY)
-    })
-    let lbl_st = v.style(ui.Style {
-        color: .Some(rgb(t.text_muted, 1.0))
-        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
-    })
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
-    let plain = make_btn_style(mut v, t.clone(), false)
-
-    v.col("app_modal_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
-        v.col("app_modal", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: 14.0, style: card_st }) { mut v =>
-            v.row("mh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.text("mt", "Apariencia y Tipografía", h_st)
-                v.button_styled("mclose", "✕", ghost, .CloseModal)
-            }
-            draw_h_rule("app_m_rule", t.clone(), mut v)
-
-            v.text("t_lbl", "Tema visual (Atelier Editorial + Omarchy vivo):", lbl_st)
-            v.col("theme_btns", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                let om_lbl = match s.omarchy {
-                    .Some(snap) => "Sincronizar con Omarchy (vivo: ${snap.theme_name})"
-                    .None => "Sincronizar con Omarchy (no detectado)"
-                }
-                let om_st = make_btn_style(mut v, t.clone(), s.selected_theme_id == "omarchy")
-                v.button_styled("th_omarchy", om_lbl, om_st, .SelectTheme { id: "omarchy" })
-
-                for bth in hoofy.theme.builtin_themes() {
-                    let bst = make_btn_style(mut v, t.clone(), s.selected_theme_id == bth.id)
-                    let tid = bth.id.clone()
-                    v.button_styled("th_${bth.id}", bth.name, bst, .SelectTheme { id: tid })
-                }
-                for ut in s.user_themes {
-                    let ust = make_btn_style(mut v, t.clone(), s.selected_theme_id == ut.id)
-                    let uid = ut.id.clone()
-                    v.button_styled("uth_${ut.id}", "${ut.name} (TOML usuario)", ust, .SelectTheme { id: uid })
-                }
-            }
-
-            draw_h_rule("app_m_rule2", t.clone(), mut v)
-
-            v.row("typo_fam", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.text("lfam", "Tipografía de lectura", lbl_st)
-                v.row("bfam", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
-                    let fs_ser = make_btn_style(mut v, t.clone(), s.typography.font_family == .Serif)
-                    let fs_san = make_btn_style(mut v, t.clone(), s.typography.font_family == .Sans)
-                    let fs_mon = make_btn_style(mut v, t.clone(), s.typography.font_family == .Mono)
-                    v.button_styled("ff_ser", "Serif", fs_ser, .SetFontFamily { family: .Serif })
-                    v.button_styled("ff_san", "Sans", fs_san, .SetFontFamily { family: .Sans })
-                    v.button_styled("ff_mon", "Mono", fs_mon, .SetFontFamily { family: .Mono })
-                }
-            }
-
-            v.row("typo_sz", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.text("lsz", "Tamaño de lectura: ${s.typography.font_size.to_u64()} pt", lbl_st)
-                v.row("bsz", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
-                    v.button_styled("fs_dn", "A−", plain, .StepFontSize { delta: -1.5 })
-                    v.button_styled("fs_up", "A+", plain, .StepFontSize { delta: 1.5 })
-                }
-            }
-
-            v.row("typo_w", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.text("lw", "Ancho de hoja: ${s.typography.col_width.to_u64()} px", lbl_st)
-                v.row("bw", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
-                    v.button_styled("cw_dn", "Estrecho", plain, .StepColWidth { delta: -80.0 })
-                    v.button_styled("cw_up", "Amplio", plain, .StepColWidth { delta: 80.0 })
-                }
-            }
-
-            v.row("m_dark", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
-                v.text("lmd", "Manga: lienzo oscuro automático", lbl_st)
-                let md_st = make_btn_style(mut v, t.clone(), s.manga_auto_dark)
-                v.button_styled("tog_md", if s.manga_auto_dark { "Activado" } else { "Desactivado" }, md_st, .ToggleMangaAutoDark)
-            }
         }
     }
 }
@@ -2050,10 +2021,10 @@ priv fn draw_export_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vi
     })
     let pre_txt_st = v.style(ui.Style {
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(12.0, ui.FACE_MONO)
+        font: ui.Font.sized(12.0, ui_face_mono(s))
     })
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
-    let save_st = make_accent_btn_style(mut v, t.clone())
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let save_st = make_accent_btn_style_s(mut v, s, t.clone())
 
     v.col("exp_modal_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
         v.col("exp_modal", ui.Box { w: .Fixed { pt: 680.0 }, h: .Fixed { pt: 520.0 }, gap: 12.0, style: card_st }) { mut v =>
@@ -2063,9 +2034,9 @@ priv fn draw_export_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vi
             }
 
             v.row("efmts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
-                let bm = make_btn_style(mut v, t.clone(), s.export_format == .Markdown)
-                let bo = make_btn_style(mut v, t.clone(), s.export_format == .Obsidian)
-                let bj = make_btn_style(mut v, t.clone(), s.export_format == .Json)
+                let bm = make_btn_style_s(mut v, s, t.clone(), s.export_format == .Markdown)
+                let bo = make_btn_style_s(mut v, s, t.clone(), s.export_format == .Obsidian)
+                let bj = make_btn_style_s(mut v, s, t.clone(), s.export_format == .Json)
                 v.button_styled("ef_md", "Markdown (.md)", bm, .SetExportFormat { format: .Markdown })
                 v.button_styled("ef_obs", "Obsidian (YAML + Callouts)", bo, .SetExportFormat { format: .Obsidian })
                 v.button_styled("ef_js", "JSON (.json)", bj, .SetExportFormat { format: .Json })
@@ -2076,7 +2047,7 @@ priv fn draw_export_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vi
             }
 
             v.row("efoot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
-                let plain = make_btn_style(mut v, t.clone(), false)
+                let plain = make_btn_style_s(mut v, s, t.clone(), false)
                 v.row("efoot_l", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
                     let is_pdf = match s.active_book { .Some(b) => b.format == .Pdf, .None => false }
                     if is_pdf {
@@ -2118,10 +2089,10 @@ priv fn draw_open_path_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui
         bg: .Some(rgb(t.sheet_bg, 1.0))
         border: .Some(rgb(t.border_strong, 1.0))
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(12.5, ui.FACE_MONO)
+        font: ui.Font.sized(12.5, ui_face_mono(s))
     })
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
-    let acc = make_accent_btn_style(mut v, t.clone())
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let acc = make_accent_btn_style_s(mut v, s, t.clone())
 
     v.col("open_modal_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
         v.col("open_modal", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
@@ -2167,14 +2138,14 @@ priv fn draw_command_palette(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui
         bg: .Some(rgb(t.sheet_bg, 1.0))
         border: .Some(rgb(t.accent, 0.85))
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        font: ui.Font.sized(13.0, ui_face_regular(s))
     })
     let cmd_st = v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 8.0)
         radius: t.radius_sm
         hover_bg: .Some(rgb(t.accent, 0.13))
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        font: ui.Font.sized(12.5, ui_face_regular(s))
     })
 
     let q = hoofy.core.to_ascii_lower(s.cmd_query.trim())
@@ -2188,6 +2159,8 @@ priv fn draw_command_palette(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
             ) { move val => AppMsg.SetCmdQuery { query: move val } }
 
+            draw_cmd_row("cmd_cfg", "Configuración: Apariencia, Temas y Fuentes (Ctrl+,)", q, cmd_st, .OpenSettings { tab: .Appearance }, mut v)
+            draw_cmd_row("cmd_thed", "Editor de Tema: Crear o personalizar colores", q, cmd_st, .OpenThemeEditorForCurrent, mut v)
             draw_cmd_row("cmd_lib", "Ir a Biblioteca", q, cmd_st, .ShowLibrary, mut v)
             draw_cmd_row("cmd_open", "Abrir libro desde disco...", q, cmd_st, .OpenFileDialog, mut v)
             draw_cmd_row("cmd_path", "Abrir ruta o enlace hoofy://...", q, cmd_st, .OpenPathModal, mut v)
@@ -2201,11 +2174,10 @@ priv fn draw_command_palette(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui
             draw_cmd_row("cmd_sync", "Sincronización Obsidian / Local-First", q, cmd_st, .OpenSyncModal, mut v)
             draw_cmd_row("cmd_smart", "Aplicar Perfil Inteligente ahora", q, cmd_st, .ApplySmartProfileNow, mut v)
             draw_cmd_row("cmd_omarchy", "Sincronizar tema con Omarchy (en vivo)", q, cmd_st, .SelectTheme { id: "omarchy" }, mut v)
-            draw_cmd_row("cmd_paper", "Tema: Atelier Paper", q, cmd_st, .SelectTheme { id: "atelier-paper" }, mut v)
-            draw_cmd_row("cmd_sepia", "Tema: Atelier Sepia", q, cmd_st, .SelectTheme { id: "atelier-sepia" }, mut v)
-            draw_cmd_row("cmd_ink", "Tema: Atelier Ink Dark", q, cmd_st, .SelectTheme { id: "atelier-ink" }, mut v)
-            draw_cmd_row("cmd_oled", "Tema: Atelier Midnight OLED", q, cmd_st, .SelectTheme { id: "atelier-oled" }, mut v)
-            draw_cmd_row("cmd_walnut", "Tema: Atelier Walnut", q, cmd_st, .SelectTheme { id: "atelier-walnut" }, mut v)
+            for bth in hoofy.theme.builtin_themes() {
+                let tid = bth.id.clone()
+                draw_cmd_row("cmd_th_${bth.id}", "Tema: ${bth.name}", q, cmd_st, .SelectTheme { id: tid }, mut v)
+            }
             draw_cmd_row("cmd_export", "Exportar notas (Markdown / Obsidian / PDF / Anki / JSON)", q, cmd_st, .OpenExportModal, mut v)
             draw_cmd_row("cmd_zen", "Alternar Modo Zen", q, cmd_st, .ToggleZen, mut v)
         }

@@ -92,3 +92,71 @@ test "resolve_effective_theme switches Manga to OLED when auto-dark is enabled" 
     assert t2.id == "atelier-paper"
     assert !t2.is_dark
 }
+
+test "builtin_themes provides 12 ordered themes with valid contrast and unique ids" {
+    let all = builtin_themes()
+    assert all.len() == 12u64
+    let light_cnt: u64 = 0u64
+    let dark_cnt: u64 = 0u64
+    for i in 0..all.len() {
+        let th = all[i]
+        assert find_builtin_theme(th.id) is .Some(_)
+        for j in (i + 1u64)..all.len() {
+            assert th.id != all[j].id
+        }
+        if th.is_dark {
+            dark_cnt += 1u64
+            assert th.bg.luminance() < 0.12
+            assert th.text.luminance() > 0.65
+        } else {
+            light_cnt += 1u64
+            assert th.bg.luminance() > 0.72
+            assert th.text.luminance() < 0.08
+        }
+    }
+    assert light_cnt == 6u64
+    assert dark_cnt == 6u64
+}
+
+test "theme TOML serialization roundtrips all tokens and radii" {
+    let orig = AtelierTheme {
+        id: "mi-atelier"
+        name: "Mi Atelier Personal"
+        radius_sm: 8.0
+        radius_md: 14.0
+        ..atelier_nord()
+    }
+    let serialized = orig.to_toml()
+    let parsed = parse_user_theme_toml("mi-atelier", serialized)?
+    assert parsed.name == "Mi Atelier Personal"
+    assert parsed.is_dark
+    assert parsed.bg == orig.bg
+    assert parsed.bg_elev == orig.bg_elev
+    assert parsed.sheet_bg == orig.sheet_bg
+    assert parsed.border == orig.border
+    assert parsed.border_strong == orig.border_strong
+    assert parsed.text == orig.text
+    assert parsed.accent == orig.accent
+    assert parsed.accent_fg == orig.accent_fg
+    assert parsed.hl_rose == orig.hl_rose
+    assert parsed.radius_sm == 8.0
+    assert parsed.radius_md == 14.0
+}
+
+test "slugify_theme_id and derive_ordered_theme produce clean ordered themes" {
+    assert slugify_theme_id("Café Nocturno 2026!") == "caf-nocturno-2026"
+    assert slugify_theme_id("   ") == "custom-theme"
+
+    let seed = AtelierTheme {
+        is_dark: true
+        bg: Rgb8.new(18u8, 22u8, 30u8)
+        text: Rgb8.new(235u8, 238u8, 244u8)
+        accent: Rgb8.new(100u8, 180u8, 230u8)
+        ..atelier_ink()
+    }
+    let derived = derive_ordered_theme(seed)
+    assert derived.bg_elev.luminance() > derived.bg.luminance()
+    assert derived.text_muted.luminance() < derived.text.luminance()
+    assert derived.text_faint.luminance() < derived.text_muted.luminance()
+    assert derived.accent_fg.r < 40u8
+}
