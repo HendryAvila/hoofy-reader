@@ -1,0 +1,344 @@
+/// Smart context reading profiles inferred from document format, genre cues, and local hour.
+namespace hoofy.core
+
+/// High-level reading genre used to select adaptive editorial layout and theme hints.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ReadingGenre {
+    General,
+    Technical,
+    Novel,
+    MangaComic,
+}
+
+pub fn ReadingGenre.as_str(g: ReadingGenre) -> str {
+    match g {
+        .General => "general"
+        .Technical => "technical"
+        .Novel => "novel"
+        .MangaComic => "manga_comic"
+    }
+}
+
+pub fn ReadingGenre.display_label(g: ReadingGenre) -> str {
+    match g {
+        .General => "General"
+        .Technical => "Técnico"
+        .Novel => "Novela"
+        .MangaComic => "Manga / Cómic"
+    }
+}
+
+/// Match `needle` inside ASCII-lowercased `haystack` respecting alphanumeric word boundaries.
+priv fn contains_word(haystack: str, needle: str) -> bool {
+    let h_len = haystack.len()
+    let n_len = needle.len()
+    if n_len == 0u64 || n_len > h_len {
+        return false
+    }
+    let last = h_len - n_len
+    let i: u64 = 0u64
+    while i <= last {
+        let before_ok = if i == 0u64 { true } else { !is_ascii_alnum(haystack.byte(i - 1u64)) }
+        let after_idx = i + n_len
+        let after_ok = if after_idx >= h_len { true } else { !is_ascii_alnum(haystack.byte(after_idx)) }
+        if before_ok && after_ok {
+            let matched = true
+            let j: u64 = 0u64
+            while j < n_len {
+                if haystack.byte(i + j) != needle.byte(j) {
+                    matched = false
+                    break
+                }
+                j += 1u64
+            }
+            if matched {
+                return true
+            }
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn has_technical_keyword(lower_text: str) -> bool {
+    let keywords: [str] = [
+        "algorithm",
+        "algorithms",
+        "architecture",
+        "engineering",
+        "systems",
+        "api",
+        "apis",
+        "code",
+        "theorem",
+        "theorems",
+        "chapter 1",
+        "spec",
+        "specs",
+        "specification",
+        "harness",
+        "sql",
+        "rust",
+        "blood",
+    ]
+    for kw in keywords {
+        if contains_word(lower_text, kw) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn looks_like_novel_prose(lower_text: str, sample_text: str) -> bool {
+    let cues: [str] = [
+        "novel",
+        "novela",
+        "story",
+        "cuento",
+        "fiction",
+        "ficciones",
+        "prologue",
+        "epilogue",
+        "chapter",
+        "capítulo",
+        "capitulo",
+    ]
+    for kw in cues {
+        if contains_word(lower_text, kw) {
+            return true
+        }
+    }
+    let trimmed = sample_text.trim()
+    if trimmed.len() >= 48u64 {
+        return true
+    }
+    let spaces: u32 = 0u32
+    let has_punct = false
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 32u8 {
+            spaces += 1u32
+        } else if b == 46u8 || b == 63u8 || b == 33u8 || b == 34u8 {
+            has_punct = true
+        }
+    }
+    has_punct && spaces >= 4u32
+}
+
+/// Adaptive layout, typography, notes visibility, and theme recommendation.
+@derive(Eq, std.Json)
+pub struct SmartProfileDecision {
+    pub genre: ReadingGenre
+    pub suggested_theme_id: Option<str>
+    pub layout_mode: LayoutMode
+    pub direction: ReadingDirection
+    pub col_width: f32
+    pub font_family: ReadingFontFamily
+    pub open_notes_by_default: bool
+    pub reason: str
+}
+
+/// Infer the best `ReadingGenre` from book format, metadata, and sample text.
+pub fn infer_reading_genre(book: Book, sample_text: str) -> ReadingGenre {
+    if book.format == .Manga {
+        return .MangaComic
+    }
+    if book.format == .Pdf {
+        return .Technical
+    }
+
+    let combined = to_ascii_lower("${book.title} ${book.author} ${sample_text}")
+    if has_technical_keyword(combined) {
+        return .Technical
+    }
+    if looks_like_novel_prose(combined, sample_text) {
+        return .Novel
+    }
+    .General
+}
+
+/// Compute a context-aware reading profile decision using genre heuristics and local hour.
+pub fn compute_smart_profile(
+    book: Book,
+    sample_text: str,
+    local_hour_24: u8,
+    auto_night_theme: bool,
+) -> SmartProfileDecision {
+    let genre = infer_reading_genre(book, sample_text)
+    let is_night = auto_night_theme && (local_hour_24 >= 21u8 || local_hour_24 < 6u8)
+
+    match genre {
+        .MangaComic => SmartProfileDecision {
+            genre: .MangaComic
+            suggested_theme_id: .Some("atelier-oled")
+            layout_mode: .Spread
+            direction: .Rtl
+            col_width: 840.0
+            font_family: .Sans
+            open_notes_by_default: false
+            reason: "Manga/cómic detectado: vista doble página RTL sobre tema atelier-oled."
+        }
+        .Technical => SmartProfileDecision {
+            genre: .Technical
+            suggested_theme_id: if is_night { .Some("atelier-ink") } else { .None }
+            layout_mode: if book.format == .Pdf { .Single } else { .Scroll }
+            direction: .Ltr
+            col_width: 920.0
+            font_family: .Serif
+            open_notes_by_default: true
+            reason: if is_night {
+                "Lectura técnica nocturna: hoja editorial amplia (920 px), notas abiertas y atelier-ink."
+            } else {
+                "Lectura técnica detectada: hoja editorial amplia (920 px) y panel de notas abierto."
+            }
+        }
+        .Novel => SmartProfileDecision {
+            genre: .Novel
+            suggested_theme_id: if is_night { .Some("atelier-walnut") } else { .None }
+            layout_mode: .Scroll
+            direction: .Ltr
+            col_width: 740.0
+            font_family: .Serif
+            open_notes_by_default: false
+            reason: if is_night {
+                "Novela nocturna: medida literaria (740 px) con Serif y tema cálido atelier-walnut."
+            } else {
+                "Novela detectada: medida literaria cómoda (740 px) con tipografía Serif."
+            }
+        }
+        .General => SmartProfileDecision {
+            genre: .General
+            suggested_theme_id: if is_night { .Some("atelier-sepia") } else { .None }
+            layout_mode: if book.format == .Pdf { .Single } else { .Scroll }
+            direction: .Ltr
+            col_width: 840.0
+            font_family: .Serif
+            open_notes_by_default: false
+            reason: if is_night {
+                "Lectura general nocturna: perfil equilibrado con tema suave atelier-sepia."
+            } else {
+                "Perfil de lectura general equilibrado."
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+test "infer_reading_genre detects manga, technical pdf/epub, novel, and general" {
+    let manga = Book {
+        id: "b-manga"
+        file_path: "/manga/vagabond_14.cbz"
+        title: "Vagabond 14"
+        author: "Takehiko Inoue"
+        format: .Manga
+    }
+    assert infer_reading_genre(manga, "") == .MangaComic
+
+    let pdf = Book {
+        id: "b-pdf"
+        file_path: "/books/paper.pdf"
+        title: "Attention Notes"
+        author: "A. Researcher"
+        format: .Pdf
+    }
+    assert infer_reading_genre(pdf, "") == .Technical
+
+    let tech_epub = Book {
+        id: "b-tech"
+        file_path: "/books/systems.epub"
+        title: "Pragmatic Guide"
+        author: "Engineer"
+        format: .Epub
+    }
+    assert infer_reading_genre(tech_epub, "In Chapter 1 we design a SQL storage harness in Blood and Rust.") == .Technical
+
+    let novel = Book {
+        id: "b-novel"
+        file_path: "/books/ficciones.epub"
+        title: "Ficciones"
+        author: "Jorge Luis Borges"
+        format: .Epub
+    }
+    assert infer_reading_genre(novel, "I trust especially the capital avenues where old houses still stand quietly in rain.") == .Novel
+
+    let general = Book {
+        id: "b-gen"
+        file_path: "/books/untitled.mobi"
+        title: "Cuaderno"
+        author: "Anon"
+        format: .Mobi
+    }
+    assert infer_reading_genre(general, "") == .General
+}
+
+test "compute_smart_profile handles day and night themes across genres" {
+    let tech = Book {
+        id: "b-ddia"
+        file_path: "/books/ddia.pdf"
+        title: "Designing Data-Intensive Applications"
+        author: "Martin Kleppmann"
+        format: .Pdf
+    }
+    let tech_day = compute_smart_profile(tech, "Distributed systems architecture.", 14u8, true)
+    assert tech_day.genre == .Technical
+    assert tech_day.suggested_theme_id == .None
+    assert tech_day.layout_mode == .Single
+    assert tech_day.direction == .Ltr
+    assert tech_day.col_width == 920.0
+    assert tech_day.font_family == .Serif
+    assert tech_day.open_notes_by_default
+
+    let tech_night = compute_smart_profile(tech, "Distributed systems architecture.", 22u8, true)
+    assert tech_night.suggested_theme_id == .Some("atelier-ink")
+
+    let tech_night_disabled = compute_smart_profile(tech, "Distributed systems architecture.", 23u8, false)
+    assert tech_night_disabled.suggested_theme_id == .None
+
+    let novel = Book {
+        id: "b-dune"
+        file_path: "/books/dune.epub"
+        title: "Dune"
+        author: "Frank Herbert"
+        format: .Epub
+    }
+    let novel_sample = "A beginning is the time for taking the most delicate care that the balances are correct."
+    let novel_day = compute_smart_profile(novel, novel_sample, 10u8, true)
+    assert novel_day.genre == .Novel
+    assert novel_day.col_width == 740.0
+    assert novel_day.font_family == .Serif
+    assert !novel_day.open_notes_by_default
+    assert novel_day.suggested_theme_id == .None
+
+    let novel_night = compute_smart_profile(novel, novel_sample, 3u8, true)
+    assert novel_night.suggested_theme_id == .Some("atelier-walnut")
+
+    let manga = Book {
+        id: "b-akira"
+        file_path: "/manga/akira.cbz"
+        title: "Akira Vol. 1"
+        author: "Katsuhiro Otomo"
+        format: .Manga
+    }
+    let manga_prof = compute_smart_profile(manga, "", 13u8, true)
+    assert manga_prof.genre == .MangaComic
+    assert manga_prof.layout_mode == .Spread
+    assert manga_prof.direction == .Rtl
+    assert manga_prof.suggested_theme_id == .Some("atelier-oled")
+}
+
+test "smart profile decision roundtrips through JSON" {
+    let novel = Book {
+        id: "b-json"
+        file_path: "/books/novel.epub"
+        title: "La invención de Morel"
+        author: "Adolfo Bioy Casares"
+        format: .Epub
+    }
+    let d = compute_smart_profile(novel, "Hoy, en esta isla, ha ocurrido un milagro.", 21u8, true)
+    let encoded = std.json.encode(d)
+    let decoded = std.json.decode<SmartProfileDecision>(encoded)?
+    assert decoded == d
+}

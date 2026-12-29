@@ -1,0 +1,611 @@
+/// Local-first folder sync using deterministic Last-Write-Wins (LWW) JSONL journals.
+/// Designed for Syncthing, Git, iCloud Drive, or any plain-folder sync tool.
+namespace hoofy.export
+
+/// Single JSONL journal record representing a book, annotation, or reading state mutation.
+/// `kind` is one of: `"book"`, `"highlight"`, `"note"`, `"bookmark"`, `"reading_state"`.
+@derive(Eq, std.Json)
+pub struct SyncJournalEntry {
+    pub kind: str
+    pub id: str
+    pub updated_at: i64
+    pub deleted: bool = false
+    pub payload_json: str
+}
+
+/// Summary counters from syncing a book journal with local state.
+@derive(Eq)
+pub struct SyncMergeReport {
+    pub exported_count: u64
+    pub imported_count: u64
+    pub skipped_older: u64
+}
+
+priv fn cmp_str_lex(a: str, b: str) -> std.Ordering {
+    let min_len = std.num.min<u64>(a.len(), b.len())
+    let i: u64 = 0u64
+    while i < min_len {
+        let ba = a.byte(i)
+        let bb = b.byte(i)
+        if ba < bb {
+            return .Less
+        }
+        if ba > bb {
+            return .Greater
+        }
+        i += 1u64
+    }
+    if a.len() < b.len() {
+        .Less
+    } else if a.len() > b.len() {
+        .Greater
+    } else {
+        .Equal
+    }
+}
+
+priv fn cmp_entry_key(a: SyncJournalEntry, b: SyncJournalEntry) -> std.Ordering {
+    let kc = cmp_str_lex(a.kind, b.kind)
+    match kc {
+        .Equal => cmp_str_lex(a.id, b.id)
+        other => other
+    }
+}
+
+/// Compute `<sync_dir>/journals/<book_id>.jsonl`.
+pub fn book_journal_path(sync_dir: str, book_id: str) -> str {
+    let journals_dir = std.path.join(sync_dir, "journals")
+    std.path.join(journals_dir, "${book_id}.jsonl")
+}
+
+/// Encode a book and its highlights, notes, bookmarks, and optional reading state
+/// as deterministic single-line-per-record JSONL sorted by `(kind, id)`.
+pub fn encode_book_journal(
+    book: hoofy.core.Book,
+    highlights: [hoofy.core.Highlight],
+    notes: [hoofy.core.Note],
+    bookmarks: [hoofy.core.Bookmark],
+    state: Option<hoofy.core.ReadingState>,
+) -> str {
+    let entries: Vec<SyncJournalEntry> = []
+
+    entries.push(SyncJournalEntry {
+        kind: "book"
+        id: book.id.clone()
+        updated_at: std.num.max<i64>(book.last_opened_at, book.added_at)
+        deleted: false
+        payload_json: std.json.encode(book)
+    })
+
+    for h in highlights {
+        entries.push(SyncJournalEntry {
+            kind: "highlight"
+            id: h.id.clone()
+            updated_at: h.updated_at
+            deleted: false
+            payload_json: std.json.encode(h)
+        })
+    }
+
+    for n in notes {
+        entries.push(SyncJournalEntry {
+            kind: "note"
+            id: n.id.clone()
+            updated_at: n.updated_at
+            deleted: false
+            payload_json: std.json.encode(n)
+        })
+    }
+
+    for bm in bookmarks {
+        entries.push(SyncJournalEntry {
+            kind: "bookmark"
+            id: bm.id.clone()
+            updated_at: bm.created_at
+            deleted: false
+            payload_json: std.json.encode(bm)
+        })
+    }
+
+    if state is .Some(rs) {
+        entries.push(SyncJournalEntry {
+            kind: "reading_state"
+            id: rs.book_id.clone()
+            updated_at: rs.updated_at
+            deleted: false
+            payload_json: std.json.encode(rs)
+        })
+    }
+
+    entries.sort_by { (a: SyncJournalEntry, b: SyncJournalEntry) -> std.Ordering => cmp_entry_key(a, b) }
+
+    let out = std.bytes.Bytes.new()
+    for entry in entries {
+        out.push_str(std.json.encode(entry))
+        out.push_str("\n")
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Decode a JSONL journal line-by-line, skipping blank lines, `#`/`//` comments, and malformed lines.
+pub fn decode_book_journal(jsonl: str) -> Vec<SyncJournalEntry> {
+    let entries: Vec<SyncJournalEntry> = []
+    for raw_line in jsonl.lines() {
+        let line = raw_line.trim()
+        if line.is_empty() || line.starts_with("#") || line.starts_with("//") {
+            continue
+        }
+        let decoded = try { std.json.decode<SyncJournalEntry>(line)? } catch {
+            std.json.Bad { .. } => continue
+        }
+        entries.push(move decoded)
+    }
+    entries
+}
+
+priv struct NoteLwwSlot {
+    pub id: str
+    pub updated_at: i64
+    pub deleted: bool
+    pub item: Option<hoofy.core.Note>
+}
+
+priv struct HighlightLwwSlot {
+    pub id: str
+    pub updated_at: i64
+    pub deleted: bool
+    pub item: Option<hoofy.core.Highlight>
+}
+
+/// Deterministic Last-Write-Wins merge for notes keyed by `id` and ordered by `updated_at`.
+/// Supports `deleted: true` tombstones. Returns `(merged_notes, applied_count, skipped_older_count)`.
+pub fn merge_notes_lww(
+    local: [hoofy.core.Note],
+    remote_entries: [SyncJournalEntry],
+) -> (Vec<hoofy.core.Note>, u64, u64) {
+    let idx_by_id = Map.new<str, u64>()
+    let slots: Vec<NoteLwwSlot> = []
+
+    for n in local {
+        if idx_by_id.lookup(n.id) is .Some(idx) {
+            if n.updated_at > slots[idx].updated_at {
+                slots[idx] = NoteLwwSlot {
+                    id: n.id.clone()
+                    updated_at: n.updated_at
+                    deleted: false
+                    item: .Some(n.clone())
+                }
+            }
+        } else {
+            let new_idx = slots.len()
+            idx_by_id.insert(n.id.clone(), new_idx)
+            slots.push(NoteLwwSlot {
+                id: n.id.clone()
+                updated_at: n.updated_at
+                deleted: false
+                item: .Some(n.clone())
+            })
+        }
+    }
+
+    let applied: u64 = 0u64
+    let skipped_older: u64 = 0u64
+
+    for entry in remote_entries {
+        if entry.kind != "note" {
+            continue
+        }
+
+        if idx_by_id.lookup(entry.id) is .Some(idx) {
+            if entry.updated_at > slots[idx].updated_at {
+                if entry.deleted {
+                    slots[idx] = NoteLwwSlot {
+                        id: entry.id.clone()
+                        updated_at: entry.updated_at
+                        deleted: true
+                        item: .None
+                    }
+                    applied += 1u64
+                } else {
+                    let decoded = try { std.json.decode<hoofy.core.Note>(entry.payload_json)? } catch {
+                        std.json.Bad { .. } => continue
+                    }
+                    slots[idx] = NoteLwwSlot {
+                        id: entry.id.clone()
+                        updated_at: entry.updated_at
+                        deleted: false
+                        item: .Some(move decoded)
+                    }
+                    applied += 1u64
+                }
+            } else {
+                skipped_older += 1u64
+            }
+        } else {
+            if entry.deleted {
+                let new_idx = slots.len()
+                idx_by_id.insert(entry.id.clone(), new_idx)
+                slots.push(NoteLwwSlot {
+                    id: entry.id.clone()
+                    updated_at: entry.updated_at
+                    deleted: true
+                    item: .None
+                })
+                applied += 1u64
+            } else {
+                let decoded = try { std.json.decode<hoofy.core.Note>(entry.payload_json)? } catch {
+                    std.json.Bad { .. } => continue
+                }
+                let new_idx = slots.len()
+                idx_by_id.insert(entry.id.clone(), new_idx)
+                slots.push(NoteLwwSlot {
+                    id: entry.id.clone()
+                    updated_at: entry.updated_at
+                    deleted: false
+                    item: .Some(move decoded)
+                })
+                applied += 1u64
+            }
+        }
+    }
+
+    let merged: Vec<hoofy.core.Note> = []
+    for slot in move slots {
+        if !slot.deleted {
+            if slot.item is .Some(note) {
+                merged.push(move note)
+            }
+        }
+    }
+    merged.sort_by { (a: hoofy.core.Note, b: hoofy.core.Note) -> std.Ordering => cmp_str_lex(a.id, b.id) }
+    (merged, applied, skipped_older)
+}
+
+/// Deterministic Last-Write-Wins merge for highlights keyed by `id` and ordered by `updated_at`.
+/// Supports `deleted: true` tombstones. Returns `(merged_highlights, applied_count, skipped_older_count)`.
+pub fn merge_highlights_lww(
+    local: [hoofy.core.Highlight],
+    remote_entries: [SyncJournalEntry],
+) -> (Vec<hoofy.core.Highlight>, u64, u64) {
+    let idx_by_id = Map.new<str, u64>()
+    let slots: Vec<HighlightLwwSlot> = []
+
+    for h in local {
+        if idx_by_id.lookup(h.id) is .Some(idx) {
+            if h.updated_at > slots[idx].updated_at {
+                slots[idx] = HighlightLwwSlot {
+                    id: h.id.clone()
+                    updated_at: h.updated_at
+                    deleted: false
+                    item: .Some(h.clone())
+                }
+            }
+        } else {
+            let new_idx = slots.len()
+            idx_by_id.insert(h.id.clone(), new_idx)
+            slots.push(HighlightLwwSlot {
+                id: h.id.clone()
+                updated_at: h.updated_at
+                deleted: false
+                item: .Some(h.clone())
+            })
+        }
+    }
+
+    let applied: u64 = 0u64
+    let skipped_older: u64 = 0u64
+
+    for entry in remote_entries {
+        if entry.kind != "highlight" {
+            continue
+        }
+
+        if idx_by_id.lookup(entry.id) is .Some(idx) {
+            if entry.updated_at > slots[idx].updated_at {
+                if entry.deleted {
+                    slots[idx] = HighlightLwwSlot {
+                        id: entry.id.clone()
+                        updated_at: entry.updated_at
+                        deleted: true
+                        item: .None
+                    }
+                    applied += 1u64
+                } else {
+                    let decoded = try { std.json.decode<hoofy.core.Highlight>(entry.payload_json)? } catch {
+                        std.json.Bad { .. } => continue
+                    }
+                    slots[idx] = HighlightLwwSlot {
+                        id: entry.id.clone()
+                        updated_at: entry.updated_at
+                        deleted: false
+                        item: .Some(move decoded)
+                    }
+                    applied += 1u64
+                }
+            } else {
+                skipped_older += 1u64
+            }
+        } else {
+            if entry.deleted {
+                let new_idx = slots.len()
+                idx_by_id.insert(entry.id.clone(), new_idx)
+                slots.push(HighlightLwwSlot {
+                    id: entry.id.clone()
+                    updated_at: entry.updated_at
+                    deleted: true
+                    item: .None
+                })
+                applied += 1u64
+            } else {
+                let decoded = try { std.json.decode<hoofy.core.Highlight>(entry.payload_json)? } catch {
+                    std.json.Bad { .. } => continue
+                }
+                let new_idx = slots.len()
+                idx_by_id.insert(entry.id.clone(), new_idx)
+                slots.push(HighlightLwwSlot {
+                    id: entry.id.clone()
+                    updated_at: entry.updated_at
+                    deleted: false
+                    item: .Some(move decoded)
+                })
+                applied += 1u64
+            }
+        }
+    }
+
+    let merged: Vec<hoofy.core.Highlight> = []
+    for slot in move slots {
+        if !slot.deleted {
+            if slot.item is .Some(hl) {
+                merged.push(move hl)
+            }
+        }
+    }
+    merged.sort_by { (a: hoofy.core.Highlight, b: hoofy.core.Highlight) -> std.Ordering => cmp_str_lex(a.id, b.id) }
+    (merged, applied, skipped_older)
+}
+
+/// Write a book's deterministic JSONL sync journal into `<sync_dir>/journals/<book_id>.jsonl`.
+/// Returns the number of bytes written.
+pub fn write_book_sync_journal(
+    sync_dir: str,
+    book: hoofy.core.Book,
+    highlights: [hoofy.core.Highlight],
+    notes: [hoofy.core.Note],
+    bookmarks: [hoofy.core.Bookmark],
+    state: Option<hoofy.core.ReadingState>,
+) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = book_journal_path(sync_dir, book.id)
+    let parent = try { std.path.parent(path)? } catch { NotFound {} => "" }
+    if !parent.is_empty() && parent != "." && parent != "/" {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let content = encode_book_journal(book, highlights, notes, bookmarks, state)
+    let len = content.len()
+    std.sys.write_text(path, content)?
+    len
+}
+
+/// Read and decode `<sync_dir>/journals/<book_id>.jsonl`, returning empty when missing or unreadable.
+pub fn read_book_sync_journal(
+    sync_dir: str,
+    book_id: str,
+) -> Vec<SyncJournalEntry> needs { std.sys.Fs } {
+    let path = book_journal_path(sync_dir, book_id)
+    if !(std.sys.Fs.exists(path) ?? false) {
+        return []
+    }
+    let content = try { std.sys.Fs.read_text(path)? } catch { _ => return [] }
+    decode_book_journal(content)
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+priv fn make_sync_test_book() -> hoofy.core.Book {
+    hoofy.core.Book {
+        id: "blake3-sync-book-01"
+        file_path: "/books/ddia.pdf"
+        title: "Designing Data-Intensive Applications"
+        author: "Martin Kleppmann"
+        format: .Pdf
+        total_units: 600u32
+        added_at: 1000i64
+        last_opened_at: 2000i64
+    }
+}
+
+priv fn make_sync_note(id: str, body_md: str, updated_at: i64) -> hoofy.core.Note {
+    hoofy.core.Note {
+        id: id.clone()
+        book_id: "blake3-sync-book-01"
+        anchor: hoofy.core.Anchor.PdfText { page: 10u32, start_char: 0u32, end_char: 24u32, quads: [] }
+        location_label: "Pág. 11 / 600"
+        title: "Nota"
+        body_md: body_md.clone()
+        created_at: 1000i64
+        updated_at: updated_at
+    }
+}
+
+priv fn make_sync_hl(id: str, quote: str, color: hoofy.core.HighlightColor, updated_at: i64) -> hoofy.core.Highlight {
+    hoofy.core.Highlight {
+        id: id.clone()
+        book_id: "blake3-sync-book-01"
+        anchor: hoofy.core.Anchor.PdfText { page: 10u32, start_char: 0u32, end_char: 24u32, quads: [] }
+        location_label: "Pág. 11 / 600"
+        quote: quote.clone()
+        color: color
+        created_at: 1000i64
+        updated_at: updated_at
+    }
+}
+
+test "encode_book_journal is deterministic and sorted by (kind, id), decode skips blanks and comments" {
+    let book = make_sync_test_book()
+    let hls_a: Vec<hoofy.core.Highlight> = [
+        make_sync_hl("h2", "Second", .Blue, 1200i64),
+        make_sync_hl("h1", "First", .Yellow, 1100i64),
+    ]
+    let hls_b: Vec<hoofy.core.Highlight> = [
+        make_sync_hl("h1", "First", .Yellow, 1100i64),
+        make_sync_hl("h2", "Second", .Blue, 1200i64),
+    ]
+    let notes: Vec<hoofy.core.Note> = [
+        make_sync_note("n2", "Line 1\nLine 2", 1400i64),
+        make_sync_note("n1", "Alpha", 1300i64),
+    ]
+    let bookmarks: Vec<hoofy.core.Bookmark> = [
+        hoofy.core.Bookmark {
+            id: "bm1"
+            book_id: book.id.clone()
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 5u32, spine_index: .None, progress_bp: 500u16 }
+            location_label: "Pág. 6"
+            label: "Intro"
+            created_at: 1050i64
+        }
+    ]
+    let state = hoofy.core.ReadingState {
+        book_id: book.id.clone()
+        anchor: hoofy.core.Anchor.BookmarkSpot { page: 10u32, spine_index: .None, progress_bp: 1800u16 }
+        progress_bp: 1800u16
+        updated_at: 2000i64
+    }
+
+    let j1 = encode_book_journal(book, hls_a.view_of(), notes.view_of(), bookmarks.view_of(), .Some(state.clone()))
+    let j2 = encode_book_journal(book, hls_b.view_of(), notes.view_of(), bookmarks.view_of(), .Some(state))
+    assert j1 == j2
+
+    let with_noise = "# syncthing journal comment\n\n// ignored\n${j1}\n"
+    let decoded = decode_book_journal(with_noise)
+    assert decoded.len() == 7u64
+    assert decoded[0].kind == "book"
+    assert decoded[1].kind == "bookmark" && decoded[1].id == "bm1"
+    assert decoded[2].kind == "highlight" && decoded[2].id == "h1"
+    assert decoded[3].kind == "highlight" && decoded[3].id == "h2"
+    assert decoded[4].kind == "note" && decoded[4].id == "n1"
+    assert decoded[5].kind == "note" && decoded[5].id == "n2"
+    assert decoded[6].kind == "reading_state"
+}
+
+test "two-device MemFs LWW sync resolves note and highlight conflicts and tombstones" {
+    provide { std.sys.MemFs } {
+        let sync_dir = "/sync/hoofy"
+        let book = make_sync_test_book()
+        assert book_journal_path(sync_dir, book.id) == "/sync/hoofy/journals/blake3-sync-book-01.jsonl"
+
+        // Device A: Linux writes initial notes and highlights
+        let linux_notes: Vec<hoofy.core.Note> = [
+            make_sync_note("n-conflict", "Linux v1", 100i64),
+            make_sync_note("n-keep-linux", "Linux newer edit", 500i64),
+            make_sync_note("n-to-delete", "Temporary note", 150i64),
+        ]
+        let linux_hls: Vec<hoofy.core.Highlight> = [
+            make_sync_hl("h-conflict", "Old quote", .Yellow, 100i64),
+            make_sync_hl("h-keep-linux", "Linux highlight", .Green, 400i64),
+            make_sync_hl("h-to-delete", "Delete me", .Rose, 120i64),
+        ]
+        let written = write_book_sync_journal(sync_dir, book, linux_hls.view_of(), linux_notes.view_of(), [], .None)?
+        assert written > 100u64
+
+        // Device B: macOS writes newer edits, a new note, an older stale conflict, and tombstones
+        let mac_entries = read_book_sync_journal(sync_dir, book.id)
+        let mac_extra: Vec<SyncJournalEntry> = [
+            // Newer edit wins on n-conflict
+            SyncJournalEntry {
+                kind: "note"
+                id: "n-conflict"
+                updated_at: 300i64
+                deleted: false
+                payload_json: std.json.encode(make_sync_note("n-conflict", "macOS v2", 300i64))
+            },
+            // Older edit loses on n-keep-linux
+            SyncJournalEntry {
+                kind: "note"
+                id: "n-keep-linux"
+                updated_at: 250i64
+                deleted: false
+                payload_json: std.json.encode(make_sync_note("n-keep-linux", "macOS stale", 250i64))
+            },
+            // Tombstone deletes n-to-delete
+            SyncJournalEntry {
+                kind: "note"
+                id: "n-to-delete"
+                updated_at: 350i64
+                deleted: true
+                payload_json: ""
+            },
+            // New note from macOS
+            SyncJournalEntry {
+                kind: "note"
+                id: "n-mac-new"
+                updated_at: 450i64
+                deleted: false
+                payload_json: std.json.encode(make_sync_note("n-mac-new", "Added on macOS", 450i64))
+            },
+            // Newer highlight wins
+            SyncJournalEntry {
+                kind: "highlight"
+                id: "h-conflict"
+                updated_at: 310i64
+                deleted: false
+                payload_json: std.json.encode(make_sync_hl("h-conflict", "Updated quote", .Blue, 310i64))
+            },
+            // Older highlight tombstone loses to newer Linux highlight
+            SyncJournalEntry {
+                kind: "highlight"
+                id: "h-keep-linux"
+                updated_at: 200i64
+                deleted: true
+                payload_json: ""
+            },
+            // Newer highlight tombstone removes h-to-delete
+            SyncJournalEntry {
+                kind: "highlight"
+                id: "h-to-delete"
+                updated_at: 260i64
+                deleted: true
+                payload_json: ""
+            },
+        ]
+        let combined_buf = std.bytes.Bytes.new()
+        for e in mac_entries {
+            combined_buf.push_str(std.json.encode(e))
+            combined_buf.push_str("\n")
+        }
+        for e in mac_extra {
+            combined_buf.push_str(std.json.encode(e))
+            combined_buf.push_str("\n")
+        }
+        std.sys.write_text(book_journal_path(sync_dir, book.id), combined_buf.to_str() catch { std.Malformed { .. } => "" })?
+
+        // Linux reads back merged journal and runs LWW merge
+        let remote = read_book_sync_journal(sync_dir, book.id)
+        let (merged_notes, n_applied, n_skipped) = merge_notes_lww(linux_notes.view_of(), remote.view_of())
+        // Applied: n-conflict(300), n-to-delete(350 tombstone), n-mac-new(450)
+        // Skipped: original Linux echoes (3) + stale n-keep-linux(250) = 4
+        assert n_applied == 3u64
+        assert n_skipped == 4u64
+        assert merged_notes.len() == 3u64
+        assert merged_notes[0].id == "n-conflict" && merged_notes[0].body_md == "macOS v2"
+        assert merged_notes[1].id == "n-keep-linux" && merged_notes[1].body_md == "Linux newer edit"
+        assert merged_notes[2].id == "n-mac-new" && merged_notes[2].body_md == "Added on macOS"
+
+        let (merged_hls, h_applied, h_skipped) = merge_highlights_lww(linux_hls.view_of(), remote.view_of())
+        // Applied: h-conflict(310), h-to-delete(260 tombstone)
+        // Skipped: original Linux echoes (3) + stale tombstone h-keep-linux(200) = 4
+        assert h_applied == 2u64
+        assert h_skipped == 4u64
+        assert merged_hls.len() == 2u64
+        assert merged_hls[0].id == "h-conflict" && merged_hls[0].quote == "Updated quote" && merged_hls[0].color == .Blue
+        assert merged_hls[1].id == "h-keep-linux" && merged_hls[1].quote == "Linux highlight"
+    }
+}
+
+test "read_book_sync_journal returns empty when journal file does not exist" {
+    provide { std.sys.MemFs } {
+        let entries = read_book_sync_journal("/missing-sync", "nope-book")
+        assert entries.is_empty()
+    }
+}
