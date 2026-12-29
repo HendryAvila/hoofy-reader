@@ -1,0 +1,359 @@
+/// Bidirectional Obsidian live Markdown sync with stable note markers and `hoofy://` deep-links.
+namespace hoofy.export
+
+/// Edited note body parsed back from an Obsidian vault Markdown file.
+@derive(Eq)
+pub struct SyncedNoteEdit {
+    pub note_id: str
+    pub body_md: str
+}
+
+priv fn obsidian_yaml_escape(s: str) -> str {
+    let step1 = s.replace("\\", "\\\\")
+    step1.replace("\"", "\\\"")
+}
+
+priv fn obsidian_push_blockquote(mut out: std.bytes.Bytes, quote: str) {
+    for line in quote.lines() {
+        out.push_str("> ")
+        out.push_str(line)
+        out.push_str("\n")
+    }
+}
+
+priv fn is_forbidden_filename_byte(b: u8) -> bool {
+    // / \ : * ? " < > | plus control whitespace
+    b == 47u8 || b == 92u8 || b == 58u8 || b == 42u8 || b == 63u8 ||
+    b == 34u8 || b == 60u8 || b == 62u8 || b == 124u8 ||
+    b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn only_dots(s: str) -> bool {
+    if s.is_empty() {
+        return true
+    }
+    for i in 0..s.len() {
+        if s.byte(i) != 46u8 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn slice_bytes(s: str, start: u64, end: u64) -> str {
+    let n = s.len()
+    let a = std.num.min<u64>(start, n)
+    let b = std.num.min<u64>(end, n)
+    if a >= b {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(b - a)
+    let i = a
+    while i < b {
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn find_bytes_from(haystack: str, needle: str, start: u64) -> Option<u64> {
+    let h_len = haystack.len()
+    let n_len = needle.len()
+    if n_len == 0u64 {
+        if start <= h_len {
+            return .Some(start)
+        }
+        return .None
+    }
+    if start + n_len > h_len {
+        return .None
+    }
+    let last = h_len - n_len
+    let i = start
+    while i <= last {
+        let matched = true
+        let j: u64 = 0u64
+        while j < n_len {
+            if haystack.byte(i + j) != needle.byte(j) {
+                matched = false
+                break
+            }
+            j += 1u64
+        }
+        if matched {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Convert a book title into a safe Obsidian `.md` base filename (without extension).
+pub fn sanitize_vault_filename(title: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(title.len())
+    let pending_space = false
+    for i in 0..title.len() {
+        let b = title.byte(i)
+        if b == 32u8 || is_forbidden_filename_byte(b) {
+            if out.len() > 0u64 {
+                pending_space = true
+            }
+        } else {
+            if pending_space {
+                out.push_byte(32u8)
+                pending_space = false
+            }
+            out.push_byte(b)
+        }
+    }
+    let cleaned = (out.to_str() catch { std.Malformed { .. } => "" }).trim()
+    if cleaned.is_empty() || only_dots(cleaned) {
+        "Hoofy Book"
+    } else {
+        cleaned
+    }
+}
+
+/// Compute the live sync Markdown file path inside an Obsidian vault.
+pub fn vault_note_path(vault_dir: str, book: hoofy.core.Book) -> str {
+    let folder = std.path.join(vault_dir, "Hoofy Reader")
+    let filename = "${sanitize_vault_filename(book.title)}.md"
+    std.path.join(folder, filename)
+}
+
+/// Render a book's notes and standalone highlights into Obsidian live-sync Markdown.
+pub fn render_obsidian_live_md(
+    book: hoofy.core.Book,
+    notes: [hoofy.core.Note],
+    highlights: [hoofy.core.Highlight],
+) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("---\n")
+    out.push_str("hoofy_book_id: \"${obsidian_yaml_escape(book.id)}\"\n")
+    out.push_str("title: \"${obsidian_yaml_escape(book.title)}\"\n")
+    out.push_str("author: \"${obsidian_yaml_escape(book.author)}\"\n")
+    out.push_str("format: ${book.format.as_str()}\n")
+    out.push_str("tags: [hoofy-reader, lectura, ${book.format.as_str()}]\n")
+    out.push_str("---\n\n")
+    out.push_str("# ${book.title}\n")
+    out.push_str("*${book.author} · Sincronizado en vivo con Hoofy Reader*\n\n")
+
+    let linked_hl = Set.new<str>()
+
+    for n in notes {
+        if n.highlight_id is .Some(hid) {
+            let _ = linked_hl.insert(hid.clone())
+        }
+        let link = hoofy.core.format_deeplink(book.id, n.anchor)
+        let category = n.color.default_label()
+        out.push_str("<!-- hoofy:note:${n.id} -->\n")
+        out.push_str("> [!quote] ${n.location_label} · ${category} · [Abrir en Hoofy](${link})\n")
+        if n.quote is .Some(q) {
+            obsidian_push_blockquote(mut out, q)
+        }
+        out.push_str("\n")
+        if !n.title.trim().is_empty() {
+            out.push_str("**${n.title.trim()}**\n\n")
+        }
+        out.push_str("<!-- hoofy:body:start:${n.id} -->\n")
+        let body = n.body_md.trim()
+        if !body.is_empty() {
+            out.push_str(body)
+            out.push_str("\n")
+        }
+        out.push_str("<!-- hoofy:body:end:${n.id} -->\n\n")
+        if !n.tags.is_empty() {
+            out.push_str("_")
+            out.push_str(std.text.join(n.tags.clone(), " "))
+            out.push_str("_\n\n")
+        }
+        out.push_str("---\n\n")
+    }
+
+    for h in highlights {
+        if linked_hl.contains(h.id) {
+            continue
+        }
+        let link = hoofy.core.format_deeplink(book.id, h.anchor)
+        let category = h.color.default_label()
+        out.push_str("<!-- hoofy:hl:${h.id} -->\n")
+        out.push_str("> [!quote] ${h.location_label} · ${category} · [Abrir en Hoofy](${link})\n")
+        obsidian_push_blockquote(mut out, h.quote)
+        out.push_str("\n")
+        out.push_str("<!-- hoofy:body:start:${h.id} -->\n")
+        out.push_str("<!-- hoofy:body:end:${h.id} -->\n\n")
+        out.push_str("_#subrayado_\n\n")
+        out.push_str("---\n\n")
+    }
+
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Extract every `(note_id, trimmed_body)` block delimited by Hoofy body markers.
+pub fn parse_obsidian_edits(md_text: str) -> Vec<SyncedNoteEdit> {
+    let start_prefix = "<!-- hoofy:body:start:"
+    let marker_suffix = " -->"
+    let edits: Vec<SyncedNoteEdit> = []
+    let cursor: u64 = 0u64
+
+    while cursor < md_text.len() {
+        let start_pos = match find_bytes_from(md_text, start_prefix, cursor) {
+            .Some(pos) => pos
+            .None => break
+        }
+        let id_start = start_pos + start_prefix.len()
+        let id_end = match find_bytes_from(md_text, marker_suffix, id_start) {
+            .Some(pos) => pos
+            .None => break
+        }
+        let note_id = slice_bytes(md_text, id_start, id_end).trim()
+        let content_start = id_end + marker_suffix.len()
+        if note_id.is_empty() || note_id.contains("\n") || note_id.contains("\r") {
+            cursor = content_start
+            continue
+        }
+
+        let end_marker = "<!-- hoofy:body:end:${note_id} -->"
+        let end_pos = match find_bytes_from(md_text, end_marker, content_start) {
+            .Some(pos) => pos
+            .None => break
+        }
+        let body_md = slice_bytes(md_text, content_start, end_pos).trim()
+        edits.push(SyncedNoteEdit {
+            note_id
+            body_md
+        })
+        cursor = end_pos + end_marker.len()
+    }
+    edits
+}
+
+/// Write/update a book's live-sync Markdown file inside an Obsidian vault.
+pub fn sync_book_to_obsidian_vault(
+    vault_dir: str,
+    book: hoofy.core.Book,
+    notes: [hoofy.core.Note],
+    highlights: [hoofy.core.Highlight],
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = vault_note_path(vault_dir, book)
+    let parent = try { std.path.parent(path)? } catch { NotFound {} => "" }
+    if !parent.is_empty() && parent != "." && parent != "/" {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let content = render_obsidian_live_md(book, notes, highlights)
+    std.sys.write_text(path, content)?
+    path
+}
+
+/// Read an existing live-sync Markdown file from an Obsidian vault and parse edited note bodies.
+pub fn pull_obsidian_edits_from_vault(
+    vault_dir: str,
+    book: hoofy.core.Book,
+) -> Vec<SyncedNoteEdit> needs { std.sys.Fs } {
+    let path = vault_note_path(vault_dir, book)
+    if !(std.sys.Fs.exists(path) ?? false) {
+        return []
+    }
+    let content = try { std.sys.Fs.read_text(path)? } catch { _ => return [] }
+    parse_obsidian_edits(content)
+}
+
+test "sanitize_vault_filename cleans unsafe characters and falls back cleanly" {
+    assert sanitize_vault_filename("Designing Data-Intensive Apps: Vol/1 *Draft*?") == "Designing Data-Intensive Apps Vol 1 Draft"
+    assert sanitize_vault_filename("  a\\b\"c<d>e|f  ") == "a b c d e f"
+    assert sanitize_vault_filename("   ///:::   ") == "Hoofy Book"
+    assert sanitize_vault_filename("...") == "Hoofy Book"
+}
+
+test "obsidian live sync writes frontmatter, markers, deep-links, and pulls edited bodies under MemFs" {
+    provide { std.sys.MemFs } {
+        let book = hoofy.core.Book {
+            id: "blake3-obs-01"
+            file_path: "/books/ddia.pdf"
+            title: "DDIA: Chapter Notes"
+            author: "Martin Kleppmann"
+            format: .Pdf
+            total_units: 600u32
+        }
+        let notes: Vec<hoofy.core.Note> = [
+            hoofy.core.Note {
+                id: "note-1"
+                book_id: "blake3-obs-01"
+                highlight_id: .Some("hl-1")
+                anchor: hoofy.core.Anchor.PdfText { page: 41u32, start_char: 10u32, end_char: 88u32, quads: [] }
+                location_label: "Pág. 42 / 600"
+                quote: .Some("Data outlives code.")
+                color: .Yellow
+                title: "Principio clave"
+                body_md: "Borrador inicial."
+                tags: ["#datos"]
+            }
+        ]
+        let highlights: Vec<hoofy.core.Highlight> = [
+            hoofy.core.Highlight {
+                id: "hl-1"
+                book_id: "blake3-obs-01"
+                anchor: hoofy.core.Anchor.PdfText { page: 41u32, start_char: 10u32, end_char: 88u32, quads: [] }
+                location_label: "Pág. 42 / 600"
+                quote: "Data outlives code."
+                color: .Yellow
+            },
+            hoofy.core.Highlight {
+                id: "hl-2"
+                book_id: "blake3-obs-01"
+                anchor: hoofy.core.Anchor.PdfText { page: 55u32, start_char: 0u32, end_char: 40u32, quads: [] }
+                location_label: "Pág. 56 / 600"
+                quote: "Replication keeps copies consistent."
+                color: .Blue
+            },
+        ]
+
+        let written_path = sync_book_to_obsidian_vault("/vault", book, notes.view_of(), highlights.view_of())?
+        assert written_path == "/vault/Hoofy Reader/DDIA Chapter Notes.md"
+
+        let md = std.sys.Fs.read_text(written_path)?
+        assert md.starts_with("---\n")
+        assert md.contains("hoofy_book_id: \"blake3-obs-01\"")
+        assert md.contains("tags: [hoofy-reader, lectura, pdf]")
+        assert md.contains("<!-- hoofy:note:note-1 -->")
+        assert md.contains("<!-- hoofy:hl:hl-2 -->")
+        assert !md.contains("<!-- hoofy:hl:hl-1 -->")
+        assert md.contains("[Abrir en Hoofy](hoofy://open/blake3-obs-01/pdf:p42:10-88)")
+        assert md.contains("[Abrir en Hoofy](hoofy://open/blake3-obs-01/pdf:p56:0-40)")
+
+        // Simulate user editing note-1 and adding commentary to standalone highlight hl-2 in Obsidian
+        let edited_md = md.replace(
+            "<!-- hoofy:body:start:note-1 -->\nBorrador inicial.\n<!-- hoofy:body:end:note-1 -->",
+            "<!-- hoofy:body:start:note-1 -->\nEditado desde Obsidian:\n- Primer punto\n- Segundo punto\n<!-- hoofy:body:end:note-1 -->",
+        ).replace(
+            "<!-- hoofy:body:start:hl-2 -->\n<!-- hoofy:body:end:hl-2 -->",
+            "<!-- hoofy:body:start:hl-2 -->\nComparar con Raft.\n<!-- hoofy:body:end:hl-2 -->",
+        )
+        std.sys.write_text(written_path, edited_md)?
+
+        let edits = pull_obsidian_edits_from_vault("/vault", book)
+        assert edits.len() == 2u64
+        assert edits[0] == SyncedNoteEdit {
+            note_id: "note-1"
+            body_md: "Editado desde Obsidian:\n- Primer punto\n- Segundo punto"
+        }
+        assert edits[1] == SyncedNoteEdit {
+            note_id: "hl-2"
+            body_md: "Comparar con Raft."
+        }
+    }
+}
+
+test "pull_obsidian_edits_from_vault returns empty when file does not exist" {
+    provide { std.sys.MemFs } {
+        let book = hoofy.core.Book {
+            id: "missing-book"
+            file_path: "/books/none.epub"
+            title: "Sin Sync"
+            author: "Anon"
+            format: .Epub
+        }
+        let edits = pull_obsidian_edits_from_vault("/empty-vault", book)
+        assert edits.is_empty()
+    }
+}
