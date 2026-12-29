@@ -1,0 +1,196 @@
+/// Private offline "Local X-Ray" glossary persistence (per-book concepts, characters, and terms).
+namespace hoofy.storage
+
+/// One user-curated or extracted glossary term attached to a specific book.
+/// `category` is typically `"concepto"`, `"personaje"`, or `"término"`.
+@derive(Eq, std.Json)
+pub struct GlossaryTerm {
+    pub id: str
+    pub book_id: str
+    pub term: str
+    pub category: str = "concepto"
+    pub summary: str = ""
+    pub created_at: i64 = 0i64
+}
+
+pub const GLOSSARY_SCHEMA_SQL: str = r##"
+CREATE TABLE IF NOT EXISTS glossary_terms (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    term TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'concepto',
+    summary TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_glossary_book ON glossary_terms(book_id, term);
+"##
+
+@derive(sql.Row)
+priv struct GlossaryTermRow {
+    id: str
+    book_id: str
+    term: str
+    category: str
+    summary: str
+    created_at: i64
+}
+
+priv fn glossary_from_row(move r: GlossaryTermRow) -> GlossaryTerm {
+    GlossaryTerm {
+        id: r.id
+        book_id: r.book_id
+        term: r.term
+        category: r.category
+        summary: r.summary
+        created_at: r.created_at
+    }
+}
+
+/// Ensure the `glossary_terms` table and its book/term index exist in the active SQLite database.
+pub fn migrate_glossary() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(GLOSSARY_SCHEMA_SQL)?
+}
+
+/// Insert or update a glossary term keyed by `id` (preserving original `created_at` on update).
+pub fn upsert_glossary_term(t: GlossaryTerm) needs { sql.Db } fails { sql.Error } {
+    let clean_term = t.term.trim()
+    let clean_cat = t.category.trim()
+    let category = if clean_cat.is_empty() { "concepto" } else { clean_cat }
+    let _ = sql"""
+        INSERT INTO glossary_terms(id, book_id, term, category, summary, created_at)
+        VALUES(${t.id}, ${t.book_id}, $clean_term, $category, ${t.summary}, ${t.created_at})
+        ON CONFLICT(id) DO UPDATE SET
+            book_id = excluded.book_id,
+            term = excluded.term,
+            category = excluded.category,
+            summary = excluded.summary
+    """.exec()?
+}
+
+/// List all glossary terms belonging to `book_id`, ordered alphabetically by term then creation time.
+pub fn list_glossary_terms(book_id: str) -> Vec<GlossaryTerm> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT id, book_id, term, category, summary, created_at
+        FROM glossary_terms
+        WHERE book_id = $book_id
+        ORDER BY term ASC, created_at ASC
+    """.query_as<GlossaryTermRow>()?
+    let out: Vec<GlossaryTerm> = []
+    for r in move rows {
+        out.push(glossary_from_row(move r))
+    }
+    out
+}
+
+/// Delete a glossary term by `id`. Deleting a non-existent id is a no-op.
+pub fn delete_glossary_term(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM glossary_terms WHERE id = $id".exec()?
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests (in-memory SQLite only)
+// ---------------------------------------------------------------------------
+
+test "glossary migrate is idempotent and supports full CRUD lifecycle" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate_glossary()?
+        migrate_glossary()?
+
+        upsert_glossary_term(GlossaryTerm {
+            id: "g-2"
+            book_id: "book-dune"
+            term: "Paul Atreides"
+            category: "personaje"
+            summary: "Heredero de la Casa Atreides."
+            created_at: 200i64
+        })?
+
+        upsert_glossary_term(GlossaryTerm {
+            id: "g-1"
+            book_id: "book-dune"
+            term: "Arrakis"
+            category: "concepto"
+            summary: "Planeta desértico productor de especia."
+            created_at: 100i64
+        })?
+
+        upsert_glossary_term(GlossaryTerm {
+            id: "g-3"
+            book_id: "book-dune"
+            term: "Melange"
+            category: "término"
+            summary: "Especia geriátrica de Arrakis."
+            created_at: 300i64
+        })?
+
+        upsert_glossary_term(GlossaryTerm {
+            id: "g-other"
+            book_id: "book-other"
+            term: "SQLite"
+            category: "concepto"
+            summary: "Motor embebido."
+            created_at: 50i64
+        })?
+
+        let dune_terms = list_glossary_terms("book-dune")?
+        assert dune_terms.len() == 3u64
+        assert dune_terms[0].term == "Arrakis"
+        assert dune_terms[1].term == "Melange"
+        assert dune_terms[1].category == "término"
+        assert dune_terms[2].term == "Paul Atreides"
+        assert dune_terms[2].category == "personaje"
+
+        let other_terms = list_glossary_terms("book-other")?
+        assert other_terms.len() == 1u64
+        assert other_terms[0].id == "g-other"
+
+        // Upsert updates fields while preserving original created_at
+        upsert_glossary_term(GlossaryTerm {
+            id: "g-1"
+            book_id: "book-dune"
+            term: "Arrakis"
+            category: "concepto"
+            summary: "También conocido como Dune."
+            created_at: 999i64
+        })?
+        let updated = list_glossary_terms("book-dune")?
+        assert updated[0].summary == "También conocido como Dune."
+        assert updated[0].created_at == 100i64
+
+        // Delete removes only matching id
+        delete_glossary_term("g-2")?
+        delete_glossary_term("does-not-exist")?
+        let after_delete = list_glossary_terms("book-dune")?
+        assert after_delete.len() == 2u64
+        assert after_delete[0].id == "g-1"
+        assert after_delete[1].id == "g-3"
+
+        let empty = list_glossary_terms("book-missing")?
+        assert empty.len() == 0u64
+    }
+}
+
+test "glossary defaults category to concepto when blank and round-trips json" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate_glossary()?
+        upsert_glossary_term(GlossaryTerm {
+            id: "g-blank"
+            book_id: "book-1"
+            term: "  Harness  "
+            category: "   "
+            summary: "Orquestador offline."
+            created_at: 42i64
+        })?
+
+        let items = list_glossary_terms("book-1")?
+        assert items.len() == 1u64
+        assert items[0].term == "Harness"
+        assert items[0].category == "concepto"
+
+        let raw = std.json.encode(items[0])
+        let decoded = try { std.json.decode<GlossaryTerm>(raw)? } catch {
+            std.json.Bad { .. } => GlossaryTerm { id: "", book_id: "", term: "" }
+        }
+        assert decoded == items[0]
+    }
+}
