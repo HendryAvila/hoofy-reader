@@ -362,10 +362,12 @@ priv fn draw_theme_preview_card(
         color: .Some(rgb(th.text_muted, 1.0))
         font: ui.Font.sized(9.5, f_reg)
     })
-    let mini_acc_st = v.style(ui.Style {
+    let mini_acc_box_st = v.style(ui.Style {
         bg: .Some(rgb(th.accent, 1.0))
         radius: 3.0
         pad: ui.Insets.xy(6.0, 2.0)
+    })
+    let mini_acc_txt_st = v.style(ui.Style {
         color: .Some(rgb(th.accent_fg, 1.0))
         font: ui.Font.sized(8.5, f_semi)
     })
@@ -385,7 +387,10 @@ priv fn draw_theme_preview_card(
     let mini_btn = v.style(ui.Style {
         pad: ui.Insets.xy(6.0, 2.0)
         radius: t.radius_sm
+        bg: .Some(ui.Color.clear())
         hover_bg: .Some(rgb(t.bg_subtle, 1.0))
+        pressed_bg: .Some(rgb(t.bg_hover, 1.0))
+        border: .Some(ui.Color.clear())
         color: .Some(rgb(t.text_muted, 1.0))
         hover_color: .Some(rgb(t.text, 1.0))
         font: ui.Font.sized(10.5, f_reg)
@@ -409,7 +414,9 @@ priv fn draw_theme_preview_card(
                     v.rect("dg", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_g })
                     v.rect("dr", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: dot_r })
                 }
-                v.text("pv_acc", "Aa", mini_acc_st)
+                v.row("pv_acc_pill", ui.Box { w: .Hug, h: .Hug, style: mini_acc_box_st }) { mut v =>
+                    v.text("pv_acc", "Aa", mini_acc_txt_st)
+                }
             }
             v.col("pv_sheet", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: mini_sheet_st }) { mut v =>
                 v.text("pv_t", "Atelier Editorial", mini_aa_st)
@@ -958,19 +965,23 @@ priv fn draw_settings_theme_editor(s: AppState, t: hoofy.theme.AtelierTheme, mut
                     radius: ed.radius_md
                     pad: ui.Insets.all(12.0)
                 })
-                let pv_acc = v.style(ui.Style {
+                let pv_acc_box = v.style(ui.Style {
                     bg: .Some(rgb(ed.accent, 1.0))
                     radius: ed.radius_sm
                     pad: ui.Insets.xy(10.0, 4.0)
+                })
+                let pv_acc_txt = v.style(ui.Style {
                     color: .Some(rgb(ed.accent_fg, 1.0))
                     font: ui.Font.sized(11.0, f_semi)
                 })
-                let pv_sec = v.style(ui.Style {
+                let pv_sec_box = v.style(ui.Style {
                     bg: .Some(rgb(ed.bg_elev, 1.0))
                     border: .Some(rgb(ed.border, 1.0))
                     border_w: 1.0
                     radius: ed.radius_sm
                     pad: ui.Insets.xy(10.0, 4.0)
+                })
+                let pv_sec_txt = v.style(ui.Style {
                     color: .Some(rgb(ed.text, 1.0))
                     font: ui.Font.sized(11.0, f_reg)
                 })
@@ -983,8 +994,12 @@ priv fn draw_settings_theme_editor(s: AppState, t: hoofy.theme.AtelierTheme, mut
                     v.row("ep_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                         v.text("ep_ttl", "Vista previa: ${ed.name}", v.style(ui.Style { color: .Some(rgb(ed.text_muted, 1.0)), font: ui.Font.sized(10.5, f_mono) }))
                         v.row("ep_btns", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
-                            v.text("ep_b1", "Secundario", pv_sec)
-                            v.text("ep_b2", "Acento", pv_acc)
+                            v.row("ep_b1_p", ui.Box { w: .Hug, h: .Hug, style: pv_sec_box }) { mut v =>
+                                v.text("ep_b1", "Secundario", pv_sec_txt)
+                            }
+                            v.row("ep_b2_p", ui.Box { w: .Hug, h: .Hug, style: pv_acc_box }) { mut v =>
+                                v.text("ep_b2", "Acento", pv_acc_txt)
+                            }
                         }
                     }
                     v.col("ep_sh", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: pv_sheet }) { mut v =>
@@ -1203,7 +1218,10 @@ pub fn draw_settings_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
     let nav_idle_st = v.style(ui.Style {
         pad: ui.Insets.xy(11.0, 9.0)
         radius: t.radius_sm
+        bg: .Some(ui.Color.clear())
         hover_bg: .Some(rgb(t.bg_subtle, 1.0))
+        pressed_bg: .Some(rgb(t.bg_hover, 1.0))
+        border: .Some(ui.Color.clear())
         color: .Some(rgb(t.text_muted, 1.0))
         hover_color: .Some(rgb(t.text, 1.0))
         font: ui.Font.sized(12.5, f_reg)

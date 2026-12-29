@@ -2110,7 +2110,8 @@ priv fn run_desktop_session(
         if move omarchy_watcher is .Some(w) { w.close() }
     }
 
-    let win_theme = if state.theme.is_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let win_is_dark = effective_display_theme(state).is_dark
+    let win_theme = if win_is_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     let sh = ui.Window.open(1280.0, 820.0, "Hoofy Reader — Atelier Editorial", win_theme, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
@@ -2131,6 +2132,12 @@ priv fn run_desktop_session(
             .Done => break
             .Draw => {
                 omarchy_watcher = poll_omarchy_watch(mut state, move omarchy_watcher, mut scene)
+                let cur_dark = effective_display_theme(state).is_dark
+                if cur_dark != win_is_dark {
+                    win_is_dark = cur_dark
+                    let _ = sh.set_theme(if cur_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+                    scene.invalidate()
+                }
                 sync_app_fonts(mut state, mut sh, mut scene)
                 sync_pdf_scroll_position(mut state, scene, now_secs())
                 sync_library_covers(mut state, paths.cache_dir, mut sh)
@@ -2144,6 +2151,11 @@ priv fn run_desktop_session(
             .On { msg } => {
                 let sink = ui.dispatch_prepare(mut scene)
                 handle_msg(mut state, mut active_doc, move msg, paths, true, mut sink)
+                let cur_dark = effective_display_theme(state).is_dark
+                if cur_dark != win_is_dark {
+                    win_is_dark = cur_dark
+                    let _ = sh.set_theme(if cur_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+                }
                 sync_app_fonts(mut state, mut sh, mut scene)
                 sync_library_covers(mut state, paths.cache_dir, mut sh)
                 sync_gpu_pages(mut state, active_doc, mut sh)

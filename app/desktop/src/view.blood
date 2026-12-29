@@ -61,9 +61,10 @@ pub fn make_ghost_btn_style_s(mut v: ui.View<AppMsg>, s: AppState, t: hoofy.them
     v.style(ui.Style {
         pad: ui.Insets.xy(9.0, 5.0)
         radius: t.radius_sm
-        bg: if active { .Some(rgb(t.accent, 0.13)) } else { .None }
+        bg: if active { .Some(rgb(t.accent, 0.13)) } else { .Some(ui.Color.clear()) }
         hover_bg: .Some(rgb(t.bg_subtle, 1.0))
         pressed_bg: .Some(rgb(t.bg_hover, 1.0))
+        border: .Some(ui.Color.clear())
         color: .Some(if active { rgb(t.accent, 1.0) } else { rgb(t.text_muted, 1.0) })
         hover_color: .Some(rgb(t.text, 1.0))
         font: ui.Font.sized(12.0, if active { ui_face_semibold(s) } else { ui_face_medium(s) })
@@ -126,9 +127,10 @@ pub fn make_ghost_btn_style(mut v: ui.View<AppMsg>, t: hoofy.theme.AtelierTheme,
     v.style(ui.Style {
         pad: ui.Insets.xy(9.0, 5.0)
         radius: t.radius_sm
-        bg: if active { .Some(rgb(t.accent, 0.13)) } else { .None }
+        bg: if active { .Some(rgb(t.accent, 0.13)) } else { .Some(ui.Color.clear()) }
         hover_bg: .Some(rgb(t.bg_subtle, 1.0))
         pressed_bg: .Some(rgb(t.bg_hover, 1.0))
+        border: .Some(ui.Color.clear())
         color: .Some(if active { rgb(t.accent, 1.0) } else { rgb(t.text_muted, 1.0) })
         hover_color: .Some(rgb(t.text, 1.0))
         font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
@@ -2143,7 +2145,10 @@ priv fn draw_command_palette(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui
     let cmd_st = v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 8.0)
         radius: t.radius_sm
+        bg: .Some(ui.Color.clear())
         hover_bg: .Some(rgb(t.accent, 0.13))
+        pressed_bg: .Some(rgb(t.bg_hover, 1.0))
+        border: .Some(ui.Color.clear())
         color: .Some(rgb(t.text, 1.0))
         font: ui.Font.sized(12.5, ui_face_regular(s))
     })
