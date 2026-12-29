@@ -1,0 +1,629 @@
+/// Portals / split reference deck model and cross-reference mention detector (EPUB + PDF + Manga).
+namespace hoofy.core
+
+/// Maximum number of pinned reference portals kept simultaneously in a deck.
+priv const MAX_PORTAL_PINS: u64 = 16u64
+
+/// A pinned reference spot from any book/format displayed inside the split portal pane.
+@derive(Eq, std.Json)
+pub struct PortalPin {
+    pub id: str
+    pub book_id: str
+    pub book_title: str
+    pub label: str
+    pub anchor: Anchor
+    pub excerpt: str = ""
+    pub pinned_at: i64 = 0i64
+}
+
+/// Ordered deck of pinned references with an optional active selection.
+@derive(Eq, std.Json)
+pub struct PortalDeck {
+    pub active_id: Option<str> = .None
+    pub pins: Vec<PortalPin> = []
+}
+
+/// Pin a reference in the deck.
+///
+/// Replaces any existing pin with the same `(book_id, anchor.code())`, appends the new pin,
+/// caps total pins at 16 (evicting the oldest by `pinned_at`, ties broken by earliest order),
+/// and selects the newly pinned reference as `active_id`.
+pub fn PortalDeck.pin(mut d: PortalDeck, move pin: PortalPin) {
+    let target_id = pin.id.clone()
+    let target_book = pin.book_id.clone()
+    let target_code = pin.anchor.code()
+
+    let prev = std.mem.take(mut d.pins)
+    let next: Vec<PortalPin> = []
+    for existing in move prev {
+        if existing.book_id == target_book && existing.anchor.code() == target_code {
+            continue
+        }
+        next.push(existing)
+    }
+    next.push(pin)
+
+    while next.len() > MAX_PORTAL_PINS {
+        let oldest = portal_oldest_index(next)
+        next = portal_remove_at(move next, oldest)
+    }
+
+    d.pins = next
+    d.active_id = .Some(target_id)
+}
+
+/// Remove a pin by `id`.
+///
+/// If the removed pin was active (or `active_id` no longer resolves to any remaining pin),
+/// updates `active_id` to the remaining latest pin, or `.None` when the deck is empty.
+pub fn PortalDeck.unpin(mut d: PortalDeck, id: str) {
+    let prev = std.mem.take(mut d.pins)
+    let next: Vec<PortalPin> = []
+    for existing in move prev {
+        if existing.id == id {
+            continue
+        }
+        next.push(existing)
+    }
+    d.pins = next
+
+    let keep_active = match d.active_id {
+        .Some(aid) => aid != id && portal_has_id(d.pins, aid)
+        .None => false
+    }
+    if !keep_active {
+        if d.pins.is_empty() {
+            d.active_id = .None
+        } else {
+            let latest = portal_latest_index(d.pins)
+            d.active_id = .Some(d.pins[latest].id.clone())
+        }
+    }
+}
+
+/// Select an existing pin as the active portal reference. Leaves `active_id` unchanged if absent.
+pub fn PortalDeck.select(mut d: PortalDeck, id: str) {
+    if portal_has_id(d.pins, id) {
+        d.active_id = .Some(id.clone())
+    }
+}
+
+/// Return a clone of the currently active pinned reference, if any.
+pub fn PortalDeck.active(d: PortalDeck) -> Option<PortalPin> {
+    match d.active_id {
+        .None => .None
+        .Some(aid) => {
+            for p in d.pins {
+                if p.id == aid {
+                    return .Some(p.clone())
+                }
+            }
+            .None
+        }
+    }
+}
+
+/// Encode the portal deck as JSON.
+pub fn PortalDeck.to_json(d: PortalDeck) -> str {
+    std.json.encode(d)
+}
+
+/// Decode a portal deck from JSON, falling back to an empty `PortalDeck {}` on invalid input.
+pub fn PortalDeck.from_json(raw: str) -> PortalDeck {
+    try { std.json.decode<PortalDeck>(raw)? } catch {
+        _ => PortalDeck {}
+    }
+}
+
+/// Scan technical prose (English & Spanish) for deduplicated cross-reference mentions
+/// such as `"Figure 2"`, `"Figura 3.1"`, `"Chapter 4"`, `"Capítulo 2"`, `"Section 1.2"`,
+/// `"Table 3"`, `"Appendix A"`, or `"[12]"`, preserving discovery order.
+pub fn detect_reference_mentions(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let n = text.len()
+    let i: u64 = 0u64
+
+    while i < n {
+        let b = text.byte(i)
+
+        // Numeric bracket citations such as "[12]" or "[3]".
+        if b == 91u8 { // '['
+            match portal_parse_citation_end(text, i) {
+                .Some(end_idx) => {
+                    let mention = portal_slice_utf8(text, i, end_idx)
+                    if !portal_contains_str(out, mention) {
+                        out.push(mention)
+                    }
+                    i = end_idx
+                    continue
+                }
+                .None => {}
+            }
+        }
+
+        // Named cross-references at a word boundary.
+        if portal_is_word_boundary_before(text, i) {
+            match portal_parse_named_ref_end(text, i) {
+                .Some(end_idx) => {
+                    let mention = portal_slice_utf8(text, i, end_idx)
+                    if !portal_contains_str(out, mention) {
+                        out.push(mention)
+                    }
+                    i = end_idx
+                    continue
+                }
+                .None => {}
+            }
+        }
+
+        i += portal_utf8_step(text, i)
+    }
+
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Internal deck ordering & UTF-8 reference-scanning helpers
+// ---------------------------------------------------------------------------
+
+priv fn portal_has_id(pins: [PortalPin], id: str) -> bool {
+    for p in pins {
+        if p.id == id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn portal_oldest_index(pins: [PortalPin]) -> u64 {
+    let best: u64 = 0u64
+    let i: u64 = 1u64
+    while i < pins.len() {
+        if pins[i].pinned_at < pins[best].pinned_at {
+            best = i
+        }
+        i += 1u64
+    }
+    best
+}
+
+priv fn portal_latest_index(pins: [PortalPin]) -> u64 {
+    let best: u64 = 0u64
+    let i: u64 = 1u64
+    while i < pins.len() {
+        if pins[i].pinned_at >= pins[best].pinned_at {
+            best = i
+        }
+        i += 1u64
+    }
+    best
+}
+
+priv fn portal_remove_at(move pins: Vec<PortalPin>, remove_idx: u64) -> Vec<PortalPin> {
+    let out: Vec<PortalPin> = []
+    let i: u64 = 0u64
+    for p in move pins {
+        if i != remove_idx {
+            out.push(p)
+        }
+        i += 1u64
+    }
+    out
+}
+
+priv fn portal_contains_str(items: [str], needle: str) -> bool {
+    for item in items {
+        if item == needle {
+            return true
+        }
+    }
+    false
+}
+
+priv fn portal_is_ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn portal_is_ascii_alpha(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+priv fn portal_is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn portal_utf8_step(s: str, idx: u64) -> u64 {
+    let b = s.byte(idx)
+    if b < 128u8 {
+        1u64
+    } else if (b & 224u8) == 192u8 {
+        std.num.min<u64>(2u64, s.len() - idx)
+    } else if (b & 240u8) == 224u8 {
+        std.num.min<u64>(3u64, s.len() - idx)
+    } else if (b & 248u8) == 240u8 {
+        std.num.min<u64>(4u64, s.len() - idx)
+    } else {
+        1u64
+    }
+}
+
+priv fn portal_slice_utf8(s: str, start: u64, end: u64) -> str {
+    let n = s.len()
+    let a = std.num.min<u64>(start, n)
+    let b = std.num.min<u64>(end, n)
+    if a >= b {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(b - a)
+    let i = a
+    while i < b {
+        out.push_byte(s.byte(i))
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn portal_is_word_boundary_before(s: str, idx: u64) -> bool {
+    if idx == 0u64 {
+        return true
+    }
+    let prev = s.byte(idx - 1u64)
+    if portal_is_ascii_alpha(prev) || portal_is_ascii_digit(prev) || prev == 95u8 {
+        return false
+    }
+    // Continuation byte of a multibyte UTF-8 sequence (e.g. accented letter).
+    if (prev & 192u8) == 128u8 {
+        return false
+    }
+    true
+}
+
+/// Match lowercase keyword (ASCII + UTF-8 Latin-1 Spanish letters) at `idx`,
+/// returning the byte index immediately after the match.
+priv fn portal_match_keyword_at(s: str, idx: u64, kw: str) -> Option<u64> {
+    let n = s.len()
+    let kn = kw.len()
+    let si = idx
+    let ki: u64 = 0u64
+
+    while ki < kn {
+        if si >= n {
+            return .None
+        }
+        let kb = kw.byte(ki)
+        let sb = s.byte(si)
+
+        if kb == 195u8 && ki + 1u64 < kn {
+            if sb != 195u8 || si + 1u64 >= n {
+                return .None
+            }
+            let kb2 = kw.byte(ki + 1u64)
+            let sb2 = s.byte(si + 1u64)
+            let sb2_low = if sb2 >= 128u8 && sb2 <= 158u8 && sb2 != 151u8 { sb2 + 32u8 } else { sb2 }
+            if sb2_low != kb2 {
+                return .None
+            }
+            si += 2u64
+            ki += 2u64
+        } else {
+            let sb_low = if sb >= 65u8 && sb <= 90u8 { sb + 32u8 } else { sb }
+            if sb_low != kb {
+                return .None
+            }
+            si += 1u64
+            ki += 1u64
+        }
+    }
+
+    .Some(si)
+}
+
+priv fn portal_skip_ws(s: str, start: u64) -> u64 {
+    let n = s.len()
+    let i = start
+    while i < n {
+        let b = s.byte(i)
+        if portal_is_ascii_ws(b) {
+            i += 1u64
+        } else if b == 194u8 && i + 1u64 < n && s.byte(i + 1u64) == 160u8 {
+            // UTF-8 non-breaking space (U+00A0)
+            i += 2u64
+        } else {
+            break
+        }
+    }
+    i
+}
+
+/// Parse a reference number like `2`, `3.1`, `1.2.4`, or `4a` starting at `start`.
+priv fn portal_parse_ref_number_end(s: str, start: u64, allow_letter_head: bool) -> Option<u64> {
+    let n = s.len()
+    if start >= n {
+        return .None
+    }
+
+    let i = start
+    let first = s.byte(i)
+    if portal_is_ascii_digit(first) {
+        while i < n && portal_is_ascii_digit(s.byte(i)) {
+            i += 1u64
+        }
+    } else if allow_letter_head && first >= 65u8 && first <= 90u8 {
+        // Allow single uppercase appendix label like "Appendix A" or "Apéndice B.2".
+        if i + 1u64 < n && portal_is_ascii_alpha(s.byte(i + 1u64)) {
+            return .None
+        }
+        i += 1u64
+    } else {
+        return .None
+    }
+
+    // Consume dotted sub-numbers (e.g. ".1", ".2.3") only when followed by a digit.
+    while i + 1u64 < n && s.byte(i) == 46u8 && portal_is_ascii_digit(s.byte(i + 1u64)) {
+        i += 1u64
+        while i < n && portal_is_ascii_digit(s.byte(i)) {
+            i += 1u64
+        }
+    }
+
+    // Allow a single trailing letter qualifier (e.g. "Figure 2a") if not part of a longer word.
+    if portal_is_ascii_digit(first) && i < n && portal_is_ascii_alpha(s.byte(i)) {
+        let after_letter = i + 1u64
+        if after_letter < n && (portal_is_ascii_alpha(s.byte(after_letter)) || portal_is_ascii_digit(s.byte(after_letter))) {
+            return .None
+        }
+        i = after_letter
+    }
+
+    .Some(i)
+}
+
+priv fn portal_match_named_kw(s: str, idx: u64) -> Option<(u64, bool)> {
+    // (lowercase keyword, allow single uppercase letter head like "Appendix A")
+    let keywords: [(str, bool)] = [
+        ("definición", false),
+        ("definicion", false),
+        ("definition", false),
+        ("algorithm", false),
+        ("algoritmo", false),
+        ("apéndice", true),
+        ("apendice", true),
+        ("appendix", true),
+        ("capítulo", false),
+        ("capitulo", false),
+        ("ecuación", false),
+        ("ecuacion", false),
+        ("equation", false),
+        ("chapter", false),
+        ("listado", false),
+        ("listing", false),
+        ("sección", false),
+        ("seccion", false),
+        ("section", false),
+        ("teorema", false),
+        ("theorem", false),
+        ("figura", false),
+        ("figure", false),
+        ("página", false),
+        ("pagina", false),
+        ("table", false),
+        ("tabla", false),
+        ("lemma", false),
+        ("lema", false),
+        ("page", false),
+        ("secc.", false),
+        ("fig.", false),
+        ("tab.", false),
+        ("sec.", false),
+        ("cap.", false),
+        ("alg.", false),
+        ("thm.", false),
+        ("def.", false),
+        ("app.", true),
+        ("pág.", false),
+        ("pag.", false),
+        ("fig", false),
+        ("tab", false),
+        ("sec", false),
+        ("cap", false),
+        ("ch.", false),
+        ("eq.", false),
+        ("ec.", false),
+        ("pp.", false),
+        ("ch", false),
+        ("eq", false),
+        ("ec", false),
+        ("p.", false),
+    ]
+
+    for entry in keywords {
+        match portal_match_keyword_at(s, idx, entry.0) {
+            .Some(after_kw) => {
+                return .Some((after_kw, entry.1))
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+priv fn portal_parse_named_ref_end(s: str, idx: u64) -> Option<u64> {
+    match portal_match_named_kw(s, idx) {
+        .Some((after_kw, allow_letter)) => {
+            let num_start = portal_skip_ws(s, after_kw)
+            // Require whitespace between keyword and reference number.
+            if num_start == after_kw {
+                return .None
+            }
+            portal_parse_ref_number_end(s, num_start, allow_letter)
+        }
+        .None => .None
+    }
+}
+
+/// Parse a numeric citation bracket like `[12]` (1..4 digits, starting with `1..9`,
+/// and not immediately followed by `(` as in Markdown links).
+priv fn portal_parse_citation_end(s: str, idx: u64) -> Option<u64> {
+    let n = s.len()
+    let i = idx + 1u64
+    if i >= n {
+        return .None
+    }
+    // Skip zero-based indexing like `[0]`.
+    let first = s.byte(i)
+    if first < 49u8 || first > 57u8 {
+        return .None
+    }
+    let digits: u64 = 0u64
+    while i < n && portal_is_ascii_digit(s.byte(i)) {
+        i += 1u64
+        digits += 1u64
+        if digits > 4u64 {
+            return .None
+        }
+    }
+    if i >= n || s.byte(i) != 93u8 { // ']'
+        return .None
+    }
+    // Ignore Markdown link syntax `[12](https://...)`.
+    if i + 1u64 < n && s.byte(i + 1u64) == 40u8 { // '('
+        return .None
+    }
+    .Some(i + 1u64)
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+priv fn make_test_pin(id: str, book_id: str, page: u32, label: str, pinned_at: i64) -> PortalPin {
+    PortalPin {
+        id: id.clone()
+        book_id: book_id.clone()
+        book_title: "Designing Data-Intensive Applications"
+        label: label.clone()
+        anchor: Anchor.BookmarkSpot { page: page, spine_index: .None, progress_bp: 0u16 }
+        excerpt: "Excerpt ${id}"
+        pinned_at: pinned_at
+    }
+}
+
+test "portal deck pin, dedup by book and anchor code, select, and unpin" {
+    let deck = PortalDeck {}
+    assert deck.active() == .None
+
+    deck.pin(move make_test_pin("p1", "book-a", 1u32, "Fig. 1", 10i64))
+    deck.pin(move make_test_pin("p2", "book-a", 5u32, "Table 3", 20i64))
+    assert deck.pins.len() == 2u64
+    assert deck.active_id == .Some("p2")
+
+    // Re-pinning same (book_id, anchor.code()) replaces existing pin instead of duplicating.
+    deck.pin(move make_test_pin("p1-updated", "book-a", 1u32, "Figure 1 (updated)", 30i64))
+    assert deck.pins.len() == 2u64
+    assert deck.active_id == .Some("p1-updated")
+    match deck.active() {
+        .Some(p) => assert p.label == "Figure 1 (updated)"
+        .None => assert false
+    }
+
+    // Same page in a different book is distinct.
+    deck.pin(move make_test_pin("p3", "book-b", 1u32, "Manga Panel", 40i64))
+    assert deck.pins.len() == 3u64
+
+    // Select switches active pin only when id exists.
+    deck.select("p2")
+    assert deck.active_id == .Some("p2")
+    deck.select("does-not-exist")
+    assert deck.active_id == .Some("p2")
+
+    // Unpinning a non-active pin keeps current selection.
+    deck.unpin("p1-updated")
+    assert deck.pins.len() == 2u64
+    assert deck.active_id == .Some("p2")
+
+    // Unpinning active pin selects remaining latest pin, then .None when empty.
+    deck.unpin("p2")
+    assert deck.pins.len() == 1u64
+    assert deck.active_id == .Some("p3")
+    deck.unpin("p3")
+    assert deck.pins.is_empty()
+    assert deck.active_id == .None
+    assert deck.active() == .None
+}
+
+test "portal deck caps at 16 pins evicting oldest" {
+    let deck = PortalDeck {}
+    let i: u32 = 0u32
+    while i < 18u32 {
+        let pin = make_test_pin("p${i}", "book-cap", i, "Page ${i}", i.to_i64() + 1i64)
+        deck.pin(move pin)
+        i += 1u32
+    }
+
+    assert deck.pins.len() == 16u64
+    assert deck.active_id == .Some("p17")
+    assert !portal_has_id(deck.pins, "p0")
+    assert !portal_has_id(deck.pins, "p1")
+    assert portal_has_id(deck.pins, "p2")
+    assert portal_has_id(deck.pins, "p17")
+}
+
+test "portal deck JSON roundtrip and invalid fallback" {
+    let deck = PortalDeck {}
+    deck.pin(move make_test_pin("a", "b1", 2u32, "Reflow Sec", 100i64))
+    let pin2 = PortalPin {
+        id: "b"
+        book_id: "b2"
+        book_title: "Ficciones"
+        label: "Capítulo 2"
+        anchor: Anchor.ReflowRange { spine_index: 2u32, block_index: 4u32, start_byte: 0u32, end_byte: 30u32 }
+        excerpt: "El jardín de senderos..."
+        pinned_at: 200i64
+    }
+    deck.pin(move pin2)
+
+    let encoded = deck.to_json()
+    let decoded = PortalDeck.from_json(encoded)
+    assert decoded == deck
+    match decoded.active() {
+        .Some(p) => assert p.book_title == "Ficciones"
+        .None => assert false
+    }
+
+    let fallback = PortalDeck.from_json("{not valid json")
+    assert fallback == PortalDeck {}
+    assert fallback.pins.is_empty()
+    assert fallback.active_id == .None
+}
+
+test "detect_reference_mentions handles English and Spanish technical prose" {
+    let en = "As shown in Figure 2 and Section 1.2, Table 3 summarizes Chapter 4; see also [12] and Figure 2."
+    let en_refs = detect_reference_mentions(en)
+    assert en_refs.len() == 5u64
+    assert en_refs[0] == "Figure 2"
+    assert en_refs[1] == "Section 1.2"
+    assert en_refs[2] == "Table 3"
+    assert en_refs[3] == "Chapter 4"
+    assert en_refs[4] == "[12]"
+
+    let es = "Como muestra la Figura 3.1 y el Capítulo 2 (Sección 4.2.1), la Tabla 5 y el Apéndice B.2 confirman [7]."
+    let es_refs = detect_reference_mentions(es)
+    assert es_refs.len() == 6u64
+    assert es_refs[0] == "Figura 3.1"
+    assert es_refs[1] == "Capítulo 2"
+    assert es_refs[2] == "Sección 4.2.1"
+    assert es_refs[3] == "Tabla 5"
+    assert es_refs[4] == "Apéndice B.2"
+    assert es_refs[5] == "[7]"
+
+    let noise = "No refs here: capital investment, array[0], markdown [12](https://example.com), chapterless."
+    assert detect_reference_mentions(noise).is_empty()
+
+    let abbr = "See Fig. 2a, Appendix A, Cap. 3, and p. 42."
+    let abbr_refs = detect_reference_mentions(abbr)
+    assert abbr_refs.len() == 4u64
+    assert abbr_refs[0] == "Fig. 2a"
+    assert abbr_refs[1] == "Appendix A"
+    assert abbr_refs[2] == "Cap. 3"
+    assert abbr_refs[3] == "p. 42"
+}
