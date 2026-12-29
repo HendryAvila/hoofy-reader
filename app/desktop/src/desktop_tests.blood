@@ -19,7 +19,7 @@ test "atelier editorial headless flow: highlight, anchored note, jump, theme swi
         assert !s.right_open
         let doc = ActiveDoc.None
         defer doc.close()
-        open_path_into_app(mut s, mut doc, ":builtin:welcome", 1000i64)
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 1000i64)
         assert stream_end_chapter(s) == 2u64
 
         // Render full Atelier UI headless via ui.FakeShell + ui.OutlineText
@@ -113,5 +113,156 @@ test "atelier editorial headless flow: highlight, anchored note, jump, theme swi
         handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "Texto de prueba." }, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .RemovePendingHighlight, paths, false, mut cmds)
         assert find_block_highlight(s, 0u32, 1u32) == .None
+    }
+}
+
+test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, digest, portals, obsidian, links, xray, sm2, local sync" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 2000i64)
+
+        let scene = ui.Scene.open<AppMsg>(256, 1280.0, 820.0)
+        let sh = ui.FakeShell {}
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        // F1: In-book search + Global FTS5 search
+        handle_msg(mut s, mut doc, .ToggleBookSearch, paths, false, mut cmds)
+        assert s.book_search_open
+        handle_msg(mut s, mut doc, .SetBookSearchQuery { query: "Omarchy" }, paths, false, mut cmds)
+        assert !s.book_search_hits.is_empty()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // F2: Inline #tags + multiline helper + partial highlight
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "Hoofy Reader es un entorno nativo" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .StartSideNote { color: .Some(.Blue) }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNoteDraft { value: "Arquitectura {{c1::hexagonal}} en Blood #arquitectura" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .AppendNoteBullet, paths, false, mut cmds)
+        assert s.note_draft.contains("\n- ")
+        handle_msg(mut s, mut doc, .SaveSideNote, paths, false, mut cmds)
+        assert s.notes.len() == 1u64
+        let n1_id = s.notes[0u64].id.clone()
+        handle_msg(mut s, mut doc, .FilterNoteTag { tag: .Some("#arquitectura") }, paths, false, mut cmds)
+        assert hoofy.core.note_matches_tag(s.notes[0u64], s.filter_tag.clone())
+        handle_msg(mut s, mut doc, .FilterNoteTag { tag: .None }, paths, false, mut cmds)
+
+        // F1 global FTS5 search finds the saved note
+        handle_msg(mut s, mut doc, .OpenGlobalSearch, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetGlobalSearchQuery { query: "hexagonal" }, paths, false, mut cmds)
+        assert !s.global_search_results.is_empty()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
+
+        // F3: Offline dictionary lookup
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "architecture" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .LookupPendingWord, paths, false, mut cmds)
+        assert s.dict_entry.is_some()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .DismissDictEntry, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .DismissSelection, paths, false, mut cmds)
+
+        // F4: Typography persistence & Reading stats modal
+        handle_msg(mut s, mut doc, .StepFontSize { delta: 2.0 }, paths, false, mut cmds)
+        let loaded_typo = hoofy.storage.load_typography_prefs()?
+        assert loaded_typo.font_size == s.typography.font_size
+        handle_msg(mut s, mut doc, .OpenStatsModal, paths, false, mut cmds)
+        assert s.modal == .Stats
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
+
+        // F5: Shelves, status cycling & library render
+        handle_msg(mut s, mut doc, .ShowLibrary, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNewShelfInput { value: "Ingeniería" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .CreateShelfSubmit, paths, false, mut cmds)
+        assert s.shelves.len() == 1u64
+        handle_msg(mut s, mut doc, .CycleBookStatus { book_id: "hoofy-welcome-sample" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .ToggleGroupSeries, paths, false, mut cmds)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .ShowReader, paths, false, mut cmds)
+
+        // F9: Split Portal pin & render
+        handle_msg(mut s, mut doc, .PinCurrentToPortal, paths, false, mut cmds)
+        assert s.portals.pins.len() == 1u64
+        assert s.right_tab == .Portal
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // F10: Book Digest / Squeeze mode render
+        handle_msg(mut s, mut doc, .ToggleDigestMode, paths, false, mut cmds)
+        assert s.digest_mode
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .ToggleDigestMode, paths, false, mut cmds)
+
+        // F14: Local X-Ray Glossary
+        handle_msg(mut s, mut doc, .SetRightPaneTab { tab: .XRay }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .AddXRayTerm { term: "Omarchy", category: "sistema" }, paths, false, mut cmds)
+        assert s.xray_terms.len() == 1u64
+        assert s.xray_selected.is_some()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // F13: Cross-book [[note]] links + backlinks
+        handle_msg(mut s, mut doc, .SetRightPaneTab { tab: .Notes }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 1u32, block_index: 1u32, quote: "Modo Zen sin distracciones" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .StartSideNote { color: .Some(.Green) }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNoteDraft { value: "Segunda nota enlazada #zen" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveSideNote, paths, false, mut cmds)
+        assert s.notes.len() == 2u64
+        let n2_id = s.notes[0u64].id.clone()
+        let target_id = if n2_id == n1_id { s.notes[1u64].id.clone() } else { n1_id.clone() }
+        handle_msg(mut s, mut doc, .StartLinkingNote { source_note_id: n2_id.clone() }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .ConfirmLinkNote { target_note_id: target_id.clone(), target_book_id: "hoofy-welcome-sample", label: "Ref" }, paths, false, mut cmds)
+        assert s.note_outgoing_links.contains(n2_id)
+        assert s.note_backlinks.contains(target_id)
+
+        // F15: SM-2 Spaced Repetition + Cloze + Anki TSV export
+        handle_msg(mut s, mut doc, .AddNoteToReview { note_id: n1_id }, paths, false, mut cmds)
+        assert s.total_review_cards == 1u64
+        handle_msg(mut s, mut doc, .OpenReviewModal, paths, false, mut cmds)
+        assert s.modal == .Review
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .RevealReviewAnswer, paths, false, mut cmds)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .RateReviewCard { rating: .Good }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .DoExportAnkiTsv, paths, false, mut cmds)
+        assert std.sys.Fs.exists(std.path.join(paths.exports_dir, "hoofy-anki-cards.tsv"))?
+
+        // F11 & F17: Obsidian Live Sync, Local-First Sync journal, Deep-link & Smart Profile
+        handle_msg(mut s, mut doc, .OpenSyncModal, paths, false, mut cmds)
+        assert s.modal == .SyncSettings
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .SetObsidianVaultInput { value: "/vault/obsidian" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveObsidianVault, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SyncObsidianNow, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetLocalSyncDirInput { value: "/sync/hoofy" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveLocalSyncDir, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SyncLocalNow, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .ApplySmartProfileNow, paths, false, mut cmds)
+        assert open_deeplink_into_app(mut s, mut doc, "hoofy://open/hoofy-welcome-sample/reflow:s1:b0:0..10", paths.cache_dir, 3000i64)
+        assert s.current_page == 1u32
+
+        // Responsive PDF viewport auto-fit & FitWidth <-> FitPage verification
+        s.left_open = false
+        s.right_open = false
+        s.zoom = 1.0
+        s.pdf_fit_mode = .FitWidth
+        let (pw_1920, ph_1920) = pdf_page_display_size(s, 1920.0, 1080.0, 0u32)
+        assert pw_1920 >= 1000.0
+        assert ph_1920 > 1200.0
+        handle_msg(mut s, mut doc, .TogglePdfFitMode, paths, false, mut cmds)
+        assert s.pdf_fit_mode == .FitPage
+        let (_fw, fh) = pdf_page_display_size(s, 1920.0, 1080.0, 0u32)
+        assert fh <= 950.0
     }
 }

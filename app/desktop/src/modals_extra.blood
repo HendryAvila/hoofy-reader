@@ -1,0 +1,601 @@
+/// v0.2 Atelier Editorial modals, Digest squeeze view, X-Ray glossary, and Split Portal views.
+namespace hoofy.desktop
+
+/// F1: Compact in-book search bar (`Ctrl+F`) directly below the masthead.
+pub fn draw_book_search_bar(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        pad: ui.Insets.xy(18.0, 7.0)
+    })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 5.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.accent, 0.7))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(11.0, ui.FACE_MONO)
+    })
+    let plain = make_btn_style(mut v, t.clone(), false)
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+
+    v.col("book_search_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("book_search_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0, style: bar_st }) { mut v =>
+            v.row("bs_left", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.field(
+                    "book_search_in",
+                    "Buscar en este libro...",
+                    s.book_search_query,
+                    ui.FieldSpec { w: .Fixed { pt: 300.0 }, h: .Fixed { pt: 32.0 }, style: field_st },
+                ) { move q => AppMsg.SetBookSearchQuery { query: move q } }
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .StepBookSearchHit { forward: true })
+                v.on_key(ui.KeyIn.Escape, ui.Mods {}, .ToggleBookSearch)
+
+                let cnt_lbl = if s.book_search_hits.is_empty() {
+                    if s.book_search_query.trim().is_empty() { "Escribe para buscar" } else { "0 resultados" }
+                } else {
+                    "${s.book_search_idx + 1u64} / ${s.book_search_hits.len()}"
+                }
+                v.text("bs_cnt", cnt_lbl, lbl_st)
+                if !s.book_search_hits.is_empty() {
+                    v.button_styled("bs_prev", "↑", plain, .StepBookSearchHit { forward: false })
+                    v.button_styled("bs_next", "↓", plain, .StepBookSearchHit { forward: true })
+                }
+            }
+            if !s.book_search_hits.is_empty() && s.book_search_idx < s.book_search_hits.len() {
+                let hit = s.book_search_hits[s.book_search_idx]
+                v.text("bs_snip", truncate_label("${hit.chapter_title}: ${hit.snippet}", 64u64), lbl_st)
+            }
+            v.button_styled("bs_close", "✕", ghost, .ToggleBookSearch)
+        }
+        draw_h_rule("book_search_rule", t, mut v)
+    }
+}
+
+/// F10: Book Digest / Squeeze View — collapses the book to highlighted passages + notes + +-1 context.
+pub fn draw_digest_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let digest = hoofy.doc.build_book_digest(
+        s.chapters.view_of(),
+        s.highlights.view_of(),
+        s.notes.view_of(),
+        s.digest_include_context,
+        s.filter_color,
+    )
+    let sheet_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.xy(50.0, 38.0)
+        shadow_blur: 18.0
+        shadow_dy: 2.0
+        shadow_alpha: if t.is_dark { 0.30 } else { 0.06 }
+    })
+    let h1_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(26.0, FACE_DISPLAY)
+    })
+    let mono_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(10.5, ui.FACE_MONO)
+    })
+    let ctx_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(13.5, FACE_SERIF_ITALIC)
+    })
+    let passage_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(s.typography.font_size, FACE_SERIF)
+    })
+    let note_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let btn_plain = make_btn_style(mut v, t.clone(), false)
+    let btn_ctx = make_btn_style(mut v, t.clone(), s.digest_include_context)
+    let badge = make_badge_style(mut v, t.clone(), true)
+
+    v.col("digest_sheet", ui.Box { w: .Fill, h: .Hug, max_w: s.typography.col_width, gap: 16.0, style: sheet_st }) { mut v =>
+        v.row("dg_head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.col("dg_titles", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                v.text("dg_k", "VISTA RESUMEN · SQUEEZE MODE (${digest.compression_pct}% COMPRIMIDO)", mono_st)
+                v.text("dg_t", book.title, h1_st)
+            }
+            v.row("dg_acts", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                v.button_styled("dg_ctx", if s.digest_include_context { "Contexto ±1: Sí" } else { "Contexto ±1: No" }, btn_ctx, .ToggleDigestContext)
+                v.button_styled("dg_back", "Volver al libro", btn_plain, .ToggleDigestMode)
+            }
+        }
+        draw_h_rule("dg_rule", t.clone(), mut v)
+
+        if digest.items.is_empty() {
+            v.text_box("dg_empty", "Aún no tienes subrayados ni notas en este libro. Subraya cualquier pasaje y regresa aquí para estudiar solo lo esencial.", .Fill, .Hug, passage_st)
+        } else {
+            for i in 0..digest.items.len() {
+                let it = digest.items[i]
+                let hrgb = t.highlight_rgb(it.color)
+                let bar_st = v.style(ui.Style { bg: .Some(rgb(hrgb, 0.95)), radius: 2.0 })
+                let card_st = v.style(ui.Style {
+                    bg: .Some(rgb(t.bg_elev, 1.0))
+                    border: .Some(rgb(t.border, 1.0))
+                    border_w: 1.0
+                    radius: t.radius_sm
+                    pad: ui.Insets.all(14.0)
+                })
+                let hl_box = v.style(ui.Style {
+                    bg: .Some(rgb(hrgb, if t.is_dark { 0.20 } else { 0.22 }))
+                    radius: 4.0
+                    pad: ui.Insets { left: 0.0, top: 8.0, right: 12.0, bottom: 8.0, specified: true }
+                })
+                let target_pg = it.spine_index
+                v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+                    v.row("it_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("it_loc", "${it.location_label} · ${it.color.default_label()}", badge)
+                        v.button_styled("it_go", "Ir al texto →", btn_plain, .GoToPage { page: target_pg })
+                    }
+                    if it.context_before is .Some(cb) {
+                        v.text_box("it_cb", "… ${truncate_label(cb, 150u64)}", .Fill, .Hug, ctx_st)
+                    }
+                    v.row("it_pass", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: hl_box }) { mut v =>
+                        v.rect("it_bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: bar_st })
+                        v.text_box("it_txt", it.passage, .Fill, .Hug, passage_st)
+                    }
+                    if it.context_after is .Some(ca) {
+                        v.text_box("it_ca", "${truncate_label(ca, 150u64)} …", .Fill, .Hug, ctx_st)
+                    }
+                    for j in 0..it.note_bodies.len() {
+                        v.text_box("it_n_${j}", "• ${it.note_bodies[j]}", .Fill, .Hug, note_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// F14: Local X-Ray Glossary tab inside the right companion pane.
+pub fn draw_xray_tab(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let hdr_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui.FACE_MONO) })
+    let term_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.5, FACE_SERIF_BOLD) })
+    let body_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.0, FACE_SERIF) })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 6.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.all(10.0)
+    })
+    let plain = make_btn_style(mut v, t.clone(), false)
+    let acc = make_accent_btn_style(mut v, t.clone())
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let badge = make_badge_style(mut v, t.clone(), true)
+
+    v.scroll("xray_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.col("xray_col", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.text("xr_h", "GLOSARIO VIVO · LOCAL X-RAY (100% OFFLINE)", hdr_st)
+            v.row("xr_add", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                v.field(
+                    "xr_in",
+                    "Concepto o personaje...",
+                    s.xray_term_input,
+                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+                ) { move val => AppMsg.SetXRayTermInput { value: move val } }
+                let term_val = s.xray_term_input.clone()
+                v.button_styled("xr_btn", "+ Añadir", acc, .AddXRayTerm { term: term_val, category: "concepto" })
+            }
+
+            if !s.xray_terms.is_empty() {
+                v.text("xr_saved", "TÉRMINOS GUARDADOS (${s.xray_terms.len()})", hdr_st)
+                for i in 0..s.xray_terms.len() {
+                    let gt = s.xray_terms[i]
+                    let tname = gt.term.clone()
+                    let tid = gt.id.clone()
+                    v.row_at("xr_t", i, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, style: card_st }) { mut v =>
+                        v.button_styled("sel", gt.term, ghost, .SelectXRayTerm { term: tname })
+                        v.row("ra", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                            v.text("cat", gt.category, badge)
+                            v.button_styled("del", "✕", ghost, .DeleteXRayTerm { id: tid })
+                        }
+                    }
+                }
+            }
+
+            if !s.xray_candidates.is_empty() {
+                v.text("xr_sug", "CONCEPTOS FRECUENTES DETECTADOS", hdr_st)
+                for i in 0..std.num.min<u64>(s.xray_candidates.len(), 8u64) {
+                    let (cand, cnt) = s.xray_candidates[i]
+                    let c_sel = cand.clone()
+                    let c_add = cand.clone()
+                    v.row_at("xr_c", i, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, style: card_st }) { mut v =>
+                        v.button_styled("cs", "${cand} (${cnt}×)", ghost, .SelectXRayTerm { term: c_sel })
+                        v.button_styled("ca", "+ Guardar", plain, .AddXRayTerm { term: c_add, category: "concepto" })
+                    }
+                }
+            }
+
+            if s.xray_selected is .Some(entry) {
+                draw_h_rule("xr_sel_rule", t.clone(), mut v)
+                v.text("xr_et", "${entry.term} · ${entry.occurrence_count} apariciones", term_st)
+                for i in 0..entry.mentions.len() {
+                    let m = entry.mentions[i]
+                    let pg = m.spine_index
+                    v.col_at("xr_m", i, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: card_st }) { mut v =>
+                        v.on_click(.GoToPage { page: pg })
+                        v.text("ml", "${m.chapter_title}", badge)
+                        v.text_box("ms", m.snippet, .Fill, .Hug, body_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// F9: Split Reference Portals tab inside the right companion pane.
+pub fn draw_portal_tab(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let hdr_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui.FACE_MONO) })
+    let title_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(14.0, FACE_SERIF_BOLD) })
+    let body_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.5, FACE_SERIF) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.all(12.0)
+    })
+    let acc = make_accent_btn_style(mut v, t.clone())
+    let plain = make_btn_style(mut v, t.clone(), false)
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let badge = make_badge_style(mut v, t.clone(), true)
+
+    v.scroll("portal_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.col("portal_col", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("pt_head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("pt_h", "PORTALES DE REFERENCIA (${s.portals.pins.len()})", hdr_st)
+                v.button_styled("pt_pin", "+ Fijar aquí", acc, .PinCurrentToPortal)
+            }
+
+            if s.portals.active() is .Some(pin) {
+                let pid_go = pin.id.clone()
+                let pid_rm = pin.id.clone()
+                v.col("pt_active", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+                    v.row("pta_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("pta_l", pin.label, badge)
+                        v.row("pta_b", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                            v.button_styled("go", "Ir", plain, .JumpToPortalPin { id: pid_go })
+                            v.button_styled("rm", "✕", ghost, .UnpinPortal { id: pid_rm })
+                        }
+                    }
+                    v.text("pta_bk", pin.book_title, title_st)
+                    // Render full referenced excerpt or chapter preview live beside the main reading view!
+                    if !pin.excerpt.trim().is_empty() {
+                        v.text_box("pta_ex", pin.excerpt, .Fill, .Hug, body_st)
+                    } else {
+                        let pg = pin.anchor.page_index().to_u64()
+                        if pg < s.chapters.len() {
+                            let ch = s.chapters[pg]
+                            let lim = std.num.min<u64>(ch.blocks.len(), 6u64)
+                            for bi in 0..lim {
+                                let blk = ch.blocks[bi]
+                                if blk.kind != .Image {
+                                    v.text_box("pt_b_${bi}", blk.text, .Fill, .Hug, body_st)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                v.text_box("pt_empty", "Fija cualquier figura, pasaje o capítulo aquí con «+ Fijar aquí» o «Fijar Portal» para consultarlo en paralelo mientras sigues leyendo otra parte del libro.", .Fill, .Hug, body_st)
+            }
+
+            if s.portals.pins.len() > 1u64 {
+                v.text("pt_all", "OTROS PORTALES FIJADOS", hdr_st)
+                for i in 0..s.portals.pins.len() {
+                    let p = s.portals.pins[i]
+                    let pid_sel = p.id.clone()
+                    let is_act = s.portals.active_id == .Some(p.id.clone())
+                    let st = make_btn_style(mut v, t.clone(), is_act)
+                    v.button_styled("pt_p_${i}", "${p.label} · ${truncate_label(p.book_title, 20u64)}", st, .SelectPortalPin { id: pid_sel })
+                }
+            }
+        }
+    }
+}
+
+/// F1: Global FTS5 Search Modal (`Ctrl+Shift+F`).
+pub fn draw_global_search_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.52)), overlay: true, blocks_input: true })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(20.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.32
+    })
+    let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(18.0, FACE_DISPLAY) })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.accent, 0.8))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let item_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        hover_bg: .Some(rgb(t.bg_hover, 0.6))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.all(10.0)
+    })
+    let title_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.0, FACE_SERIF_BOLD) })
+    let snip_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let badge = make_badge_style(mut v, t.clone(), true)
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+
+    v.col("gs_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("gs_box", ui.Box { w: .Fixed { pt: 640.0 }, h: .Fixed { pt: 520.0 }, gap: 12.0, style: card_st }) { mut v =>
+            v.row("gs_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("gs_t", "Búsqueda Global (SQLite FTS5)", h_st)
+                v.button_styled("gs_x", "✕", ghost, .CloseModal)
+            }
+            v.field(
+                "gs_in",
+                "Buscar en todos tus libros, subrayados y notas...",
+                s.global_search_query,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: field_st },
+            ) { move q => AppMsg.SetGlobalSearchQuery { query: move q } }
+
+            v.scroll("gs_list", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.col("gs_items", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    if s.global_search_results.is_empty() {
+                        v.text("gs_empty", "Escribe una palabra o concepto para buscar en toda tu biblioteca y notas.", snip_st)
+                    } else {
+                        for i in 0..s.global_search_results.len() {
+                            let r = s.global_search_results[i]
+                            let bid = r.book_id.clone()
+                            let pg = r.page_index
+                            v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: item_st }) { mut v =>
+                                v.on_click(.JumpToGlobalResult { book_id: bid, page_index: pg })
+                                v.row("r_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                                    v.text("r_bk", truncate_label(r.book_title, 44u64), title_st)
+                                    v.text("r_k", "${r.kind} · ${r.location_label}", badge)
+                                }
+                                v.text_box("r_sn", truncate_label(r.snippet, 160u64), .Fill, .Hug, snip_st)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// F4: Reading Statistics & Streak Modal.
+pub fn draw_stats_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.52)), overlay: true, blocks_input: true })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+    })
+    let stat_box_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.all(14.0)
+    })
+    let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(19.0, FACE_DISPLAY) })
+    let num_st = v.style(ui.Style { color: .Some(rgb(t.accent, 1.0)), font: ui.Font.sized(26.0, FACE_DISPLAY) })
+    let lbl_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(11.5, ui.FACE_MONO) })
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let st = s.stats_summary
+
+    v.col("st_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("st_box", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug, gap: 14.0, style: card_st }) { mut v =>
+            v.row("st_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("st_t", "Estadísticas de Lectura", h_st)
+                v.button_styled("st_x", "✕", ghost, .CloseModal)
+            }
+            draw_h_rule("st_r", t.clone(), mut v)
+            v.row("st_row1", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                v.col("c1", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: stat_box_st }) { mut v =>
+                    v.text("v1", "${st.current_streak_days} días", num_st)
+                    v.text("l1", "RACHA ACTUAL", lbl_st)
+                }
+                v.col("c2", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: stat_box_st }) { mut v =>
+                    v.text("v2", "${st.today_minutes} min", num_st)
+                    v.text("l2", "LEÍDO HOY", lbl_st)
+                }
+                v.col("c3", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: stat_box_st }) { mut v =>
+                    v.text("v3", "${st.total_minutes} min", num_st)
+                    v.text("l3", "TIEMPO TOTAL", lbl_st)
+                }
+            }
+            v.row("st_row2", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                v.col("c4", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: stat_box_st }) { mut v =>
+                    v.text("v4", "${st.sessions_count}", num_st)
+                    v.text("l4", "SESIONES", lbl_st)
+                }
+                v.col("c5", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: stat_box_st }) { mut v =>
+                    v.text("v5", "${s.books.len()}", num_st)
+                    v.text("l5", "LIBROS", lbl_st)
+                }
+                v.col("c6", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: stat_box_st }) { mut v =>
+                    v.text("v6", "${s.review_due.len()} / ${s.total_review_cards}", num_st)
+                    v.text("l6", "TARJETAS SM-2 HOY", lbl_st)
+                }
+            }
+        }
+    }
+}
+
+/// F15: Spaced Repetition (SM-2) + Cloze Daily Review Modal.
+pub fn draw_review_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.54)), overlay: true, blocks_input: true })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(24.0)
+    })
+    let face_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.all(18.0)
+    })
+    let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(19.0, FACE_DISPLAY) })
+    let q_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(17.0, FACE_SERIF) })
+    let a_st = v.style(ui.Style { color: .Some(rgb(t.accent, 1.0)), font: ui.Font.sized(15.5, FACE_SERIF_ITALIC) })
+    let lbl_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(11.0, ui.FACE_MONO) })
+    let acc = make_accent_btn_style(mut v, t.clone())
+    let plain = make_btn_style(mut v, t.clone(), false)
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+
+    v.col("rv_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("rv_box", ui.Box { w: .Fixed { pt: 600.0 }, h: .Hug, gap: 14.0, style: card_st }) { mut v =>
+            v.row("rv_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("rv_t", "Repaso Espaciado (SM-2)", h_st)
+                v.row("rv_hr", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.button_styled("rv_anki", "Exportar Anki (.tsv)", plain, .DoExportAnkiTsv)
+                    v.button_styled("rv_x", "✕", ghost, .CloseModal)
+                }
+            }
+            draw_h_rule("rv_r", t.clone(), mut v)
+
+            if s.review_due.is_empty() || s.review_idx >= s.review_due.len() {
+                v.text_box("rv_done", "¡Al día! No tienes tarjetas pendientes hoy. Pulsa «★ Repasar» en cualquier nota para añadir tarjetas Cloze o pregunta-respuesta.", .Fill, .Hug, q_st)
+            } else {
+                let card = s.review_due[s.review_idx]
+                v.text("rv_meta", "Tarjeta ${s.review_idx + 1u64} de ${s.review_due.len()} · ${card.location_label} · Intervalo ${card.interval_days}d", lbl_st)
+                v.col("rv_face", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: face_st }) { mut v =>
+                    let q_text = if hoofy.core.has_cloze_markers(card.front) {
+                        hoofy.core.render_cloze_question(card.front)
+                    } else {
+                        card.front.clone()
+                    }
+                    v.text_box("rv_q", q_text, .Fill, .Hug, q_st)
+                    if s.review_revealed {
+                        draw_h_rule("rv_ans_r", t.clone(), mut v)
+                        let ans = if hoofy.core.has_cloze_markers(card.front) {
+                            hoofy.core.render_cloze_answer(card.front)
+                        } else {
+                            card.back.clone()
+                        }
+                        v.text_box("rv_a", ans, .Fill, .Hug, a_st)
+                        if !card.back.trim().is_empty() && hoofy.core.has_cloze_markers(card.front) {
+                            v.text_box("rv_note", card.back, .Fill, .Hug, lbl_st)
+                        }
+                    }
+                }
+                if !s.review_revealed {
+                    v.row("rv_rev", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                        v.button_styled("btn_reveal", "Mostrar respuesta", acc, .RevealReviewAnswer)
+                    }
+                } else {
+                    v.row("rv_rate", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                        v.button_styled("r_ag", "Otra vez", plain, .RateReviewCard { rating: .Again })
+                        v.button_styled("r_hd", "Difícil", plain, .RateReviewCard { rating: .Hard })
+                        v.button_styled("r_gd", "Bien", acc, .RateReviewCard { rating: .Good })
+                        v.button_styled("r_ez", "Fácil", plain, .RateReviewCard { rating: .Easy })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// F11 & F17: Obsidian Live Sync + Local-First Folder Sync Modal.
+pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.54)), overlay: true, blocks_input: true })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+    })
+    let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(18.0, FACE_DISPLAY) })
+    let lbl_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(12.0, ui.FACE_MONO)
+    })
+    let acc = make_accent_btn_style(mut v, t.clone())
+    let plain = make_btn_style(mut v, t.clone(), false)
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+
+    v.col("sy_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("sy_box", ui.Box { w: .Fixed { pt: 580.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+            v.row("sy_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("sy_t", "Sincronización Local-First y Obsidian", h_st)
+                v.button_styled("sy_x", "✕", ghost, .CloseModal)
+            }
+            draw_h_rule("sy_r1", t.clone(), mut v)
+
+            v.text("ob_l", "Vault local de Obsidian (sync vivo bidireccional + deep-links hoofy://):", lbl_st)
+            v.field(
+                "ob_in",
+                "/home/usuario/ObsidianVault",
+                s.obsidian_vault_dir,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
+            ) { move val => AppMsg.SetObsidianVaultInput { value: move val } }
+            v.row("ob_b", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.button_styled("ob_save", "Guardar ruta", plain, .SaveObsidianVault)
+                v.button_styled("ob_push", "Sincronizar ahora", acc, .SyncObsidianNow)
+                v.button_styled("ob_pull", "Traer ediciones Obsidian", plain, .PullObsidianEdits)
+            }
+
+            draw_h_rule("sy_r2", t.clone(), mut v)
+
+            v.text("ls_l", "Carpeta de sync local-first (Syncthing / Git / iCloud — journal LWW JSONL):", lbl_st)
+            v.field(
+                "ls_in",
+                "/home/usuario/Sync/hoofy-reader",
+                s.local_sync_dir,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
+            ) { move val => AppMsg.SetLocalSyncDirInput { value: move val } }
+            v.row("ls_b", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.button_styled("ls_save", "Guardar carpeta", plain, .SaveLocalSyncDir)
+                v.button_styled("ls_sync", "Fusionar & sincronizar LWW", acc, .SyncLocalNow)
+            }
+
+            draw_h_rule("sy_r3", t.clone(), mut v)
+            v.row("sp_r", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("sp_l", "Perfiles inteligentes por género/formato y horario", lbl_st)
+                v.row("sp_b", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                    let sp_st = make_btn_style(mut v, t.clone(), s.auto_smart_profile)
+                    v.button_styled("sp_tog", if s.auto_smart_profile { "Auto: On" } else { "Auto: Off" }, sp_st, .ToggleAutoSmartProfile)
+                    v.button_styled("sp_now", "Aplicar ahora", plain, .ApplySmartProfileNow)
+                }
+            }
+        }
+    }
+}

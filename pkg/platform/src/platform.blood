@@ -80,7 +80,7 @@ pub fn pick_book_file_dialog() -> Option<str> needs { std.sys.Process } {
     let z = std.sys.command("zenity")
     std.sys.arg(mut z, "--file-selection")
     std.sys.arg(mut z, "--title=Abrir libro en Hoofy Reader")
-    std.sys.arg(mut z, "--file-filter=Libros y Manga (*.pdf *.epub *.mobi *.cbz *.zip) | *.pdf *.PDF *.epub *.EPUB *.mobi *.MOBI *.prc *.azw *.cbz *.CBZ *.zip *.ZIP")
+    std.sys.arg(mut z, "--file-filter=Libros y Manga (*.pdf *.epub *.mobi *.cbz *.cbr *.cb7 *.zip) | *.pdf *.PDF *.epub *.EPUB *.mobi *.MOBI *.prc *.azw *.cbz *.CBZ *.cbr *.CBR *.cb7 *.CB7 *.zip *.ZIP")
     std.sys.arg(mut z, "--file-filter=Todos los archivos | *")
     let out_z = try {
         let res = std.sys.Process.run(z)?

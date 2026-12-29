@@ -127,6 +127,23 @@ priv fn read_toc_entries(handle: u64) -> Vec<hoofy.doc.TocEntry> needs { PdfiumC
     out
 }
 
+priv fn is_junk_pdf_title(raw: str) -> bool {
+    let lo = hoofy.core.to_ascii_lower(raw.trim())
+    if lo.is_empty() || lo.len() <= 2u64 { return true }
+    lo.contains("fax")
+        || lo.contains("microsoft word")
+        || lo.contains("microsoft powerpoint")
+        || lo.starts_with("untitled")
+        || lo.starts_with("sin titulo")
+        || lo.starts_with("sin título")
+        || lo == "document"
+        || lo == "documento"
+        || lo.ends_with(".pdf")
+        || lo.ends_with(".doc")
+        || lo.ends_with(".docx")
+        || lo.starts_with("scan")
+}
+
 priv fn finalize_open(handle: u64, fallback_title: str) -> PdfDoc needs { PdfiumC } fails { hoofy.doc.DocError } {
     if handle == 0u64 {
         fail hoofy.doc.DocError.Malformed { msg: "PDFium no pudo abrir el documento PDF" }
@@ -138,7 +155,16 @@ priv fn finalize_open(handle: u64, fallback_title: str) -> PdfDoc needs { Pdfium
     }
     let meta_title = read_meta_field(handle, "Title")
     let meta_author = read_meta_field(handle, "Author")
-    let title = if !meta_title.is_empty() { meta_title } else if !fallback_title.trim().is_empty() { fallback_title.trim() } else { "Documento PDF" }
+    let clean_fallback = fallback_title.trim()
+    let title = if !is_junk_pdf_title(meta_title) {
+        meta_title
+    } else if !clean_fallback.is_empty() {
+        clean_fallback
+    } else if !meta_title.is_empty() {
+        meta_title
+    } else {
+        "Documento PDF"
+    }
     let author = if !meta_author.is_empty() { meta_author } else { "Autor desconocido" }
     let toc = read_toc_entries(handle)
     if toc.is_empty() {
