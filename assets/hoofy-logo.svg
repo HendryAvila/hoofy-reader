@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="paperBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FAF7F0"/>
+      <stop offset="100%" stop-color="#EFE8D8"/>
+    </linearGradient>
+    <linearGradient id="ribbonGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#C95631"/>
+      <stop offset="100%" stop-color="#A63D1D"/>
+    </linearGradient>
+    <filter id="bookShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#2A1E0E" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+
+  <!-- Outer archival squircle -->
+  <rect x="20" y="20" width="472" height="472" rx="108" fill="url(#paperBg)" stroke="#D8CEBA" stroke-width="4"/>
+  <!-- Inner fine editorial hairline frame -->
+  <rect x="44" y="44" width="424" height="424" rx="86" fill="none" stroke="#DFD6C3" stroke-width="2"/>
+
+  <!-- Hardcover open book forming a crisp architectural H -->
+  <g filter="url(#bookShadow)">
+    <!-- Back cover board (espresso ink) -->
+    <path d="M96 146 C96 130 108 118 124 118 L226 118 C240 118 250 126 256 136 C262 126 272 118 286 118 L388 118 C404 118 416 130 416 146 L416 364 C416 380 404 392 388 392 L280 392 C268 392 260 397 256 404 C252 397 244 392 232 392 L124 392 C108 392 96 380 96 364 Z" fill="#1F1C18"/>
+
+    <!-- Left crisp archival page -->
+    <path d="M114 148 C114 140 120 134 128 134 L224 134 C238 134 248 144 252 156 L252 374 C246 366 236 362 224 362 L128 362 C120 362 114 356 114 348 Z" fill="#FCFAF5"/>
+
+    <!-- Right crisp archival page -->
+    <path d="M398 148 C398 140 392 134 384 134 L288 134 C274 134 264 144 260 156 L260 374 C266 366 276 362 288 362 L384 362 C392 362 398 356 398 348 Z" fill="#F8F4EA"/>
+
+    <!-- Subtle page gutter crease -->
+    <rect x="252" y="152" width="8" height="222" fill="#E6DEC9"/>
+
+    <!-- Architectural H crossbar + left page typography lines -->
+    <rect x="136" y="170" width="88" height="10" rx="5" fill="#1F1C18" opacity="0.88"/>
+    <rect x="136" y="198" width="92" height="7" rx="3.5" fill="#988E7E" opacity="0.55"/>
+    <rect x="136" y="218" width="76" height="7" rx="3.5" fill="#988E7E" opacity="0.55"/>
+    <!-- Highlighted editorial crossbar spanning visual rhythm -->
+    <rect x="132" y="242" width="100" height="26" rx="6" fill="#E3B219" fill-opacity="0.32"/>
+    <rect x="132" y="242" width="5" height="26" rx="2.5" fill="#E3B219"/>
+    <rect x="145" y="251.5" width="78" height="7" rx="3.5" fill="#1F1C18" opacity="0.85"/>
+    <rect x="136" y="286" width="88" height="7" rx="3.5" fill="#988E7E" opacity="0.50"/>
+    <rect x="136" y="306" width="66" height="7" rx="3.5" fill="#988E7E" opacity="0.45"/>
+
+    <!-- Right page editorial lines + blue accent note bar -->
+    <rect x="284" y="172" width="86" height="7" rx="3.5" fill="#988E7E" opacity="0.55"/>
+    <rect x="284" y="192" width="74" height="7" rx="3.5" fill="#988E7E" opacity="0.50"/>
+    <rect x="284" y="212" width="90" height="7" rx="3.5" fill="#988E7E" opacity="0.50"/>
+    <!-- Secondary semantic highlight (terracotta marginalia note) -->
+    <rect x="280" y="236" width="98" height="44" rx="6" fill="#B84A27" fill-opacity="0.12"/>
+    <rect x="280" y="236" width="5" height="44" rx="2.5" fill="#B84A27"/>
+    <rect x="294" y="248" width="70" height="6.5" rx="3" fill="#B84A27" opacity="0.85"/>
+    <rect x="294" y="263" width="56" height="6" rx="3" fill="#6C6457" opacity="0.7"/>
+    <rect x="284" y="298" width="82" height="7" rx="3.5" fill="#988E7E" opacity="0.45"/>
+    <rect x="284" y="318" width="62" height="7" rx="3.5" fill="#988E7E" opacity="0.40"/>
+  </g>
+
+  <!-- Signature Terracotta Bookmark Ribbon draping down from top spine -->
+  <path d="M236 100 L276 100 L276 236 L256 218 L236 236 Z" fill="url(#ribbonGrad)"/>
+  <path d="M236 100 L276 100 L276 112 L236 112 Z" fill="#8E3216" opacity="0.35"/>
+</svg>

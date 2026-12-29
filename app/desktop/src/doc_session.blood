@@ -1,0 +1,191 @@
+/// Unified active document session dispatching across PDF, Manga, EPUB, and MOBI engines.
+namespace hoofy.desktop
+
+/// Holds the currently opened book backend (all 4 MVP formats).
+pub enum ActiveDoc {
+    None,
+    Pdf { doc: hoofy.doc.pdf.PdfDoc },
+    Manga { doc: hoofy.doc.manga.MangaDoc },
+    Epub { doc: hoofy.doc.epub.EpubDoc },
+    Mobi { doc: hoofy.doc.mobi.MobiDoc },
+    BuiltInSample { chapters: Vec<hoofy.doc.ReflowChapter>, toc: Vec<hoofy.doc.TocEntry> },
+}
+
+pub fn ActiveDoc.close(mut d: ActiveDoc) needs { hoofy.doc.pdf.PdfiumC } {
+    let old = std.mem.replace(mut d, ActiveDoc.None)
+    match move old {
+        .Pdf { doc } => doc.close()
+        _ => {}
+    }
+}
+
+/// Compute a move/rename-resilient BLAKE3 fingerprint for any file (or directory path for Manga).
+pub fn fingerprint_path(path: str) -> str needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => {
+            // Directory manga fallback: fingerprint sorted image names
+            let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => return hoofy.core.hash_bytes_hex(std.bytes.of_str(path).view_of()) }
+            let buf = std.bytes.Bytes.new()
+            for de in entries {
+                buf.push_str(de.name)
+                buf.push_byte(10u8)
+            }
+            return hoofy.core.hash_bytes_hex(buf.view_of())
+        }
+    }
+    let n = bytes.len()
+    let cap: u64 = 65536u64
+    let head_len = std.num.min<u64>(n, cap)
+    let tail_start = if n > cap { n - cap } else { 0u64 }
+    hoofy.core.fingerprint_book(n, bytes.view_of()[0u64..head_len], bytes.view_of()[tail_start..n])
+}
+
+/// Open any supported book file (PDF, EPUB, MOBI, CBZ/ZIP, or Manga folder) from disk.
+pub fn open_document_from_path(
+    path: str,
+    now_s: i64,
+) -> (ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentMeta) needs { std.sys.Fs, hoofy.doc.pdf.PdfiumC } fails { hoofy.doc.DocError } {
+    let fmt = hoofy.core.Format.detect_from_path(path) ?? .Manga
+    let book_id = fingerprint_path(path)
+
+    match fmt {
+        .Pdf => {
+            let doc = hoofy.doc.pdf.PdfDoc.open_path(path)?
+            let meta = doc.meta()
+            let book = hoofy.core.Book {
+                id: book_id
+                file_path: path.clone()
+                title: meta.title.clone()
+                author: meta.author.clone()
+                format: .Pdf
+                total_units: meta.total_units
+                added_at: now_s
+                last_opened_at: now_s
+            }
+            (ActiveDoc.Pdf { doc: move doc }, move book, move meta)
+        }
+        .Manga => {
+            let doc = hoofy.doc.manga.MangaDoc.open_path(path)?
+            let meta = doc.meta()
+            let book = hoofy.core.Book {
+                id: book_id
+                file_path: path.clone()
+                title: meta.title.clone()
+                author: meta.author.clone()
+                format: .Manga
+                total_units: meta.total_units
+                added_at: now_s
+                last_opened_at: now_s
+            }
+            (ActiveDoc.Manga { doc: move doc }, move book, move meta)
+        }
+        .Epub => {
+            let doc = hoofy.doc.epub.EpubDoc.open_path(path)?
+            let meta = doc.meta()
+            let book = hoofy.core.Book {
+                id: book_id
+                file_path: path.clone()
+                title: meta.title.clone()
+                author: meta.author.clone()
+                format: .Epub
+                total_units: meta.total_units
+                added_at: now_s
+                last_opened_at: now_s
+            }
+            (ActiveDoc.Epub { doc: move doc }, move book, move meta)
+        }
+        .Mobi => {
+            let doc = hoofy.doc.mobi.MobiDoc.open_path(path)?
+            let meta = doc.meta()
+            let book = hoofy.core.Book {
+                id: book_id
+                file_path: path.clone()
+                title: meta.title.clone()
+                author: meta.author.clone()
+                format: .Mobi
+                total_units: meta.total_units
+                added_at: now_s
+                last_opened_at: now_s
+            }
+            (ActiveDoc.Mobi { doc: move doc }, move book, move meta)
+        }
+    }
+}
+
+/// Built-in Spanish Atelier Editorial sample book so first-run launch is immediately interactive.
+pub fn make_welcome_sample() -> (ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentMeta) {
+    let ch0 = hoofy.doc.ReflowChapter {
+        spine_index: 0u32
+        title: "Bienvenido a Hoofy Reader"
+        blocks: [
+            hoofy.doc.ReflowBlock {
+                block_index: 0u32
+                kind: .Heading { level: 1u8 }
+                text: "Hoofy Reader · Estudio Editorial en Blood"
+            },
+            hoofy.doc.ReflowBlock {
+                block_index: 1u32
+                kind: .Paragraph
+                text: "Hoofy Reader es un entorno nativo de lectura acelerado por GPU para PDF, EPUB, MOBI y Manga. Haz clic sobre cualquier párrafo para abrir la barra flotante de subrayado o guardar una nota vinculada exactamente a esta ubicación."
+            },
+            hoofy.doc.ReflowBlock {
+                block_index: 2u32
+                kind: .Blockquote
+                text: "«Cada nota recuerda su página o posición estructural exacta: incluso si cambias el tamaño de letra o el tema visual, tus subrayados permanecen anclados al texto original.»"
+            },
+            hoofy.doc.ReflowBlock {
+                block_index: 3u32
+                kind: .Paragraph
+                text: "Pulsa «Aa Tema» en la barra superior para cambiar entre Atelier Paper, Sepia, Ink Dark, Midnight OLED, Walnut o sincronizar en vivo con el tema activo de Omarchy."
+            },
+        ]
+    }
+    let ch1 = hoofy.doc.ReflowChapter {
+        spine_index: 1u32
+        title: "Atajos y Flujo de Notas"
+        blocks: [
+            hoofy.doc.ReflowBlock {
+                block_index: 0u32
+                kind: .Heading { level: 1u8 }
+                text: "Flujo rápido con teclado y exportación"
+            },
+            hoofy.doc.ReflowBlock {
+                block_index: 1u32
+                kind: .ListItem
+                text: "Flechas ← / → para cambiar de página o capítulo. Pulsa Z para activar el Modo Zen sin distracciones."
+            },
+            hoofy.doc.ReflowBlock {
+                block_index: 2u32
+                kind: .ListItem
+                text: "Usa «Exportar» en la barra superior para generar archivos Markdown estándar, notas compatibles con Obsidian (YAML + Callouts) o respaldo JSON."
+            },
+            hoofy.doc.ReflowBlock {
+                block_index: 3u32
+                kind: .ListItem
+                text: "Abre cualquier archivo .pdf, .epub, .mobi, .cbz o carpeta de Manga desde «Abrir libro» o pasando la ruta por terminal."
+            },
+        ]
+    }
+    let toc: Vec<hoofy.doc.TocEntry> = [
+        hoofy.doc.TocEntry { title: "Bienvenido a Hoofy Reader", page_index: 0u32, level: 0u8, location_label: "Cap. 1" },
+        hoofy.doc.TocEntry { title: "Atajos y Flujo de Notas", page_index: 1u32, level: 0u8, location_label: "Cap. 2" },
+    ]
+    let book = hoofy.core.Book {
+        id: "hoofy-welcome-sample"
+        file_path: ":builtin:welcome"
+        title: "Guía Editorial de Hoofy"
+        author: "Hoofy Reader · Blood 0.0.22"
+        format: .Epub
+        total_units: 2u32
+        added_at: 1i64
+        last_opened_at: 1i64
+    }
+    let meta = hoofy.doc.DocumentMeta {
+        title: book.title.clone()
+        author: book.author.clone()
+        format: .Epub
+        total_units: 2u32
+        toc: toc.clone()
+    }
+    (ActiveDoc.BuiltInSample { chapters: [move ch0, move ch1], toc: move toc }, move book, move meta)
+}

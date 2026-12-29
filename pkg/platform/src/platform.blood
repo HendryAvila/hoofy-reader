@@ -1,0 +1,142 @@
+/// Platform directories, user theme loading, and native open/save dialogs.
+namespace hoofy.platform
+
+@derive(Eq)
+pub struct AppPaths {
+    pub config_dir: str
+    pub data_dir: str
+    pub cache_dir: str
+    pub themes_dir: str
+    pub exports_dir: str
+    pub db_path: str
+}
+
+/// Resolve OS-appropriate paths (XDG on Linux, AppData on Windows, Application Support on macOS).
+pub fn resolve_paths() -> AppPaths needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? ".")
+    let appdata = std.sys.Env.var("APPDATA") ?? ""
+
+    let cfg_base = if !appdata.trim().is_empty() {
+        appdata.clone()
+    } else if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(x) {
+        if !x.trim().is_empty() { x } else { std.path.join(home, ".config") }
+    } else {
+        std.path.join(home, ".config")
+    }
+
+    let data_base = if !appdata.trim().is_empty() {
+        appdata.clone()
+    } else if std.sys.Env.var("XDG_DATA_HOME") is .Some(x) {
+        if !x.trim().is_empty() { x } else { std.path.join(home, ".local/share") }
+    } else {
+        std.path.join(home, ".local/share")
+    }
+
+    let cache_base = if std.sys.Env.var("LOCALAPPDATA") is .Some(la) {
+        if !la.trim().is_empty() { la } else { std.path.join(home, ".cache") }
+    } else if std.sys.Env.var("XDG_CACHE_HOME") is .Some(x) {
+        if !x.trim().is_empty() { x } else { std.path.join(home, ".cache") }
+    } else {
+        std.path.join(home, ".cache")
+    }
+
+    let config_dir = std.path.join(cfg_base, "hoofy-reader")
+    let data_dir = std.path.join(data_base, "hoofy-reader")
+    let cache_dir = std.path.join(cache_base, "hoofy-reader")
+    let themes_dir = std.path.join(config_dir, "themes")
+    let exports_dir = std.path.join(data_dir, "exports")
+    let db_path = std.path.join(data_dir, "hoofy.db")
+
+    AppPaths { config_dir, data_dir, cache_dir, themes_dir, exports_dir, db_path }
+}
+
+/// Ensure config, data, cache, themes, and exports directories exist on disk.
+pub fn ensure_dirs(paths: AppPaths) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(paths.config_dir)?
+    std.sys.Fs.make_dir_all(paths.data_dir)?
+    std.sys.Fs.make_dir_all(paths.cache_dir)?
+    std.sys.Fs.make_dir_all(paths.themes_dir)?
+    std.sys.Fs.make_dir_all(paths.exports_dir)?
+}
+
+/// Scan `~/.config/hoofy-reader/themes/*.toml` and load every valid custom user theme.
+pub fn load_user_themes(themes_dir: str) -> Vec<hoofy.theme.AtelierTheme> needs { std.sys.Fs } {
+    let out: Vec<hoofy.theme.AtelierTheme> = []
+    let entries = try { std.sys.Fs.list(themes_dir)? } catch { std.sys.IoError { .. } => return out }
+    for de in entries {
+        let lower = hoofy.core.to_ascii_lower(de.name)
+        if !lower.ends_with(".toml") { continue }
+        let stem = de.name[0u64..(de.name.len() - 5u64)].clone()
+        let full = std.path.join(themes_dir, de.name)
+        let text = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        let parsed = try { hoofy.theme.parse_user_theme_toml(stem, text)? } catch { toml.Error { .. } => continue }
+        out.push(move parsed)
+    }
+    out
+}
+
+/// Try opening a native desktop file chooser on Linux (zenity / kdialog), returning `.None` on cancel or absence.
+pub fn pick_book_file_dialog() -> Option<str> needs { std.sys.Process } {
+    let z = std.sys.command("zenity")
+    std.sys.arg(mut z, "--file-selection")
+    std.sys.arg(mut z, "--title=Abrir libro en Hoofy Reader")
+    std.sys.arg(mut z, "--file-filter=Libros y Manga (*.pdf *.epub *.mobi *.cbz *.zip) | *.pdf *.PDF *.epub *.EPUB *.mobi *.MOBI *.prc *.azw *.cbz *.CBZ *.zip *.ZIP")
+    std.sys.arg(mut z, "--file-filter=Todos los archivos | *")
+    let out_z = try {
+        let res = std.sys.Process.run(z)?
+        let trimmed = res.stdout.trim()
+        if !trimmed.is_empty() { return .Some(trimmed) }
+        false
+    } catch { _ => false }
+    let _ = out_z
+
+    let k = std.sys.command("kdialog")
+    std.sys.arg(mut k, "--getopenfilename")
+    std.sys.arg(mut k, ".")
+    std.sys.arg(mut k, "*.pdf *.epub *.mobi *.cbz *.zip | Libros y Manga")
+    let _ = try {
+        let res = std.sys.Process.run(k)?
+        let trimmed = res.stdout.trim()
+        if !trimmed.is_empty() { return .Some(trimmed) }
+        false
+    } catch { _ => false }
+
+    .None
+}
+
+/// Try opening a native desktop save dialog for exporting notes, returning `.None` if cancelled/unavailable.
+pub fn pick_export_save_dialog(default_path: str) -> Option<str> needs { std.sys.Process } {
+    let z = std.sys.command("zenity")
+    std.sys.arg(mut z, "--file-selection")
+    std.sys.arg(mut z, "--save")
+    std.sys.arg(mut z, "--confirm-overwrite")
+    std.sys.arg(mut z, "--title=Exportar notas de Hoofy Reader")
+    std.sys.arg(mut z, "--filename=${default_path}")
+    let _ = try {
+        let res = std.sys.Process.run(z)?
+        let trimmed = res.stdout.trim()
+        if !trimmed.is_empty() { return .Some(trimmed) }
+        false
+    } catch { _ => false }
+    .None
+}
+
+test "platform paths and user theme directory loading work cleanly under MemFs" {
+    provide { std.sys.MemFs } {
+        let p = AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: "/data/hoofy-reader/hoofy.db"
+        }
+        ensure_dirs(p)?
+        std.sys.write_text("/cfg/hoofy-reader/themes/bosque.toml", "name = \"Bosque\"\nmode = \"dark\"\nbg = \"#121A16\"\naccent = \"#6EB88A\"\n")?
+        let loaded = load_user_themes(p.themes_dir)
+        assert loaded.len() == 1u64
+        assert loaded[0u64].id == "bosque"
+        assert loaded[0u64].name == "Bosque"
+        assert loaded[0u64].is_dark
+    }
+}

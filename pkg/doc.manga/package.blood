@@ -1,0 +1,13 @@
+/// Pure-Blood Manga & Comic reader (.cbz, .zip, and image folders) over `zip` + `image`.
+Package {
+    name: "hoofy.doc.manga"
+    src: "src"
+    caps: [.Fs]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "hoofy.core" }
+        Dep { name: "hoofy.doc" }
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "image", source: .Blood }
+    ]
+}

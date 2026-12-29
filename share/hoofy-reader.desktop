@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Hoofy Reader
+GenericName=Document & Manga Reader
+Comment=Adaptive desktop reader for PDF, EPUB, MOBI, and Manga with anchored notes
+Exec=/home/hendry/.local/bin/hoofy-reader %f
+Icon=hoofy-reader
+Terminal=false
+Categories=Office;Viewer;Literature;
+Keywords=pdf;epub;mobi;manga;cbz;reader;ebook;notes;highlights;
+MimeType=application/pdf;application/epub+zip;application/x-mobipocket-ebook;application/vnd.comicbook+zip;
+StartupNotify=true
+StartupWMClass=hoofy-reader

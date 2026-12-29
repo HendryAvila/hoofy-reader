@@ -1,0 +1,7 @@
+/// Core domain model for Hoofy Reader (100% pure Blood, zero host capabilities).
+Package {
+    name: "hoofy.core"
+    src: "src"
+    caps: []
+    test_caps: []
+}

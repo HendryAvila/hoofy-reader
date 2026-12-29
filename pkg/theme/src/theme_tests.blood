@@ -1,0 +1,94 @@
+namespace hoofy.theme
+
+test "hex rgb parsing and formatting" {
+    let c = parse_hex_rgb("#B84A27")
+    assert c == .Some(Rgb8.new(184u8, 74u8, 39u8))
+    if c is .Some(rgb) {
+        assert rgb.to_hex() == "#b84a27"
+    }
+    assert parse_hex_rgb("#fff") == .Some(Rgb8.new(255u8, 255u8, 255u8))
+    assert parse_hex_rgb("invalid") == .None
+}
+
+test "perceptual contrast selects dark ink on light accents like Omarchy Sumi" {
+    let sumi_accent = Rgb8.new(196u8, 208u8, 211u8) // #C4D0D3
+    let fg = contrast_fg(sumi_accent)
+    assert fg.r < 40u8 && fg.g < 40u8 && fg.b < 40u8
+
+    let terracotta = Rgb8.new(184u8, 74u8, 39u8) // #B84A27
+    let fg2 = contrast_fg(terracotta)
+    assert fg2.r > 230u8
+}
+
+test "omarchy colors.toml mapping matches Sumi palette accurately" {
+    let sumi_toml = r##"
+# Sumi · silver mint, steel blue and cream
+mode = "dark"
+background = "#020202"
+lighter_background = "#101415"
+selection = "#2B3030"
+foreground = "#D5DAD9"
+muted = "#7F908C"
+accent = "#C4D0D3"
+green = "#A1CEBC"
+yellow = "#697D94"
+blue = "#9FB4C6"
+magenta = "#B5C8BD"
+"##
+    let t = from_omarchy_colors_toml("sumi", sumi_toml)
+    assert t.id == "omarchy"
+    assert t.name == "Omarchy (sumi)"
+    assert t.is_dark
+    assert t.source == .OmarchySync
+    assert t.bg == Rgb8.new(2u8, 2u8, 2u8)
+    assert t.text == Rgb8.new(213u8, 218u8, 217u8)
+    assert t.accent == Rgb8.new(196u8, 208u8, 211u8)
+    // Light accent gets dark readable foreground automatically
+    assert t.accent_fg.r < 40u8
+    assert t.hl_green == Rgb8.new(161u8, 206u8, 188u8)
+}
+
+test "omarchy snapshot loads cleanly from MemFs directory" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/omarchy/current/theme")?
+        std.sys.write_text("/omarchy/current/theme.name", "catppuccin-latte\n")?
+        std.sys.write_text("/omarchy/current/theme.generation", "42-1001\n")?
+        std.sys.write_text(
+            "/omarchy/current/theme/colors.toml",
+            "mode = \"light\"\nbackground = \"#EFF1F5\"\nforeground = \"#4C4F69\"\naccent = \"#1E66F5\"\n",
+        )?
+        let snap = load_omarchy_snapshot_from_dir("/omarchy/current")
+        assert snap.is_some()
+        if snap is .Some(s) {
+            assert s.theme_name == "catppuccin-latte"
+            assert s.generation == "42-1001"
+            assert !s.theme.is_dark
+            assert s.theme.bg == Rgb8.new(239u8, 241u8, 245u8)
+        }
+    }
+}
+
+test "user custom TOML theme overrides selected tokens cleanly" {
+    let custom = r##"
+name = "Café Editorial"
+mode = "light"
+bg = "#F5EFE6"
+text = "#261E18"
+accent = "#8B3A2B"
+"##
+    let t = parse_user_theme_toml("cafe", custom)?
+    assert t.name == "Café Editorial"
+    assert !t.is_dark
+    assert t.source == .UserToml
+    assert t.accent == Rgb8.new(139u8, 58u8, 43u8)
+}
+
+test "resolve_effective_theme switches Manga to OLED when auto-dark is enabled" {
+    let t = resolve_effective_theme("atelier-paper", .Manga, true, .None, [])
+    assert t.id == "atelier-oled"
+    assert t.is_dark
+
+    let t2 = resolve_effective_theme("atelier-paper", .Epub, true, .None, [])
+    assert t2.id == "atelier-paper"
+    assert !t2.is_dark
+}

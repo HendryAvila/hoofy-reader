@@ -1,0 +1,412 @@
+/// Domain types, content fingerprinting, reflow-safe locators, and reading profiles.
+namespace hoofy.core
+
+/// Supported document formats in Hoofy Reader.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum Format {
+    Pdf,
+    Epub,
+    Mobi,
+    Manga,
+}
+
+pub fn Format.as_str(f: Format) -> str {
+    match f {
+        .Pdf => "pdf"
+        .Epub => "epub"
+        .Mobi => "mobi"
+        .Manga => "manga"
+    }
+}
+
+pub fn Format.display_label(f: Format) -> str {
+    match f {
+        .Pdf => "PDF"
+        .Epub => "EPUB"
+        .Mobi => "MOBI"
+        .Manga => "MANGA"
+    }
+}
+
+pub fn Format.from_str(s: str) -> Option<Format> {
+    let lower = to_ascii_lower(s.trim())
+    if lower == "pdf" { return .Some(.Pdf) }
+    if lower == "epub" { return .Some(.Epub) }
+    if lower == "mobi" || lower == "prc" || lower == "azw" { return .Some(.Mobi) }
+    if lower == "manga" || lower == "cbz" || lower == "zip" { return .Some(.Manga) }
+    .None
+}
+
+/// Infer format from a file path extension (directories or .cbz/.zip map to Manga).
+pub fn Format.detect_from_path(path: str) -> Option<Format> {
+    let lower = to_ascii_lower(path.trim())
+    if lower.ends_with(".pdf") { return .Some(.Pdf) }
+    if lower.ends_with(".epub") { return .Some(.Epub) }
+    if lower.ends_with(".mobi") || lower.ends_with(".prc") || lower.ends_with(".azw") { return .Some(.Mobi) }
+    if lower.ends_with(".cbz") || lower.ends_with(".zip") { return .Some(.Manga) }
+    if lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".webp") {
+        return .Some(.Manga)
+    }
+    .None
+}
+
+/// Semantic highlight palette shared across PDF, EPUB, MOBI, and Manga.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum HighlightColor {
+    Yellow,
+    Blue,
+    Green,
+    Rose,
+}
+
+pub fn HighlightColor.as_str(c: HighlightColor) -> str {
+    match c {
+        .Yellow => "yellow"
+        .Blue => "blue"
+        .Green => "green"
+        .Rose => "rose"
+    }
+}
+
+pub fn HighlightColor.default_label(c: HighlightColor) -> str {
+    match c {
+        .Yellow => "Idea clave"
+        .Blue => "Definición"
+        .Green => "Cita"
+        .Rose => "Duda / Crítica"
+    }
+}
+
+pub fn HighlightColor.from_str(s: str) -> HighlightColor {
+    let lower = to_ascii_lower(s.trim())
+    if lower == "blue" { return .Blue }
+    if lower == "green" { return .Green }
+    if lower == "rose" || lower == "pink" || lower == "red" { return .Rose }
+    .Yellow
+}
+
+/// Page/viewport arrangement mode.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum LayoutMode {
+    Single,
+    Spread,
+    Scroll,
+    Webtoon,
+}
+
+pub fn LayoutMode.as_str(m: LayoutMode) -> str {
+    match m {
+        .Single => "single"
+        .Spread => "spread"
+        .Scroll => "scroll"
+        .Webtoon => "webtoon"
+    }
+}
+
+pub fn LayoutMode.from_str(s: str) -> LayoutMode {
+    let lower = to_ascii_lower(s.trim())
+    if lower == "spread" { return .Spread }
+    if lower == "scroll" { return .Scroll }
+    if lower == "webtoon" { return .Webtoon }
+    .Single
+}
+
+/// Reading progression direction (LTR for books/western comics, RTL for Japanese manga).
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ReadingDirection {
+    Ltr,
+    Rtl,
+}
+
+pub fn ReadingDirection.as_str(d: ReadingDirection) -> str {
+    match d {
+        .Ltr => "ltr"
+        .Rtl => "rtl"
+    }
+}
+
+pub fn ReadingDirection.from_str(s: str) -> ReadingDirection {
+    if to_ascii_lower(s.trim()) == "rtl" { .Rtl } else { .Ltr }
+}
+
+/// Normalized page rectangle in [0.0..1.0] coordinates, invariant to zoom and DPI.
+@derive(Copy, Eq, std.Json)
+pub struct NormRect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn NormRect.clamped(r: NormRect) -> NormRect {
+    let cx = std.num.clamp<f32>(r.x, 0.0, 1.0)
+    let cy = std.num.clamp<f32>(r.y, 0.0, 1.0)
+    let cw = std.num.clamp<f32>(r.w, 0.0, 1.0 - cx)
+    let ch = std.num.clamp<f32>(r.h, 0.0, 1.0 - cy)
+    NormRect { x: cx, y: cy, w: cw, h: ch }
+}
+
+pub fn NormRect.contains(r: NormRect, px: f32, py: f32) -> bool {
+    px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h
+}
+
+/// Canonical, reflow-safe anchor identifying an exact spot inside any supported document.
+@derive(Eq, std.Json)
+pub enum Anchor {
+    /// Fixed PDF text span (0-based page index, character range, and highlight boxes).
+    PdfText { page: u32, start_char: u32, end_char: u32, quads: Vec<NormRect> },
+    /// Pinned visual region on a fixed page (PDF diagram or Manga panel).
+    Region { page: u32, rect: NormRect },
+    /// Structural offset inside reflowable EPUB/MOBI content (survives font/window resize).
+    ReflowRange { spine_index: u32, block_index: u32, start_byte: u32, end_byte: u32 },
+    /// Standalone page or chapter bookmark/note spot.
+    BookmarkSpot { page: u32, spine_index: Option<u32>, progress_bp: u16 },
+}
+
+pub fn Anchor.page_index(a: Anchor) -> u32 {
+    match a {
+        .PdfText { page, .. } => page
+        .Region { page, .. } => page
+        .ReflowRange { spine_index, .. } => spine_index
+        .BookmarkSpot { page, .. } => page
+    }
+}
+
+/// Compact deterministic anchor identifier shown in notes and exports.
+pub fn Anchor.code(a: Anchor) -> str {
+    match a {
+        .PdfText { page, start_char, end_char, .. } => "pdf:p${page + 1u32}:${start_char}-${end_char}"
+        .Region { page, rect } => {
+            let rx = (std.num.clamp<f32>(rect.x, 0.0, 1.0) * 100.0).to_u64()
+            let ry = (std.num.clamp<f32>(rect.y, 0.0, 1.0) * 100.0).to_u64()
+            "region:p${page + 1u32}:${rx},${ry}"
+        }
+        .ReflowRange { spine_index, block_index, start_byte, end_byte } => {
+            "reflow:s${spine_index}:b${block_index}:${start_byte}..${end_byte}"
+        }
+        .BookmarkSpot { page, spine_index, progress_bp } => {
+            let pct = (progress_bp.to_u64()) / 100u64
+            match spine_index {
+                .Some(s) => "spot:s${s}:p${page + 1u32}:${pct}%"
+                .None => "spot:p${page + 1u32}:${pct}%"
+            }
+        }
+    }
+}
+
+pub fn Anchor.to_json(a: Anchor) -> str {
+    std.json.encode(a)
+}
+
+pub fn Anchor.from_json(raw: str) -> Anchor fails { std.json.Bad } {
+    std.json.decode<Anchor>(raw)?
+}
+
+/// Library book metadata keyed by BLAKE3 content fingerprint.
+@derive(Eq, std.Json)
+pub struct Book {
+    pub id: str
+    pub file_path: str
+    pub title: str
+    pub author: str
+    pub format: Format
+    pub total_units: u32 = 0u32
+    pub cover_key: str = ""
+    pub added_at: i64 = 0i64
+    pub last_opened_at: i64 = 0i64
+}
+
+/// Persisted reading position and per-book presentation overrides.
+@derive(Eq, std.Json)
+pub struct ReadingState {
+    pub book_id: str
+    pub anchor: Anchor
+    pub progress_bp: u16 = 0u16
+    pub zoom: f32 = 1.0
+    pub layout_mode: LayoutMode = .Single
+    pub direction: ReadingDirection = .Ltr
+    pub theme_override: Option<str> = .None
+    pub updated_at: i64 = 0i64
+}
+
+/// Highlight anchored to text or a visual region in a book.
+@derive(Eq, std.Json)
+pub struct Highlight {
+    pub id: str
+    pub book_id: str
+    pub anchor: Anchor
+    pub location_label: str
+    pub quote: str
+    pub color: HighlightColor = .Yellow
+    pub created_at: i64 = 0i64
+    pub updated_at: i64 = 0i64
+}
+
+/// User Markdown note anchored to an exact page/location (optionally tied to a highlight).
+@derive(Eq, std.Json)
+pub struct Note {
+    pub id: str
+    pub book_id: str
+    pub highlight_id: Option<str> = .None
+    pub anchor: Anchor
+    pub location_label: str
+    pub quote: Option<str> = .None
+    pub color: HighlightColor = .Yellow
+    pub title: str = ""
+    pub body_md: str = ""
+    pub tags: Vec<str> = []
+    pub created_at: i64 = 0i64
+    pub updated_at: i64 = 0i64
+}
+
+/// Bookmark pinned to a document location.
+@derive(Eq, std.Json)
+pub struct Bookmark {
+    pub id: str
+    pub book_id: str
+    pub anchor: Anchor
+    pub location_label: str
+    pub label: str = ""
+    pub created_at: i64 = 0i64
+}
+
+/// Malleable typography & visual reading settings.
+@derive(Copy, Eq, std.Json)
+pub enum ReadingFontFamily {
+    Serif,
+    Sans,
+    Mono,
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct TypographyPrefs {
+    pub font_family: ReadingFontFamily = .Serif
+    pub font_size: f32 = 17.5
+    pub line_height: f32 = 1.72
+    pub col_width: f32 = 840.0
+    pub pdf_dark_ink: bool = false
+}
+
+/// Adaptive reading profile automatically chosen per format (and user-overridable).
+@derive(Eq, std.Json)
+pub struct ReadingProfile {
+    pub layout_mode: LayoutMode
+    pub direction: ReadingDirection
+    pub prefer_dark_canvas: bool
+    pub show_marginalia: bool
+    pub typography: TypographyPrefs = TypographyPrefs {}
+}
+
+pub fn default_profile_for(fmt: Format) -> ReadingProfile {
+    match fmt {
+        .Pdf => ReadingProfile {
+            layout_mode: .Single
+            direction: .Ltr
+            prefer_dark_canvas: false
+            show_marginalia: true
+        }
+        .Epub | .Mobi => ReadingProfile {
+            layout_mode: .Scroll
+            direction: .Ltr
+            prefer_dark_canvas: false
+            show_marginalia: true
+        }
+        .Manga => ReadingProfile {
+            layout_mode: .Spread
+            direction: .Rtl
+            prefer_dark_canvas: true
+            show_marginalia: false
+        }
+    }
+}
+
+/// Encode bytes into lowercase hexadecimal.
+pub fn bytes_to_hex(bytes: [u8]) -> str {
+    let hex_digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(bytes.len() * 2u64)
+    for b in bytes {
+        let hi = (b >> 4u8).to_u64()
+        let lo = (b & 15u8).to_u64()
+        out.push_byte(hex_digits.byte(hi))
+        out.push_byte(hex_digits.byte(lo))
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Full BLAKE3 hex digest (64 hex chars) of an in-memory buffer.
+pub fn hash_bytes_hex(bytes: [u8]) -> str {
+    let digest = std.hash.blake3(bytes)
+    bytes_to_hex(digest)
+}
+
+/// Fast, move/rename-resilient BLAKE3 book fingerprint from file size + head + tail bytes.
+pub fn fingerprint_book(file_size: u64, head: [u8], tail: [u8]) -> str {
+    let h = std.hash.Blake3.new()
+    let sz_buf = std.bytes.Bytes.with_capacity(8u64)
+    sz_buf.push_u64_le(file_size)
+    h.update(sz_buf.view_of())
+    h.update(head)
+    h.update(tail)
+    let digest = h.finish()
+    bytes_to_hex(digest)
+}
+
+/// ASCII lowercase helper for extension/keyword matching.
+pub fn to_ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Join tags as comma-separated canonical string for SQLite storage.
+pub fn join_tags_csv(tags: [str]) -> str {
+    let clean: Vec<str> = []
+    for t in tags {
+        let trimmed = t.trim()
+        if !trimmed.is_empty() {
+            clean.push(trimmed)
+        }
+    }
+    std.text.join(clean, ",")
+}
+
+/// Split comma-separated tags from SQLite back into clean tags.
+pub fn split_tags_csv(csv: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if csv.trim().is_empty() { return out }
+    for part in csv.split(",") {
+        let t = part.trim()
+        if !t.is_empty() {
+            out.push(t)
+        }
+    }
+    out
+}
+
+/// Build a readable human location label for a fixed page (1-based display).
+pub fn format_page_location(page_zero_based: u32, total_pages: u32) -> str {
+    let p = page_zero_based + 1u32
+    if total_pages > 0u32 {
+        "Pág. ${p} / ${total_pages}"
+    } else {
+        "Pág. ${p}"
+    }
+}
+
+/// Build a readable location label for a reflowable chapter + percentage.
+pub fn format_reflow_location(chapter_title: str, spine_index: u32, progress_bp: u16) -> str {
+    let pct = progress_bp.to_u64() / 100u64
+    let clean = chapter_title.trim()
+    if clean.is_empty() {
+        "Cap. ${spine_index + 1u32} · ${pct}%"
+    } else {
+        "${clean} · ${pct}%"
+    }
+}

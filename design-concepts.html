@@ -1,0 +1,3292 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Hoofy Reader — Explorador de 5 Diseños Interactivos</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=Fraunces:ital,opsz,wght@0,9..144,400;0,9..144,600;1,9..144,400&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&family=Outfit:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Shippori+Mincho:wght@400;500;600;700&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&family=Space+Grotesk:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --studio-bg: #0c0d10;
+    --studio-surface: #15171c;
+    --studio-border: #262a33;
+    --studio-text: #eef0f4;
+    --studio-muted: #8c93a3;
+    --studio-accent: #e5a93c;
+
+    /* Highlight semantic palette */
+    --hl-yellow: rgba(245, 206, 66, 0.36);
+    --hl-yellow-solid: #e3b219;
+    --hl-blue: rgba(86, 168, 245, 0.30);
+    --hl-blue-solid: #3d8ce0;
+    --hl-green: rgba(94, 194, 132, 0.30);
+    --hl-green-solid: #3ea868;
+    --hl-rose: rgba(236, 108, 128, 0.30);
+    --hl-rose-solid: #d9526b;
+  }
+
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    background: var(--studio-bg);
+    color: var(--studio-text);
+    font-family: 'Plus Jakarta Sans', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* =========================================================
+     OUTER DESIGN SHOWCASE BAR (Switcher between the 5 designs)
+     ========================================================= */
+  .showcase-shell {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    width: 100vw;
+  }
+
+  .showcase-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 16px;
+    background: #0a0b0e;
+    border-bottom: 1px solid #222630;
+    flex-shrink: 0;
+    z-index: 900;
+    transition: margin-top 0.25s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s;
+  }
+  .showcase-shell.preview-fullscreen .showcase-bar {
+    display: none;
+  }
+
+  .showcase-brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .showcase-dot {
+    width: 10px; height: 10px; border-radius: 2px;
+    background: var(--studio-accent);
+    transform: rotate(45deg);
+  }
+  .showcase-brand h1 {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: #f4f5f7;
+  }
+  .showcase-brand span {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 11px;
+    color: #7c8394;
+    padding: 2px 6px;
+    border: 1px solid #242934;
+    border-radius: 4px;
+  }
+
+  .design-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .design-tab {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 12px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: #9ba3b4;
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: all 0.16s ease;
+  }
+  .design-tab:hover {
+    background: #171a21;
+    color: #eef0f4;
+  }
+  .design-tab.active {
+    background: #1c202a;
+    border-color: #363d4e;
+    color: #ffffff;
+    font-weight: 600;
+  }
+  .design-swatch {
+    width: 12px; height: 12px; border-radius: 3px;
+    border: 1px solid rgba(255,255,255,0.22);
+    flex-shrink: 0;
+  }
+  .design-num {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    opacity: 0.55;
+  }
+
+  .showcase-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .showcase-btn {
+    padding: 6px 10px;
+    border-radius: 6px;
+    border: 1px solid #2a2f3c;
+    background: #14171e;
+    color: #cfd5e2;
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    transition: all 0.15s;
+  }
+  .showcase-btn:hover { background: #1e232e; color: #fff; border-color: #3c4354; }
+  .showcase-btn.primary {
+    background: #e5a93c;
+    color: #14120d;
+    border-color: #e5a93c;
+    font-weight: 700;
+  }
+  .showcase-btn.primary:hover { background: #f0ba52; }
+
+  .showcase-info-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 6px 16px;
+    background: #111318;
+    border-bottom: 1px solid #1e222b;
+    font-size: 12px;
+    color: #9ba3b4;
+    flex-shrink: 0;
+  }
+  .showcase-shell.preview-fullscreen .showcase-info-strip { display: none; }
+  .showcase-info-strip strong { color: #f1f3f7; font-weight: 600; }
+  .showcase-hints {
+    display: flex; align-items: center; gap: 12px;
+    font-family: 'JetBrains Mono', monospace; font-size: 10.5px; color: #7a8191;
+    flex-shrink: 0;
+  }
+  .kbd {
+    display: inline-block;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid #303645;
+    background: #1a1e27;
+    color: #cbd2e0;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+  }
+
+  .exit-fs-pill {
+    display: none;
+    position: fixed;
+    top: 10px;
+    right: 12px;
+    z-index: 999;
+    padding: 6px 12px;
+    border-radius: 999px;
+    background: rgba(12, 14, 18, 0.88);
+    color: #fff;
+    border: 1px solid rgba(255,255,255,0.18);
+    font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+  }
+  .showcase-shell.preview-fullscreen .exit-fs-pill { display: inline-flex; align-items: center; gap: 6px; }
+
+  /* =========================================================
+     APP STAGE CONTAINER (Houses the active design)
+     ========================================================= */
+  .stage-wrap {
+    flex: 1;
+    min-height: 0;
+    padding: 14px;
+    background: #0b0c0f;
+    display: flex;
+    transition: padding 0.25s ease;
+  }
+  .showcase-shell.preview-fullscreen .stage-wrap {
+    padding: 0;
+  }
+
+  #app-root {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-ui);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+    transition: background 0.28s ease, color 0.28s ease, border-radius 0.25s ease;
+  }
+  .showcase-shell.preview-fullscreen #app-root {
+    border-radius: 0;
+    border: none;
+  }
+
+  /* =========================================================
+     DESIGN 1: ATELIER EDITORIAL (Warm Literary Paper & Marginalia)
+     ========================================================= */
+  #app-root[data-design="atelier"] {
+    --bg: #f6f2e9;
+    --bg-elev: #fbf9f4;
+    --bg-subtle: #ede7da;
+    --bg-hover: #e5decb;
+    --sheet-bg: #fcfaf5;
+    --border: #dfd6c3;
+    --border-strong: #c8bca4;
+    --text: #1f1c18;
+    --text-muted: #6c6457;
+    --text-faint: #988e7e;
+    --accent: #b84a27;
+    --accent-soft: rgba(184, 74, 39, 0.11);
+    --accent-fg: #ffffff;
+    --font-display: 'Newsreader', Georgia, serif;
+    --font-reading: 'Newsreader', Georgia, serif;
+    --font-ui: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --radius-sm: 4px;
+    --radius-md: 8px;
+    --radius-lg: 12px;
+    --shadow-card: 0 2px 10px rgba(55, 41, 20, 0.06);
+    --shadow-float: 0 12px 32px rgba(42, 30, 14, 0.15);
+  }
+  #app-root[data-design="atelier"][data-format="manga"] {
+    --bg: #1a1816;
+    --bg-elev: #23201d;
+    --bg-subtle: #2a2622;
+    --bg-hover: #35302a;
+    --sheet-bg: #151311;
+    --border: #332e28;
+    --border-strong: #4a4239;
+    --text: #f0eadf;
+    --text-muted: #a69c8e;
+    --text-faint: #756c60;
+    --accent: #d96b43;
+    --accent-soft: rgba(217, 107, 67, 0.16);
+  }
+
+  /* =========================================================
+     DESIGN 2: OBSIDIAN STUDIO (Precision Dark Tiling Workbench)
+     ========================================================= */
+  #app-root[data-design="obsidian"] {
+    --bg: #0d0f12;
+    --bg-elev: #14171d;
+    --bg-subtle: #1a1e26;
+    --bg-hover: #222733;
+    --sheet-bg: #12151b;
+    --border: #232833;
+    --border-strong: #343b4b;
+    --text: #eceef2;
+    --text-muted: #8b94a6;
+    --text-faint: #596173;
+    --accent: #e5a93c;
+    --accent-soft: rgba(229, 169, 60, 0.14);
+    --accent-fg: #14110b;
+    --font-display: 'Space Grotesk', system-ui, sans-serif;
+    --font-reading: 'Source Serif 4', Georgia, serif;
+    --font-ui: 'Space Grotesk', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --radius-sm: 4px;
+    --radius-md: 6px;
+    --radius-lg: 8px;
+    --shadow-card: 0 1px 0 rgba(255,255,255,0.03) inset;
+    --shadow-float: 0 18px 48px rgba(0, 0, 0, 0.65);
+  }
+
+  /* =========================================================
+     DESIGN 3: KAMI ZEN GALLERY (Japanese Washi & Floating Islands)
+     ========================================================= */
+  #app-root[data-design="kami"] {
+    --bg: #efece4;
+    --bg-elev: rgba(250, 248, 243, 0.94);
+    --bg-subtle: #e5e0d5;
+    --bg-hover: #dcd6c8;
+    --sheet-bg: #f6f3ec;
+    --border: #dad4c7;
+    --border-strong: #bdb6a7;
+    --text: #1c1b18;
+    --text-muted: #6e6a61;
+    --text-faint: #9b9589;
+    --accent: #c93b2b;
+    --accent-soft: rgba(201, 59, 43, 0.10);
+    --accent-fg: #ffffff;
+    --font-display: 'Shippori Mincho', Georgia, serif;
+    --font-reading: 'Shippori Mincho', Georgia, serif;
+    --font-ui: 'DM Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --radius-sm: 6px;
+    --radius-md: 12px;
+    --radius-lg: 999px;
+    --shadow-card: 0 6px 24px rgba(24, 22, 16, 0.07);
+    --shadow-float: 0 16px 46px rgba(20, 18, 14, 0.16);
+  }
+  #app-root[data-design="kami"][data-format="manga"] {
+    --bg: #0f0f0e;
+    --bg-elev: rgba(24, 24, 22, 0.92);
+    --bg-subtle: #1b1b19;
+    --bg-hover: #262623;
+    --sheet-bg: #0a0a09;
+    --border: #2a2a26;
+    --border-strong: #40403a;
+    --text: #f0eee8;
+    --text-muted: #98958c;
+    --text-faint: #626058;
+    --accent: #e04a38;
+    --accent-soft: rgba(224, 74, 56, 0.16);
+  }
+
+  /* =========================================================
+     DESIGN 4: SWISS FOLIO (International Typographic Grid & Cards)
+     ========================================================= */
+  #app-root[data-design="swiss"] {
+    --bg: #f3f3ee;
+    --bg-elev: #f9f9f6;
+    --bg-subtle: #e7e7e0;
+    --bg-hover: #dcdcd3;
+    --sheet-bg: #ffffff;
+    --border: #1b1b19;
+    --border-strong: #111111;
+    --text: #111111;
+    --text-muted: #52524e;
+    --text-faint: #84847e;
+    --accent: #e84c1e;
+    --accent-soft: rgba(232, 76, 30, 0.11);
+    --accent-fg: #ffffff;
+    --font-display: 'Archivo', sans-serif;
+    --font-reading: 'Newsreader', Georgia, serif;
+    --font-ui: 'Archivo', sans-serif;
+    --font-mono: 'Space Mono', monospace;
+    --radius-sm: 0px;
+    --radius-md: 2px;
+    --radius-lg: 2px;
+    --shadow-card: none;
+    --shadow-float: 6px 6px 0px #111111;
+  }
+  #app-root[data-design="swiss"][data-format="manga"] {
+    --bg: #151513;
+    --bg-elev: #1d1d1a;
+    --bg-subtle: #252521;
+    --bg-hover: #2f2f2a;
+    --sheet-bg: #11110f;
+    --border: #3d3d37;
+    --border-strong: #e84c1e;
+    --text: #f3f3ee;
+    --text-muted: #a1a198;
+    --text-faint: #6e6e67;
+  }
+
+  /* =========================================================
+     DESIGN 5: NOCTURNE ARCHIVE (Candlelit Walnut & Cozy Journal)
+     ========================================================= */
+  #app-root[data-design="nocturne"] {
+    --bg: #14110f;
+    --bg-elev: #1d1916;
+    --bg-subtle: #26201c;
+    --bg-hover: #302823;
+    --sheet-bg: #1c1815;
+    --border: #322a24;
+    --border-strong: #473c33;
+    --text: #e9e1d5;
+    --text-muted: #a59887;
+    --text-faint: #6f6457;
+    --accent: #d4a359;
+    --accent-soft: rgba(212, 163, 89, 0.14);
+    --accent-fg: #17130e;
+    --sage: #7fa68a;
+    --font-display: 'Fraunces', Georgia, serif;
+    --font-reading: 'Source Serif 4', Georgia, serif;
+    --font-ui: 'Outfit', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+    --radius-sm: 8px;
+    --radius-md: 14px;
+    --radius-lg: 20px;
+    --shadow-card: 0 8px 28px rgba(0, 0, 0, 0.35);
+    --shadow-float: 0 20px 52px rgba(0, 0, 0, 0.6);
+  }
+
+  /* =========================================================
+     SHARED ATOMIC COMPONENTS (Styled via Design Tokens + Rules)
+     ========================================================= */
+  button { font-family: inherit; }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background 0.14s, border-color 0.14s, transform 0.12s, color 0.14s;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+  .btn:active { transform: scale(0.98); }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--text-muted); }
+  .btn.ghost:hover { background: var(--bg-subtle); color: var(--text); }
+  .btn.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .btn.accent {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+    font-weight: 600;
+  }
+  .btn.accent:hover { filter: brightness(1.08); }
+  .btn.icon-only { padding: 6px 7px; }
+
+  .pill-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
+  }
+  .pill-badge.accent {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: transparent;
+  }
+
+  /* =========================================================
+     TOP CHROME VARIATIONS PER DESIGN
+     ========================================================= */
+  .app-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    background: var(--bg-elev);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    z-index: 40;
+    transition: all 0.22s ease;
+  }
+
+  #app-root.zen-mode .app-topbar,
+  #app-root.zen-mode .obsidian-tabs,
+  #app-root.zen-mode .obsidian-rail,
+  #app-root.zen-mode .obsidian-statusbar,
+  #app-root.zen-mode .left-panel,
+  #app-root.zen-mode .right-panel {
+    display: none !important;
+  }
+
+  /* Design 1 Atelier: refined centered editorial masthead */
+  #app-root[data-design="atelier"] .app-topbar {
+    padding: 11px 22px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+  }
+  #app-root[data-design="atelier"] .topbar-center-title {
+    font-family: var(--font-display);
+    font-style: italic;
+    font-size: 15.5px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+  }
+
+  /* Design 2 Obsidian: Tab bar + compact workbench header */
+  .obsidian-tabs {
+    display: none;
+    align-items: center;
+    gap: 2px;
+    padding: 6px 10px 0 56px;
+    background: #0a0c0f;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  #app-root[data-design="obsidian"] .obsidian-tabs { display: flex; }
+  #app-root[data-design="obsidian"] .app-topbar {
+    padding: 7px 14px;
+    background: #11141a;
+  }
+  .doc-tab {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 12px;
+    font-size: 12px;
+    color: var(--text-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-bottom: none;
+    border-radius: 6px 6px 0 0;
+    cursor: pointer;
+    position: relative;
+    bottom: -1px;
+  }
+  .doc-tab:hover { color: var(--text); background: #13171e; }
+  .doc-tab.active {
+    background: #11141a;
+    color: var(--text);
+    border-color: var(--border);
+    border-bottom-color: #11141a;
+    font-weight: 600;
+  }
+  .doc-tab .fmt-dot { width: 7px; height: 7px; border-radius: 50%; }
+
+  /* Design 3 Kami: NO permanent topbar — whisper-quiet floating corner badge */
+  #app-root[data-design="kami"] .app-topbar { display: none; }
+  .kami-whisper-header {
+    display: none;
+    position: absolute;
+    top: 14px;
+    left: 20px;
+    right: 20px;
+    justify-content: space-between;
+    align-items: center;
+    pointer-events: none;
+    z-index: 45;
+  }
+  #app-root[data-design="kami"] .kami-whisper-header { display: flex; }
+  .kami-whisper-pill {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-card);
+    font-size: 12px;
+    backdrop-filter: blur(10px);
+  }
+  .kami-hanko {
+    width: 18px; height: 18px;
+    border-radius: 3px;
+    background: var(--accent);
+    color: #fff;
+    font-family: var(--font-display);
+    font-size: 10px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Design 4 Swiss Folio: architectural 4-cell grid header */
+  #app-root[data-design="swiss"] .app-topbar {
+    padding: 0;
+    gap: 0;
+    background: var(--bg-elev);
+    border-bottom: 1.5px solid var(--border);
+  }
+  #app-root[data-design="swiss"] .topbar-group {
+    padding: 10px 14px;
+    border-right: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 100%;
+  }
+  #app-root[data-design="swiss"] .topbar-group:last-child { border-right: none; }
+  #app-root[data-design="swiss"] .topbar-center-title {
+    font-family: var(--font-display);
+    text-transform: uppercase;
+    font-weight: 800;
+    font-size: 12.5px;
+    letter-spacing: 0.06em;
+  }
+
+  /* Design 5 Nocturne: floating capsule header inside dark surround */
+  #app-root[data-design="nocturne"] .app-topbar {
+    margin: 12px 16px 0;
+    padding: 8px 14px;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--bg-elev);
+    box-shadow: 0 6px 20px rgba(0,0,0,0.28);
+  }
+  #app-root[data-design="nocturne"] .topbar-center-title {
+    font-family: var(--font-display);
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .topbar-group { display: flex; align-items: center; gap: 8px; }
+  .topbar-center {
+    display: flex; align-items: center; gap: 10px; min-width: 0;
+  }
+  .topbar-center-title {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: 13.5px; font-weight: 600;
+  }
+
+  /* =========================================================
+     MAIN BODY LAYOUT (Adapts structurally per design!)
+     ========================================================= */
+  .app-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    position: relative;
+    overflow: hidden;
+  }
+
+  /* Obsidian Far-Left 48px Activity Rail */
+  .obsidian-rail {
+    display: none;
+    width: 48px;
+    flex-shrink: 0;
+    background: #0a0c0f;
+    border-right: 1px solid var(--border);
+    flex-direction: column;
+    align-items: center;
+    padding: 10px 0;
+    gap: 8px;
+    z-index: 35;
+  }
+  #app-root[data-design="obsidian"] .obsidian-rail { display: flex; }
+  .rail-btn {
+    width: 34px; height: 34px;
+    border-radius: 6px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    display: flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    transition: all 0.14s;
+    position: relative;
+  }
+  .rail-btn:hover { background: var(--bg-subtle); color: var(--text); }
+  .rail-btn.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    border-color: rgba(229, 169, 60, 0.35);
+  }
+  .rail-spacer { flex: 1; }
+
+  /* Left Panel (TOC / Atlas / Bookmarks) */
+  .left-panel {
+    width: 255px;
+    flex-shrink: 0;
+    background: var(--bg-elev);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s;
+  }
+  .left-panel.collapsed { width: 0; border-right: none; opacity: 0; pointer-events: none; }
+
+  /* Kami turns Left & Right panels into floating slide-over sheets! */
+  #app-root[data-design="kami"] .left-panel {
+    position: absolute;
+    top: 58px; bottom: 82px; left: 18px;
+    width: 280px;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: var(--shadow-float);
+    z-index: 55;
+    backdrop-filter: blur(14px);
+  }
+  #app-root[data-design="kami"] .left-panel.collapsed {
+    transform: translateX(-320px);
+    width: 280px;
+  }
+
+  #app-root[data-design="nocturne"] .left-panel {
+    margin: 12px 0 12px 16px;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+  }
+  #app-root[data-design="nocturne"] .left-panel.collapsed { margin: 0; }
+
+  #app-root[data-design="swiss"] .left-panel {
+    width: 260px;
+    border-right: 1.5px solid var(--border);
+  }
+
+  .panel-head {
+    padding: 13px 15px 10px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .panel-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+  }
+  .panel-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 12px 14px;
+  }
+
+  /* Swiss Atlas Big Counter Block */
+  .swiss-atlas-hero {
+    display: none;
+    padding: 14px;
+    border-bottom: 1.5px solid var(--border);
+    background: var(--bg-subtle);
+  }
+  #app-root[data-design="swiss"] .swiss-atlas-hero { display: block; }
+  .swiss-big-num {
+    font-family: var(--font-mono);
+    font-size: 44px;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -0.04em;
+    color: var(--text);
+  }
+  .swiss-big-sub {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-muted);
+    margin-top: 6px;
+    display: flex;
+    justify-content: space-between;
+  }
+
+  .toc-item {
+    width: 100%;
+    text-align: left;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    cursor: pointer;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 3px;
+    transition: all 0.14s;
+  }
+  .toc-item:hover { background: var(--bg-subtle); color: var(--text); }
+  .toc-item.active {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .toc-loc {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    opacity: 0.7;
+    flex-shrink: 0;
+  }
+
+  /* Center Viewport */
+  .center-stage {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  .reader-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 30px 32px 96px;
+    scroll-behavior: smooth;
+    position: relative;
+  }
+
+  #app-root[data-design="kami"] .reader-scroll {
+    padding: 66px 32px 110px;
+  }
+  #app-root[data-design="nocturne"] .reader-scroll {
+    padding: 18px 24px 80px;
+  }
+  #app-root[data-design="swiss"] .reader-scroll {
+    padding: 24px 28px 80px;
+  }
+
+  /* Reading Sheet & Atelier Marginalia Grid */
+  .reading-layout {
+    margin: 0 auto;
+    display: flex;
+    justify-content: center;
+    gap: 28px;
+    max-width: 1040px;
+    align-items: flex-start;
+  }
+  .reading-sheet {
+    width: 100%;
+    max-width: var(--reading-width, 690px);
+    background: var(--sheet-bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 46px 52px;
+    box-shadow: var(--shadow-card);
+    position: relative;
+    transition: max-width 0.2s ease, background 0.25s ease;
+  }
+
+  #app-root[data-design="atelier"] .reading-sheet {
+    border: 1px solid var(--border);
+    box-shadow: 0 2px 18px rgba(72, 52, 24, 0.06);
+  }
+  #app-root[data-design="kami"] .reading-sheet {
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    padding: 16px 24px;
+  }
+  #app-root[data-design="swiss"] .reading-sheet {
+    border: 1.5px solid var(--border);
+    padding: 40px 46px;
+  }
+  #app-root[data-design="nocturne"] .reading-sheet {
+    border-radius: 18px;
+    border: 1px solid var(--border);
+    box-shadow: 0 18px 46px rgba(0,0,0,0.45);
+    padding: 48px 54px;
+  }
+
+  /* Atelier Exclusive: True Inline Marginalia Column */
+  .marginalia-col {
+    display: none;
+    width: 230px;
+    flex-shrink: 0;
+    padding-top: 26px;
+    flex-direction: column;
+    gap: 14px;
+  }
+  #app-root[data-design="atelier"] .marginalia-col.has-notes { display: flex; }
+  .margin-note-card {
+    padding: 10px 12px;
+    border-left: 3px solid var(--accent);
+    background: var(--bg-elev);
+    border-radius: 0 6px 6px 0;
+    border-top: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    cursor: pointer;
+    transition: transform 0.14s, box-shadow 0.14s;
+  }
+  .margin-note-card:hover { transform: translateX(2px); box-shadow: var(--shadow-card); }
+  .margin-note-loc {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-faint);
+    margin-bottom: 4px;
+  }
+  .margin-note-body {
+    font-size: 12px;
+    line-height: 1.48;
+    color: var(--text-muted);
+  }
+
+  /* Typography inside Reading Sheet */
+  .doc-kicker {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--text-faint);
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .doc-chapter-title {
+    font-family: var(--font-display);
+    font-size: 28px;
+    font-weight: 600;
+    line-height: 1.2;
+    margin-bottom: 24px;
+    color: var(--text);
+  }
+  .doc-prose {
+    font-family: var(--reading-font, var(--font-reading));
+    font-size: var(--reading-size, 17.5px);
+    line-height: var(--reading-lh, 1.75);
+    color: var(--text);
+  }
+  .doc-prose p {
+    margin-bottom: 1.15em;
+    cursor: text;
+    position: relative;
+  }
+  .doc-prose h3 {
+    font-family: var(--font-display);
+    font-size: 1.15em;
+    font-weight: 600;
+    margin: 1.4em 0 0.6em;
+    color: var(--text);
+  }
+  .doc-prose blockquote {
+    border-left: 2.5px solid var(--accent);
+    padding: 6px 0 6px 16px;
+    margin: 1.2em 0;
+    color: var(--text-muted);
+    font-style: italic;
+  }
+
+  /* Interactive Highlight Spans */
+  .hl-span {
+    padding: 1px 2px;
+    border-radius: 3px;
+    cursor: pointer;
+    transition: filter 0.15s, box-shadow 0.25s;
+  }
+  .hl-span[data-color="yellow"] { background: var(--hl-yellow); border-bottom: 2px solid var(--hl-yellow-solid); }
+  .hl-span[data-color="blue"] { background: var(--hl-blue); border-bottom: 2px solid var(--hl-blue-solid); }
+  .hl-span[data-color="green"] { background: var(--hl-green); border-bottom: 2px solid var(--hl-green-solid); }
+  .hl-span[data-color="rose"] { background: var(--hl-rose); border-bottom: 2px solid var(--hl-rose-solid); }
+  .hl-span:hover { filter: brightness(1.06); }
+
+  @keyframes anchorPulse {
+    0% { box-shadow: 0 0 0 0 var(--accent); }
+    45% { box-shadow: 0 0 0 10px rgba(229, 169, 60, 0); }
+    100% { box-shadow: 0 0 0 0 rgba(229, 169, 60, 0); }
+  }
+  .anchor-pulse {
+    animation: anchorPulse 0.9s ease-out 2;
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  /* PDF Diagram Box inside PDF mock */
+  .pdf-figure {
+    margin: 22px 0;
+    padding: 16px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-subtle);
+  }
+  .pdf-figure-cap {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    margin-top: 10px;
+  }
+
+  /* PDF Dark-Ink Adaptive Filter */
+  .reading-sheet.pdf-invert {
+    filter: invert(0.91) hue-rotate(180deg) sepia(0.08);
+  }
+
+  /* =========================================================
+     MANGA VIEWPORT (Single / Spread / Webtoon + Panel Pins)
+     ========================================================= */
+  .manga-stage {
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    width: 100%;
+    max-width: 1080px;
+  }
+  .manga-toolbar-inline {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    padding: 7px 12px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+  }
+  .manga-spread-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .manga-spread-row.rtl { flex-direction: row-reverse; }
+  .manga-spread-row.webtoon { flex-direction: column; gap: 18px; max-width: 640px; }
+
+  .manga-page-frame {
+    position: relative;
+    background: #ffffff;
+    border: 2px solid #161616;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    overflow: hidden;
+    flex: 1;
+    max-width: 470px;
+    aspect-ratio: 0.707;
+    cursor: crosshair;
+  }
+  .manga-spread-row.single .manga-page-frame { max-width: 560px; }
+  .manga-spread-row.webtoon .manga-page-frame { max-width: 580px; width: 100%; }
+  .manga-page-frame svg { width: 100%; height: 100%; display: block; }
+
+  .manga-pin {
+    position: absolute;
+    border: 2px solid var(--accent);
+    background: rgba(229, 169, 60, 0.16);
+    border-radius: 4px;
+    cursor: pointer;
+    transition: transform 0.15s, background 0.15s;
+  }
+  .manga-pin:hover { background: rgba(229, 169, 60, 0.28); transform: scale(1.01); }
+  .manga-pin-tag {
+    position: absolute;
+    top: -11px; left: 6px;
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 3px;
+    white-space: nowrap;
+  }
+
+  /* =========================================================
+     RIGHT PANEL (Notes, Highlights, Live Markdown Editor)
+     ========================================================= */
+  .right-panel {
+    width: 345px;
+    flex-shrink: 0;
+    background: var(--bg-elev);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s;
+  }
+  .right-panel.collapsed { width: 0; border-left: none; opacity: 0; pointer-events: none; }
+
+  /* Kami Floating Slide-over Sheet on Right */
+  #app-root[data-design="kami"] .right-panel {
+    position: absolute;
+    top: 58px; bottom: 82px; right: 18px;
+    width: 350px;
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    box-shadow: var(--shadow-float);
+    z-index: 55;
+    backdrop-filter: blur(14px);
+  }
+  #app-root[data-design="kami"] .right-panel.collapsed {
+    transform: translateX(390px);
+    width: 350px;
+  }
+
+  #app-root[data-design="nocturne"] .right-panel {
+    margin: 12px 16px 12px 0;
+    border-radius: 16px;
+    border: 1px solid var(--border);
+    width: 355px;
+  }
+  #app-root[data-design="nocturne"] .right-panel.collapsed { margin: 0; }
+
+  #app-root[data-design="swiss"] .right-panel {
+    width: 340px;
+    border-left: 1.5px solid var(--border);
+  }
+
+  .notes-filters {
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .color-dots { display: flex; align-items: center; gap: 6px; }
+  .color-dot {
+    width: 16px; height: 16px; border-radius: 50%;
+    border: 2px solid transparent;
+    cursor: pointer;
+    transition: transform 0.14s, border-color 0.14s;
+  }
+  .color-dot:hover { transform: scale(1.14); }
+  .color-dot.active { border-color: var(--text); transform: scale(1.12); }
+  .color-dot[data-c="all"] { background: conic-gradient(var(--hl-yellow-solid), var(--hl-blue-solid), var(--hl-green-solid), var(--hl-rose-solid)); }
+  .color-dot[data-c="yellow"] { background: var(--hl-yellow-solid); }
+  .color-dot[data-c="blue"] { background: var(--hl-blue-solid); }
+  .color-dot[data-c="green"] { background: var(--hl-green-solid); }
+  .color-dot[data-c="rose"] { background: var(--hl-rose-solid); }
+
+  .note-card {
+    padding: 12px 13px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--sheet-bg);
+    margin-bottom: 10px;
+    position: relative;
+    transition: border-color 0.14s, transform 0.14s;
+  }
+  .note-card:hover { border-color: var(--border-strong); }
+  .note-card[data-color="yellow"] { border-left: 3.5px solid var(--hl-yellow-solid); }
+  .note-card[data-color="blue"] { border-left: 3.5px solid var(--hl-blue-solid); }
+  .note-card[data-color="green"] { border-left: 3.5px solid var(--hl-green-solid); }
+  .note-card[data-color="rose"] { border-left: 3.5px solid var(--hl-rose-solid); }
+
+  /* Swiss Zettelkasten Card Styling */
+  #app-root[data-design="swiss"] .note-card {
+    border: 1.5px solid var(--border);
+    border-left-width: 5px;
+    border-radius: 0;
+  }
+
+  .note-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin-bottom: 7px;
+  }
+  .note-loc-btn {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: none;
+    padding: 2px 7px;
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .note-loc-btn:hover { filter: brightness(1.1); }
+  .note-quote {
+    font-family: var(--font-reading);
+    font-style: italic;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-muted);
+    padding-left: 9px;
+    border-left: 2px solid var(--border-strong);
+    margin-bottom: 8px;
+  }
+  .note-editor-area {
+    width: 100%;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font-family: var(--font-ui);
+    font-size: 12.5px;
+    line-height: 1.5;
+    resize: none;
+    padding: 4px 5px;
+    outline: none;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .note-editor-area:focus {
+    background: var(--bg-subtle);
+    border-color: var(--accent);
+  }
+  .note-tags {
+    display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px;
+  }
+  .note-tag {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-faint);
+    background: var(--bg-subtle);
+    padding: 1px 6px;
+    border-radius: var(--radius-sm);
+  }
+
+  .quick-note-box {
+    padding: 12px 14px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-elev);
+    flex-shrink: 0;
+  }
+  .quick-note-input {
+    width: 100%;
+    min-height: 58px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--sheet-bg);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12.5px;
+    line-height: 1.45;
+    resize: none;
+    outline: none;
+    margin-bottom: 8px;
+  }
+  .quick-note-input:focus { border-color: var(--accent); }
+
+  /* =========================================================
+     FLOATING BOTTOM DOCK (Kami Primary Nav + Light Scrubber in Others)
+     ========================================================= */
+  .bottom-scrubber-bar {
+    position: absolute;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-float);
+    z-index: 50;
+    backdrop-filter: blur(12px);
+    max-width: 92%;
+  }
+  #app-root[data-design="swiss"] .bottom-scrubber-bar {
+    border-radius: 0;
+    border: 1.5px solid var(--border);
+    box-shadow: 4px 4px 0 var(--border);
+  }
+  #app-root[data-design="obsidian"] .bottom-scrubber-bar {
+    display: none;
+  }
+  .scrubber-range {
+    width: 150px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+  .kami-only { display: none; }
+  #app-root[data-design="kami"] .kami-only { display: inline-flex; }
+
+  /* Obsidian Bottom Status Bar */
+  .obsidian-statusbar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    padding: 5px 14px;
+    background: #0a0c0f;
+    border-top: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    flex-shrink: 0;
+  }
+  #app-root[data-design="obsidian"] .obsidian-statusbar { display: flex; }
+
+  /* =========================================================
+     LIBRARY VIEW (Curated SVG Illustrated Covers)
+     ========================================================= */
+  .library-view {
+    flex: 1;
+    overflow-y: auto;
+    padding: 30px 38px 80px;
+  }
+  .library-hero {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 28px;
+    padding-bottom: 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  .library-hero h2 {
+    font-family: var(--font-display);
+    font-size: 30px;
+    font-weight: 600;
+    line-height: 1.1;
+  }
+  .library-hero p {
+    font-size: 13px;
+    color: var(--text-muted);
+    margin-top: 5px;
+  }
+  .library-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+    gap: 22px;
+  }
+  #app-root[data-design="swiss"] .library-grid {
+    gap: 0;
+    border-top: 1.5px solid var(--border);
+    border-left: 1.5px solid var(--border);
+  }
+  .book-card {
+    background: var(--bg-elev);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    padding: 13px;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+  }
+  .book-card:hover {
+    transform: translateY(-3px);
+    border-color: var(--accent);
+    box-shadow: var(--shadow-card);
+  }
+  #app-root[data-design="swiss"] .book-card {
+    border-radius: 0;
+    border: none;
+    border-right: 1.5px solid var(--border);
+    border-bottom: 1.5px solid var(--border);
+  }
+  #app-root[data-design="swiss"] .book-card:hover {
+    transform: none;
+    background: var(--bg-subtle);
+  }
+  .book-cover-wrap {
+    width: 100%;
+    aspect-ratio: 0.72;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    position: relative;
+    border: 1px solid rgba(0,0,0,0.14);
+  }
+  .book-cover-wrap svg { width: 100%; height: 100%; display: block; }
+  .book-title {
+    font-family: var(--font-display);
+    font-size: 14.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--text);
+  }
+  .book-author {
+    font-size: 12px;
+    color: var(--text-muted);
+  }
+  .book-meta-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--text-faint);
+  }
+  .progress-track {
+    height: 4px;
+    border-radius: 99px;
+    background: var(--bg-subtle);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: var(--accent);
+    border-radius: 99px;
+  }
+
+  /* =========================================================
+     FLOATING SELECTION TOOLBAR (Left-click / Drag Highlighting)
+     ========================================================= */
+  .sel-toolbar {
+    display: none;
+    position: fixed;
+    z-index: 950;
+    padding: 6px 8px;
+    border-radius: 10px;
+    background: #16181e;
+    color: #f3f5f8;
+    border: 1px solid #323846;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    align-items: center;
+    gap: 6px;
+    animation: popIn 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .sel-toolbar.visible { display: flex; }
+  @keyframes popIn {
+    from { opacity: 0; transform: translateY(6px) scale(0.96); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  .sel-swatch {
+    width: 20px; height: 20px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,0.22);
+    cursor: pointer;
+    transition: transform 0.12s;
+  }
+  .sel-swatch:hover { transform: scale(1.18); border-color: #fff; }
+  .sel-sep { width: 1px; height: 18px; background: #313745; margin: 0 2px; }
+  .sel-act {
+    padding: 4px 8px; border-radius: 6px; border: none;
+    background: transparent; color: #eef0f5; font-size: 11.5px; font-weight: 500;
+    cursor: pointer;
+  }
+  .sel-act:hover { background: #262b38; }
+
+  /* =========================================================
+     APPEARANCE / MALLEABILITY POPOVER
+     ========================================================= */
+  .popover {
+    display: none;
+    position: absolute;
+    top: 56px;
+    right: 18px;
+    width: 300px;
+    padding: 16px;
+    border-radius: var(--radius-md);
+    background: var(--bg-elev);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-float);
+    z-index: 80;
+  }
+  .popover.open { display: block; animation: popIn 0.15s ease; }
+  .pop-row { margin-bottom: 13px; }
+  .pop-row:last-child { margin-bottom: 0; }
+  .pop-label {
+    display: flex; justify-content: space-between;
+    font-size: 11.5px; font-weight: 600; color: var(--text-muted);
+    margin-bottom: 6px;
+  }
+  .seg-group {
+    display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px;
+  }
+  .seg-btn {
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--bg-subtle);
+    color: var(--text-muted);
+    font-size: 11.5px;
+    cursor: pointer;
+  }
+  .seg-btn.active {
+    background: var(--accent);
+    color: var(--accent-fg);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+
+  /* =========================================================
+     MODALS (Export Notes & Ctrl+K Command Palette)
+     ========================================================= */
+  .modal-backdrop {
+    display: none;
+    position: fixed;
+    inset: 0;
+    background: rgba(6, 7, 10, 0.62);
+    backdrop-filter: blur(4px);
+    z-index: 960;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal-box {
+    width: 100%;
+    max-width: 680px;
+    max-height: 84vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-elev);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-float);
+    overflow: hidden;
+  }
+  .modal-head {
+    padding: 15px 18px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .modal-head h3 { font-family: var(--font-display); font-size: 17px; font-weight: 600; }
+  .modal-body { padding: 16px 18px; overflow-y: auto; flex: 1; }
+  .export-pre {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 14px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    color: var(--text);
+    max-height: 360px;
+    overflow-y: auto;
+  }
+  .modal-foot {
+    padding: 12px 18px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  /* Command Palette */
+  .cmd-box { max-width: 520px; }
+  .cmd-input {
+    width: 100%;
+    padding: 14px 16px;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    color: var(--text);
+    font-size: 14px;
+    outline: none;
+  }
+  .cmd-item {
+    width: 100%;
+    text-align: left;
+    padding: 10px 14px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-radius: var(--radius-sm);
+  }
+  .cmd-item:hover { background: var(--accent-soft); color: var(--accent); }
+
+  /* Zen Exit Chip */
+  .zen-exit-chip {
+    display: none;
+    position: absolute;
+    bottom: 18px;
+    right: 20px;
+    z-index: 60;
+  }
+  #app-root.zen-mode .zen-exit-chip { display: inline-flex; }
+
+  /* Toast */
+  .toast {
+    position: fixed;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%) translateY(20px);
+    opacity: 0;
+    pointer-events: none;
+    background: #14171d;
+    color: #fff;
+    border: 1px solid #353c4c;
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+    z-index: 999;
+    transition: all 0.22s ease;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 980px) {
+    .left-panel { display: none; }
+    .marginalia-col { display: none !important; }
+    .right-panel { width: 290px; }
+    .reading-sheet { padding: 28px 24px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="showcase-shell" id="showcase-shell">
+  <!-- OUTER SHOWCASE SWITCHER BAR -->
+  <header class="showcase-bar">
+    <div class="showcase-brand">
+      <div class="showcase-dot"></div>
+      <h1>Hoofy Reader</h1>
+      <span>5 Conceptos · Blood pkg/ui</span>
+    </div>
+
+    <nav class="design-tabs" id="design-tabs" aria-label="Selector de diseños">
+      <button class="design-tab active" data-pick="atelier">
+        <span class="design-swatch" style="background:linear-gradient(135deg,#f6f2e9 55%,#b84a27 55%)"></span>
+        <span class="design-num">01</span> Atelier Editorial
+      </button>
+      <button class="design-tab" data-pick="obsidian">
+        <span class="design-swatch" style="background:linear-gradient(135deg,#0d0f12 55%,#e5a93c 55%)"></span>
+        <span class="design-num">02</span> Obsidian Studio
+      </button>
+      <button class="design-tab" data-pick="kami">
+        <span class="design-swatch" style="background:linear-gradient(135deg,#efece4 55%,#c93b2b 55%)"></span>
+        <span class="design-num">03</span> Kami Zen
+      </button>
+      <button class="design-tab" data-pick="swiss">
+        <span class="design-swatch" style="background:linear-gradient(135deg,#f3f3ee 55%,#e84c1e 55%)"></span>
+        <span class="design-num">04</span> Swiss Folio
+      </button>
+      <button class="design-tab" data-pick="nocturne">
+        <span class="design-swatch" style="background:linear-gradient(135deg,#171412 55%,#d4a359 55%)"></span>
+        <span class="design-num">05</span> Nocturne Archive
+      </button>
+    </nav>
+
+    <div class="showcase-actions">
+      <button class="showcase-btn" id="btn-toggle-fs" title="Ver a pantalla completa (F)">Pantalla completa</button>
+    </div>
+  </header>
+
+  <div class="showcase-info-strip">
+    <div id="design-pitch">
+      <strong>01 · Atelier Editorial:</strong> Papel cálido de archivo con <em>marginalia en vivo</em> junto a cada párrafo y panel de cuaderno opcional.
+    </div>
+    <div class="showcase-hints">
+      <span><span class="kbd">1</span>–<span class="kbd">5</span> Diseño</span>
+      <span><span class="kbd">Arrastrar texto</span> Subrayar</span>
+      <span><span class="kbd">N</span> Nota aquí</span>
+      <span><span class="kbd">Ctrl+K</span> Comandos</span>
+      <span><span class="kbd">Z</span> Modo Zen</span>
+    </div>
+  </div>
+
+  <button class="exit-fs-pill" id="btn-exit-fs">✕ Salir de vista completa (F)</button>
+
+  <!-- APP STAGE -->
+  <div class="stage-wrap">
+    <div id="app-root" data-design="atelier" data-format="pdf">
+
+      <!-- OBSIDIAN ONLY: MULTI-DOCUMENT TAB BAR -->
+      <div class="obsidian-tabs" id="obsidian-tabs"></div>
+
+      <!-- KAMI ONLY: WHISPER FLOATING HEADER -->
+      <div class="kami-whisper-header">
+        <div class="kami-whisper-pill">
+          <span class="kami-hanko">読</span>
+          <button class="btn ghost" style="padding:2px 6px" onclick="setView('library')">Biblioteca</button>
+          <span style="opacity:0.3">/</span>
+          <span id="kami-title" style="font-family:var(--font-display);font-weight:600"></span>
+        </div>
+        <div class="kami-whisper-pill">
+          <span id="kami-loc" style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted)"></span>
+          <button class="btn ghost" style="padding:2px 7px" onclick="openExportModal()">Exportar</button>
+        </div>
+      </div>
+
+      <!-- STANDARD / ADAPTIVE TOPBAR -->
+      <div class="app-topbar" id="app-topbar">
+        <div class="topbar-group">
+          <button class="btn ghost" id="btn-nav-library" onclick="setView('library')">☰ Biblioteca</button>
+          <button class="btn ghost" id="btn-toggle-left" onclick="toggleLeft()">Índice</button>
+        </div>
+
+        <div class="topbar-group topbar-center">
+          <span class="pill-badge accent" id="top-format-badge">PDF</span>
+          <span class="topbar-center-title" id="top-book-title">Designing Data-Intensive Applications</span>
+          <span class="pill-badge" id="top-loc-badge">Pág. 42 / 611</span>
+        </div>
+
+        <div class="topbar-group">
+          <button class="btn ghost" id="btn-cmd" onclick="openCmdPalette()" title="Paleta de Comandos (Ctrl+K)">⌘K</button>
+          <button class="btn ghost" id="btn-appearance" onclick="toggleAppearance()">Aa Apariencia</button>
+          <button class="btn ghost" id="btn-zen" onclick="toggleZen()">Zen</button>
+          <button class="btn" id="btn-toggle-right" onclick="toggleRight()">Notas (<span id="top-notes-count">4</span>)</button>
+          <button class="btn accent" onclick="openExportModal()">Exportar</button>
+        </div>
+      </div>
+
+      <!-- APPEARANCE / MALLEABILITY POPOVER -->
+      <div class="popover" id="appearance-popover">
+        <div class="pop-row">
+          <div class="pop-label"><span>Tipografía de lectura</span><span style="font-family:var(--font-mono);font-size:10px">EPUB / MOBI</span></div>
+          <div class="seg-group" id="font-seg">
+            <button class="seg-btn active" data-font="serif">Serif</button>
+            <button class="seg-btn" data-font="sans">Sans</button>
+            <button class="seg-btn" data-font="mono">Mono</button>
+          </div>
+        </div>
+        <div class="pop-row">
+          <div class="pop-label"><span>Tamaño de letra</span><span id="val-fontsize">17.5px</span></div>
+          <input type="range" min="14" max="23" step="0.5" value="17.5" style="width:100%;accent-color:var(--accent)" id="range-fontsize" />
+        </div>
+        <div class="pop-row">
+          <div class="pop-label"><span>Interlineado</span><span id="val-lh">1.75</span></div>
+          <input type="range" min="1.35" max="2.15" step="0.05" value="1.75" style="width:100%;accent-color:var(--accent)" id="range-lh" />
+        </div>
+        <div class="pop-row">
+          <div class="pop-label"><span>Ancho de columna</span><span id="val-width">690px</span></div>
+          <input type="range" min="520" max="860" step="20" value="690" style="width:100%;accent-color:var(--accent)" id="range-width" />
+        </div>
+        <div class="pop-row" style="display:flex;align-items:center;justify-content:space-between;padding-top:6px;border-top:1px solid var(--border)">
+          <span style="font-size:12px">Filtro tinta oscura (PDF)</span>
+          <button class="btn" id="btn-pdf-invert" onclick="togglePdfInvert()">Off</button>
+        </div>
+      </div>
+
+      <!-- MAIN BODY -->
+      <div class="app-body">
+        <!-- OBSIDIAN ACTIVITY RAIL -->
+        <aside class="obsidian-rail" aria-label="Barra de actividad">
+          <button class="rail-btn" id="rail-lib" title="Biblioteca" onclick="setView('library')">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          </button>
+          <button class="rail-btn active" id="rail-toc" title="Índice / TOC" onclick="toggleLeft()">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          </button>
+          <button class="rail-btn active" id="rail-notes" title="Notas y Subrayados" onclick="toggleRight()">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+          </button>
+          <button class="rail-btn" title="Exportar Notas" onclick="openExportModal()">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </button>
+          <div class="rail-spacer"></div>
+          <button class="rail-btn" title="Paleta de Comandos (Ctrl+K)" onclick="openCmdPalette()">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </button>
+          <button class="rail-btn" title="Apariencia" onclick="toggleAppearance()">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </aside>
+
+        <!-- LEFT PANEL: TOC / DOCUMENT ATLAS -->
+        <aside class="left-panel" id="left-panel">
+          <div class="swiss-atlas-hero">
+            <div style="font-family:var(--font-mono);font-size:10px;text-transform:uppercase;letter-spacing:0.1em;color:var(--accent);font-weight:700;margin-bottom:4px">01 · DOCUMENT ATLAS</div>
+            <div class="swiss-big-num" id="swiss-page-num">042</div>
+            <div class="swiss-big-sub">
+              <span id="swiss-fmt-label">PDF // FIXED</span>
+              <span id="swiss-pct-label">38%</span>
+            </div>
+          </div>
+          <div class="panel-head">
+            <span class="panel-title">Índice y Capítulos</span>
+            <button class="btn ghost icon-only" onclick="toggleLeft()" title="Cerrar">✕</button>
+          </div>
+          <div class="panel-scroll" id="toc-list"></div>
+          <div style="padding:10px 14px;border-top:1px solid var(--border);font-size:11px;color:var(--text-faint);display:flex;justify-content:space-between;align-items:center">
+            <span id="left-profile-chip">Perfil: Estudio PDF</span>
+            <button class="btn ghost" style="padding:3px 7px;font-size:11px" onclick="setView('library')">Cambiar libro</button>
+          </div>
+        </aside>
+
+        <!-- CENTER VIEWPORT (Swaps between Library & Active Reader) -->
+        <main class="center-stage" id="center-stage">
+          <!-- LIBRARY -->
+          <section class="library-view" id="library-view" style="display:none">
+            <div class="library-hero">
+              <div>
+                <h2>Tu Biblioteca</h2>
+                <p>PDF, EPUB, MOBI y Manga unificados con tus subrayados y notas ancladas localmente en SQLite.</p>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn active" data-libfilter="all" onclick="filterLibrary('all', this)">Todos (5)</button>
+                <button class="btn" data-libfilter="pdf" onclick="filterLibrary('pdf', this)">PDF</button>
+                <button class="btn" data-libfilter="epub" onclick="filterLibrary('epub', this)">EPUB</button>
+                <button class="btn" data-libfilter="mobi" onclick="filterLibrary('mobi', this)">MOBI</button>
+                <button class="btn" data-libfilter="manga" onclick="filterLibrary('manga', this)">Manga</button>
+              </div>
+            </div>
+            <div class="library-grid" id="library-grid"></div>
+          </section>
+
+          <!-- READER -->
+          <div class="reader-scroll" id="reader-scroll">
+            <div class="reading-layout" id="reading-layout"></div>
+          </div>
+
+          <!-- FLOATING BOTTOM DOCK (Primary nav in Kami, clean scrubber in Atelier/Swiss/Nocturne) -->
+          <div class="bottom-scrubber-bar" id="bottom-scrubber">
+            <button class="btn ghost icon-only kami-only" onclick="toggleLeft()" title="Índice">☰</button>
+            <button class="btn ghost icon-only" onclick="stepPage(-1)" title="Página anterior (←)">←</button>
+            <input type="range" class="scrubber-range" id="page-scrubber" min="0" max="2" value="0" />
+            <button class="btn ghost icon-only" onclick="stepPage(1)" title="Página siguiente (→)">→</button>
+            <span id="scrubber-label" style="font-family:var(--font-mono);font-size:11px;color:var(--text-muted);min-width:66px;text-align:center">Pág. 42</span>
+            <button class="btn ghost icon-only kami-only" onclick="toggleAppearance()" title="Apariencia">Aa</button>
+            <button class="btn ghost icon-only" onclick="focusQuickNote()" title="Nueva nota en esta página (N)">＋ Nota</button>
+            <button class="btn ghost icon-only kami-only" onclick="toggleRight()" title="Cuaderno de Notas">✎</button>
+          </div>
+
+          <button class="btn accent zen-exit-chip" onclick="toggleZen()">Salir de Modo Zen (Z)</button>
+        </main>
+
+        <!-- RIGHT PANEL: NOTES & HIGHLIGHTS -->
+        <aside class="right-panel" id="right-panel">
+          <div class="panel-head">
+            <span class="panel-title" id="right-panel-title">Notas y Subrayados</span>
+            <div style="display:flex;gap:4px">
+              <button class="btn ghost" style="padding:3px 7px;font-size:11px" onclick="openExportModal()">Exportar</button>
+              <button class="btn ghost icon-only" onclick="toggleRight()" title="Ocultar">✕</button>
+            </div>
+          </div>
+          <div class="notes-filters">
+            <div class="color-dots" id="color-filters" title="Filtrar por color">
+              <button class="color-dot active" data-c="all"></button>
+              <button class="color-dot" data-c="yellow" title="Amarillo: Idea clave"></button>
+              <button class="color-dot" data-c="blue" title="Azul: Definición"></button>
+              <button class="color-dot" data-c="green" title="Verde: Cita"></button>
+              <button class="color-dot" data-c="rose" title="Rosa: Crítica / Duda"></button>
+            </div>
+            <span id="notes-count-label" style="font-family:var(--font-mono);font-size:10.5px;color:var(--text-faint)">4 notas</span>
+          </div>
+          <div class="panel-scroll" id="notes-list"></div>
+          <div class="quick-note-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+              <span style="font-size:11px;font-weight:600;color:var(--text-muted)">Nota anclada aquí</span>
+              <span id="quick-note-anchor" class="pill-badge accent">Pág. 42</span>
+            </div>
+            <textarea class="quick-note-input" id="quick-note-input" placeholder="Escribe una nota en Markdown… se guardará con la página/posición exacta."></textarea>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <div class="color-dots" id="new-note-colors">
+                <button class="color-dot active" data-c="yellow"></button>
+                <button class="color-dot" data-c="blue"></button>
+                <button class="color-dot" data-c="green"></button>
+                <button class="color-dot" data-c="rose"></button>
+              </div>
+              <button class="btn accent" onclick="saveQuickNote()">Guardar Nota</button>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <!-- OBSIDIAN ONLY: STATUS BAR -->
+      <footer class="obsidian-statusbar">
+        <div style="display:flex;gap:14px;align-items:center">
+          <span style="color:var(--accent);font-weight:600">● HOOFY ENGINE</span>
+          <span id="obs-stat-fmt">PDF · HiDPI 2x</span>
+          <span id="obs-stat-hash">blake3:7f3a…c91e</span>
+        </div>
+        <div style="display:flex;gap:14px;align-items:center">
+          <button class="btn ghost" style="padding:1px 6px;font-size:11px" onclick="stepPage(-1)">← Ant</button>
+          <span id="obs-stat-loc">Pág. 42 / 611</span>
+          <button class="btn ghost" style="padding:1px 6px;font-size:11px" onclick="stepPage(1)">Sig →</button>
+          <span id="obs-stat-notes">4 notas</span>
+        </div>
+      </footer>
+    </div>
+  </div>
+</div>
+
+<!-- FLOATING SELECTION TOOLBAR (Appears on text selection) -->
+<div class="sel-toolbar" id="sel-toolbar">
+  <button class="sel-swatch" style="background:var(--hl-yellow-solid)" onclick="applyHighlight('yellow', false)" title="Subrayar Amarillo (Idea)"></button>
+  <button class="sel-swatch" style="background:var(--hl-blue-solid)" onclick="applyHighlight('blue', false)" title="Subrayar Azul (Definición)"></button>
+  <button class="sel-swatch" style="background:var(--hl-green-solid)" onclick="applyHighlight('green', false)" title="Subrayar Verde (Cita)"></button>
+  <button class="sel-swatch" style="background:var(--hl-rose-solid)" onclick="applyHighlight('rose', false)" title="Subrayar Rosa (Duda)"></button>
+  <div class="sel-sep"></div>
+  <button class="sel-act" onclick="applyHighlight('yellow', true)">✎ + Nota</button>
+  <button class="sel-act" onclick="copySelected()">Copiar</button>
+</div>
+
+<!-- EXPORT NOTES MODAL -->
+<div class="modal-backdrop" id="export-modal">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3>Exportar Notas y Subrayados</h3>
+      <button class="btn ghost icon-only" onclick="closeExportModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">
+        <button class="btn active" id="exp-tab-md" onclick="setExportFmt('md')">Markdown (.md)</button>
+        <button class="btn" id="exp-tab-obs" onclick="setExportFmt('obsidian')">Obsidian (YAML + Callouts)</button>
+        <button class="btn" id="exp-tab-json" onclick="setExportFmt('json')">JSON estructurado (.json)</button>
+      </div>
+      <pre class="export-pre" id="export-preview"></pre>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" onclick="copyExport()">Copiar al portapapeles</button>
+      <button class="btn accent" onclick="downloadExport()">Descargar archivo</button>
+    </div>
+  </div>
+</div>
+
+<!-- COMMAND PALETTE MODAL (Ctrl+K) -->
+<div class="modal-backdrop" id="cmd-modal">
+  <div class="modal-box cmd-box">
+    <input type="text" class="cmd-input" id="cmd-input" placeholder="Buscar libro, cambiar diseño, exportar notas, activar Modo Zen…" />
+    <div class="modal-body" style="padding:8px" id="cmd-list"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+// =========================================================
+// DESIGN METADATA
+// =========================================================
+const DESIGNS = {
+  atelier: {
+    name: '01 · Atelier Editorial',
+    pitch: '<strong>01 · Atelier Editorial:</strong> Papel cálido de archivo con <em>marginalia en vivo</em> junto a cada párrafo, serif literario (Newsreader) y foco total en la lectura pausada.',
+    leftDefault: false,
+    rightDefault: true
+  },
+  obsidian: {
+    name: '02 · Obsidian Studio',
+    pitch: '<strong>02 · Obsidian Studio:</strong> Workbench oscuro de precisión estilo Zed/Hyprland: pestañas multi-documento, barra de actividad lateral, inspector acoplado y barra de estado.',
+    leftDefault: true,
+    rightDefault: true
+  },
+  kami: {
+    name: '03 · Kami Zen',
+    pitch: '<strong>03 · Kami Zen:</strong> Minimalismo japonés washi / sumi-ink. El libro o manga ocupa el 96% de la pantalla; controles en dock flotante inferior y hojas deslizables bajo demanda.',
+    leftDefault: false,
+    rightDefault: false
+  },
+  swiss: {
+    name: '04 · Swiss Folio',
+    pitch: '<strong>04 · Swiss Folio:</strong> Retícula tipográfica suiza en 3 columnas con líneas finas de alto contraste, Atlas de documento numerado y notas como fichas físicas Zettelkasten.',
+    leftDefault: true,
+    rightDefault: true
+  },
+  nocturne: {
+    name: '05 · Nocturne Archive',
+    pitch: '<strong>05 · Nocturne Archive:</strong> Estudio nocturno cálido en nogal y latón suave (cero fatiga visual), hoja flotante esculpida, controles maleables en cabecera y Diario de Lectura.',
+    leftDefault: false,
+    rightDefault: true
+  }
+};
+
+// =========================================================
+// MOCK LIBRARY & MULTIFORMAT DOCUMENT DATA
+// =========================================================
+const BOOKS = [
+  {
+    id: 'ddia-pdf',
+    title: 'Designing Data-Intensive Applications',
+    shortTitle: 'DDIA.pdf',
+    author: 'Martin Kleppmann',
+    format: 'pdf',
+    formatLabel: 'PDF',
+    color: '#c94a38',
+    hash: 'blake3:7f3a9d12…c91e',
+    progress: 34,
+    totalLabel: '611 págs.',
+    toc: [
+      { label: 'Cap. 1 · Sistemas Fiables y Escalables', pageIdx: 0, loc: 'Pág. 3' },
+      { label: 'Cap. 2 · Modelos de Datos y Consulta', pageIdx: 0, loc: 'Pág. 27' },
+      { label: 'Cap. 3 · Almacenamiento y Recuperación', pageIdx: 0, loc: 'Pág. 42' },
+      { label: 'Cap. 5 · Replicación y Consenso', pageIdx: 1, loc: 'Pág. 151' },
+      { label: 'Cap. 7 · Transacciones y Aislamiento', pageIdx: 2, loc: 'Pág. 221' }
+    ],
+    pages: [
+      {
+        loc: 'Pág. 42',
+        num: '042',
+        chapter: 'Capítulo 3 · Almacenamiento y Recuperación',
+        blocks: [
+          { id: 'b0', type: 'h3', text: 'Estructuras que impulsan tu base de datos' },
+          { id: 'b1', type: 'p', text: 'En el nivel más fundamental, una base de datos solo necesita hacer dos cosas: cuando le entregas datos, debe almacenarlos; y cuando se los pides más tarde, debe devolvértelos. Sin embargo, la diferencia entre un motor optimizado para escrituras secuenciales y uno optimizado para lecturas aleatorias determina el rendimiento de toda la arquitectura.' },
+          { id: 'b2', type: 'p', text: 'Un índice es una estructura adicional derivada de los datos primarios. Muchas bases de datos te permiten añadir y eliminar índices sin afectar el contenido de los datos; simplemente afectan el rendimiento de las consultas. Esta es una regla de oro en sistemas de almacenamiento: índices bien elegidos aceleran las lecturas, pero cada índice ralentiza las escrituras.' },
+          { id: 'b3', type: 'diagram', caption: 'Fig 3.1 — Flujo de escritura en Memtable → Segmentos SSTable inmutables y compactación en segundo plano.' },
+          { id: 'b4', type: 'p', text: 'Los árboles LSM (Log-Structured Merge-Trees) convierten escrituras aleatorias costosas en escrituras secuenciales de disco muy rápidas. Por el contrario, los B-Trees modifican páginas de tamaño fijo in-place y ofrecen tiempos de lectura altamente predecibles, razón por la cual siguen siendo el estándar en motores como SQLite y PostgreSQL.' }
+        ]
+      },
+      {
+        loc: 'Pág. 151',
+        num: '151',
+        chapter: 'Capítulo 5 · Replicación',
+        blocks: [
+          { id: 'b5', type: 'h3', text: 'Líderes y Seguidores en réplicas distribuidas' },
+          { id: 'b6', type: 'p', text: 'Replicar significa mantener una copia de los mismos datos en múltiples máquinas conectadas por una red. Toda la dificultad de la replicación no reside en copiar datos estáticos, sino en gestionar los cambios continuos sobre esos datos a lo largo del tiempo.' },
+          { id: 'b7', type: 'quote', text: 'La consistencia eventual es una garantía de vivacidad: si dejas de escribir y esperas un tiempo indeterminado, todas las réplicas acabarán convergiendo al mismo valor.' },
+          { id: 'b8', type: 'p', text: 'Para lectores locales como Hoofy Reader, mantener SQLite embebido como fuente de verdad local garantiza lecturas en microsegundos y cero latencia de red, mientras los archivos de exportación Markdown actúan como capa abierta e interoperable.' }
+        ]
+      },
+      {
+        loc: 'Pág. 221',
+        num: '221',
+        chapter: 'Capítulo 7 · Transacciones',
+        blocks: [
+          { id: 'b9', type: 'h3', text: 'Aislamiento por instantáneas (Snapshot Isolation)' },
+          { id: 'b10', type: 'p', text: 'La idea clave detrás del aislamiento por instantáneas es que cada transacción lee desde una instantánea consistente de la base de datos: ve todos los datos confirmados antes de que comenzara la transacción, sin bloquear a los escritores concurrentes ni ser bloqueada por ellos.' }
+        ]
+      }
+    ]
+  },
+  {
+    id: 'ficciones-epub',
+    title: 'Ficciones',
+    shortTitle: 'Ficciones.epub',
+    author: 'Jorge Luis Borges',
+    format: 'epub',
+    formatLabel: 'EPUB',
+    color: '#2e6f65',
+    hash: 'blake3:4a91e8b0…119a',
+    progress: 38,
+    totalLabel: '12 capítulos',
+    toc: [
+      { label: 'Tlön, Uqbar, Orbis Tertius', pageIdx: 0, loc: 'Cap. 1 · 12%' },
+      { label: 'La Biblioteca de Babel', pageIdx: 0, loc: 'Cap. 3 · 38%' },
+      { label: 'El jardín de senderos que se bifurcan', pageIdx: 1, loc: 'Cap. 5 · 64%' }
+    ],
+    pages: [
+      {
+        loc: 'Cap. 3 · 38%',
+        num: 'C03',
+        chapter: 'La Biblioteca de Babel',
+        blocks: [
+          { id: 'e1', type: 'p', text: 'El universo (que otros llaman la Biblioteca) se compone de un número indefinido, y tal vez infinito, de galerías hexagonales, con vastos pozos de ventilación en el medio, cercados por barandas bajísimas. Desde cualquier hexágono se ven los pisos inferiores y superiores: interminablemente.' },
+          { id: 'e2', type: 'p', text: 'La distribución de las galerías es invariable. Veinte anaqueles, a cinco largos anaqueles por lado, cubren todos los lados menos dos; su altura, que es la de los pisos, excede apenas la de un bibliotecario normal. Una de las caras libres da a un angosto zaguán, que desemboca en otra galería, idéntica a la primera y a todas.' },
+          { id: 'e3', type: 'quote', text: 'La Biblioteca es una esfera cuyo centro cabal es cualquier hexágono, cuya circunferencia es inaccesible.' },
+          { id: 'e4', type: 'p', text: 'Prueba a cambiar el tamaño de fuente, el interlineado o el ancho de columna en «Aa Apariencia»: gracias al anclaje estructural ReflowRange (capítulo + bloque + offset UTF-8), cada subrayado y nota permanece exactamente sobre las mismas palabras sin romperse jamás.' }
+        ]
+      },
+      {
+        loc: 'Cap. 5 · 64%',
+        num: 'C05',
+        chapter: 'El jardín de senderos que se bifurcan',
+        blocks: [
+          { id: 'e5', type: 'p', text: 'Pensé en un laberinto de laberintos, en un sinuoso laberinto creciente que abarcara el pasado y el porvenir y que implicara de algún modo los astros. Absorto en esas ilusorias imágenes, olvidé mi destino de perseguido.' },
+          { id: 'e6', type: 'p', text: 'En todas las ficciones, cada vez que un hombre se enfrenta con diversas alternativas, opta por una y elimina las otras; en la del casi inextricable Ts’ui Pên, opta —simultáneamente— por todas. Crea, así, diversos porvenires, diversos tiempos, que también proliferan y se bifurcan.' }
+        ]
+      }
+    ]
+  },
+  {
+    id: 'vagabond-cbz',
+    title: 'Vagabond · Tomo 14',
+    shortTitle: 'Vagabond_14.cbz',
+    author: 'Takehiko Inoue',
+    format: 'manga',
+    formatLabel: 'MANGA · CBZ',
+    color: '#222428',
+    hash: 'blake3:9d20cc41…fe08',
+    progress: 52,
+    totalLabel: '214 págs.',
+    toc: [
+      { label: 'Cap. 122 · El filo en silencio', pageIdx: 0, loc: 'Pág. 17' },
+      { label: 'Cap. 123 · Lluvia en Kioto', pageIdx: 1, loc: 'Pág. 38' }
+    ],
+    pages: [
+      { loc: 'Tomo 14 · Pág. 17', num: '017', chapter: 'Cap. 122 · El filo en silencio', mangaSpread: [0, 1] },
+      { loc: 'Tomo 14 · Pág. 19', num: '019', chapter: 'Cap. 123 · Lluvia en Kioto', mangaSpread: [2, 3] }
+    ]
+  },
+  {
+    id: 'dune-mobi',
+    title: 'Dune',
+    shortTitle: 'Dune.mobi',
+    author: 'Frank Herbert',
+    format: 'mobi',
+    formatLabel: 'MOBI',
+    color: '#b57435',
+    hash: 'blake3:c81e5502…902b',
+    progress: 24,
+    totalLabel: 'Libro I',
+    toc: [
+      { label: 'Libro I · Dune (Arrakis)', pageIdx: 0, loc: 'Cap. 5 · 24%' },
+      { label: 'Libro II · Muad’Dib', pageIdx: 1, loc: 'Cap. 12 · 58%' }
+    ],
+    pages: [
+      {
+        loc: 'Cap. 5 · 24%',
+        num: 'C05',
+        chapter: 'Libro I · La prueba del Gom Jabbar',
+        blocks: [
+          { id: 'm1', type: 'quote', text: '«No debo temer. El miedo es el asesino de la mente. El miedo es la pequeña muerte que conduce a la destrucción total.»' },
+          { id: 'm2', type: 'p', text: 'Afrontaré mi miedo. Permitiré que pase sobre mí y a través de mí. Y cuando haya pasado, giraré mi ojo interior para escrutar su camino. Donde el miedo haya pasado ya no habrá nada. Solo estaré yo.' },
+          { id: 'm3', type: 'p', text: 'Este archivo MOBI se descomprime en Blood puro (PalmDOC LZ77) y comparte exactamente el mismo motor de tipografía maleable, temas y subrayado que el lector de EPUB.' }
+        ]
+      },
+      {
+        loc: 'Cap. 12 · 58%',
+        num: 'C12',
+        chapter: 'Libro II · El agua de la tribu',
+        blocks: [
+          { id: 'm4', type: 'p', text: 'En Arrakis, el desierto enseña disciplina en cada respiración. El destiltraje conserva la humedad corporal como una obra maestra de ingeniería pragmática adaptada al entorno extremo.' }
+        ]
+      }
+    ]
+  },
+  {
+    id: 'systems-pdf',
+    title: 'Blood Systems Architecture Notes',
+    shortTitle: 'BloodArch.pdf',
+    author: 'Hoofy Research Draft',
+    format: 'pdf',
+    formatLabel: 'PDF',
+    color: '#465881',
+    hash: 'blake3:11ab884e…04af',
+    progress: 71,
+    totalLabel: '148 págs.',
+    toc: [
+      { label: 'Sec. 1 · Servicios Tipados y Efectos', pageIdx: 0, loc: 'Pág. 12' }
+    ],
+    pages: [
+      {
+        loc: 'Pág. 12',
+        num: '012',
+        chapter: 'Sección 1 · Servicios Tipados en Blood 0.0.22',
+        blocks: [
+          { id: 's1', type: 'h3', text: 'Separación de dominio e I/O sin sobrecarga en tiempo de ejecución' },
+          { id: 's2', type: 'p', text: 'Cuando una función declara explícitamente needs { std.sys.Fs } o needs { sql.Db }, el compilador resuelve el proveedor estáticamente en tiempo de compilación. Esto permite ejecutar toda la lógica del lector y su base de datos de notas con MemFs y bsqlite en memoria durante las pruebas.' }
+        ]
+      }
+    ]
+  }
+];
+
+// =========================================================
+// INITIAL ANCHORED NOTES & HIGHLIGHTS
+// =========================================================
+let NOTES = [
+  {
+    id: 'n1',
+    bookId: 'ddia-pdf',
+    pageIdx: 0,
+    blockId: 'b2',
+    locLabel: 'Pág. 42',
+    anchorCode: 'pdf:p42:ch188-274',
+    color: 'yellow',
+    quote: 'índices bien elegidos aceleran las lecturas, pero cada índice ralentiza las escrituras.',
+    body: 'Regla fundamental para nuestra tabla SQLite de `notes` en Hoofy: indexar solo `(book_id, updated_at)` y dejar el filtro difuso a `pkg/fuzzy`.',
+    tags: ['#arquitectura', '#sqlite']
+  },
+  {
+    id: 'n2',
+    bookId: 'ddia-pdf',
+    pageIdx: 0,
+    blockId: 'b4',
+    locLabel: 'Pág. 42',
+    anchorCode: 'pdf:p42:ch412-498',
+    color: 'blue',
+    quote: 'Los árboles LSM convierten escrituras aleatorias costosas en escrituras secuenciales de disco muy rápidas.',
+    body: 'Comparar LSM vs B-Tree (bsqlite) cuando agreguemos caché de miniaturas y búsqueda full-text.',
+    tags: ['#almacenamiento']
+  },
+  {
+    id: 'n3',
+    bookId: 'ddia-pdf',
+    pageIdx: 1,
+    blockId: 'b7',
+    locLabel: 'Pág. 151',
+    anchorCode: 'pdf:p151:ch14-120',
+    color: 'green',
+    quote: 'La consistencia eventual es una garantía de vivacidad',
+    body: 'Excelente cita para explicar por qué sincronizar notas en la nube en v2 debe basarse en CRDTs o logs append-only.',
+    tags: ['#cita', '#sync']
+  },
+  {
+    id: 'n4',
+    bookId: 'ficciones-epub',
+    pageIdx: 0,
+    blockId: 'e3',
+    locLabel: 'Cap. 3 · 38%',
+    anchorCode: 'reflow:s3:b3:0..96',
+    color: 'green',
+    quote: 'La Biblioteca es una esfera cuyo centro cabal es cualquier hexágono, cuya circunferencia es inaccesible.',
+    body: 'Inspiración directa para el concepto de navegación no lineal entre notas cruzadas en nuestra biblioteca.',
+    tags: ['#borges', '#inspiracion']
+  },
+  {
+    id: 'n5',
+    bookId: 'ficciones-epub',
+    pageIdx: 0,
+    blockId: 'e1',
+    locLabel: 'Cap. 3 · 38%',
+    anchorCode: 'reflow:s3:b1:0..84',
+    color: 'yellow',
+    quote: 'se compone de un número indefinido, y tal vez infinito, de galerías hexagonales',
+    body: 'Notar el ritmo sereno de la apertura; con Newsreader a 18px y 1.75 de interlineado se lee sin esfuerzo.',
+    tags: ['#estilo']
+  },
+  {
+    id: 'n6',
+    bookId: 'vagabond-cbz',
+    pageIdx: 0,
+    blockId: 'panel-a',
+    locLabel: 'Tomo 14 · Pág. 17',
+    anchorCode: 'region:p17:[0.10,0.08,0.80,0.40]',
+    color: 'rose',
+    quote: '[Viñeta superior · Composición con pincel seco y silencio visual]',
+    body: 'Brutal el uso del espacio negativo en tinta sumi antes del corte. Guardar esta viñeta como referencia de composición.',
+    tags: ['#manga', '#composicion'],
+    pin: { pageSlot: 0, x: 10, y: 8, w: 80, h: 39 }
+  },
+  {
+    id: 'n7',
+    bookId: 'vagabond-cbz',
+    pageIdx: 0,
+    blockId: 'panel-b',
+    locLabel: 'Tomo 14 · Pág. 18',
+    anchorCode: 'region:p18:[0.12,0.52,0.76,0.38]',
+    color: 'yellow',
+    quote: '[Viñeta inferior · Mirada de Musashi bajo la lluvia]',
+    body: 'El modo doble página RTL permite ver el contraste exacto entre ambas páginas del spread.',
+    tags: ['#spread', '#rtl'],
+    pin: { pageSlot: 1, x: 12, y: 52, w: 76, h: 38 }
+  },
+  {
+    id: 'n8',
+    bookId: 'dune-mobi',
+    pageIdx: 0,
+    blockId: 'm1',
+    locLabel: 'Cap. 5 · 24%',
+    anchorCode: 'reflow:s5:b1:0..124',
+    color: 'blue',
+    quote: 'El miedo es el asesino de la mente.',
+    body: 'Letanía contra el miedo — clásico imprescindible para probar el flujo MOBI + exportación a Obsidian.',
+    tags: ['#cita', '#dune']
+  }
+];
+
+// =========================================================
+// APPLICATION STATE
+// =========================================================
+const state = {
+  design: 'atelier',
+  view: 'reader', // 'reader' | 'library'
+  bookId: 'ddia-pdf',
+  openTabs: ['ddia-pdf', 'ficciones-epub', 'vagabond-cbz', 'dune-mobi'],
+  pageIdx: 0,
+  leftOpen: false,
+  rightOpen: true,
+  zen: false,
+  fullscreenPreview: false,
+  colorFilter: 'all',
+  newNoteColor: 'yellow',
+  libFilter: 'all',
+  // Malleability settings
+  fontMode: 'serif',
+  fontSize: 17.5,
+  lineHeight: 1.75,
+  colWidth: 690,
+  pdfInvert: false,
+  // Manga settings
+  mangaMode: 'spread', // 'single' | 'spread' | 'webtoon'
+  mangaRtl: true,
+  // Export modal
+  exportFmt: 'md',
+  // Active selection
+  pendingSelection: null,
+  pulseNoteId: null
+};
+
+const appRoot = document.getElementById('app-root');
+
+function getBook(id = state.bookId) {
+  return BOOKS.find(b => b.id === id) || BOOKS[0];
+}
+function getPage() {
+  const b = getBook();
+  return b.pages[Math.min(state.pageIdx, b.pages.length - 1)] || b.pages[0];
+}
+
+// =========================================================
+// BESPOKE SVG ARTWORK (BOOK COVERS & MANGA PANELS)
+// =========================================================
+function renderBookCoverSvg(book) {
+  if (book.id === 'ddia-pdf') {
+    return `<svg viewBox="0 0 200 280" xmlns="http://www.w3.org/2000/svg">
+      <rect width="200" height="280" fill="#1e222a"/>
+      <rect x="0" y="0" width="200" height="10" fill="#c94a38"/>
+      <g opacity="0.16" stroke="#fff" stroke-width="1">
+        <line x1="20" y1="0" x2="20" y2="280"/><line x1="60" y1="0" x2="60" y2="280"/>
+        <line x1="100" y1="0" x2="100" y2="280"/><line x1="140" y1="0" x2="140" y2="280"/>
+        <line x1="0" y1="140" x2="200" y2="140"/><line x1="0" y1="180" x2="200" y2="180"/>
+      </g>
+      <circle cx="132" cy="182" r="46" fill="none" stroke="#c94a38" stroke-width="2.5"/>
+      <circle cx="132" cy="182" r="24" fill="#c94a38" opacity="0.88"/>
+      <circle cx="72" cy="204" r="18" fill="none" stroke="#e8dfd2" stroke-width="1.8"/>
+      <line x1="90" y1="198" x2="108" y2="190" stroke="#e8dfd2" stroke-width="1.5"/>
+      <text x="18" y="44" fill="#c94a38" font-family="monospace" font-size="9" font-weight="700">O'REILLY · SYSTEMS</text>
+      <text x="18" y="72" fill="#f5f1ea" font-family="Georgia,serif" font-size="18" font-weight="700">Designing</text>
+      <text x="18" y="94" fill="#f5f1ea" font-family="Georgia,serif" font-size="18" font-weight="700">Data-Intensive</text>
+      <text x="18" y="116" fill="#f5f1ea" font-family="Georgia,serif" font-size="18" font-weight="700">Applications</text>
+      <text x="18" y="258" fill="#9ea6b5" font-family="sans-serif" font-size="10">Martin Kleppmann</text>
+    </svg>`;
+  }
+  if (book.id === 'ficciones-epub') {
+    return `<svg viewBox="0 0 200 280" xmlns="http://www.w3.org/2000/svg">
+      <rect width="200" height="280" fill="#ebe4d3"/>
+      <rect x="12" y="12" width="176" height="256" fill="none" stroke="#2e6f65" stroke-width="1.5"/>
+      <polygon points="100,112 142,136 142,184 100,208 58,184 58,136" fill="none" stroke="#2e6f65" stroke-width="2"/>
+      <polygon points="100,128 128,144 128,176 100,192 72,176 72,144" fill="#2e6f65" opacity="0.16" stroke="#2e6f65" stroke-width="1.2"/>
+      <polygon points="100,144 114,152 114,168 100,176 86,168 86,152" fill="#b84a27"/>
+      <text x="100" y="54" text-anchor="middle" fill="#2e6f65" font-family="monospace" font-size="9" letter-spacing="2">EDITORIAL SUR</text>
+      <text x="100" y="88" text-anchor="middle" fill="#1d1b17" font-family="Georgia,serif" font-size="25" font-style="italic">Ficciones</text>
+      <text x="100" y="246" text-anchor="middle" fill="#4f493f" font-family="Georgia,serif" font-size="11">Jorge Luis Borges</text>
+    </svg>`;
+  }
+  if (book.id === 'vagabond-cbz') {
+    return `<svg viewBox="0 0 200 280" xmlns="http://www.w3.org/2000/svg">
+      <rect width="200" height="280" fill="#121211"/>
+      <path d="M-10,210 Q90,150 210,195 L210,280 L-10,280 Z" fill="#1e1e1c"/>
+      <path d="M18,240 L178,42" stroke="#f2eee6" stroke-width="5" stroke-linecap="round"/>
+      <path d="M22,244 L182,46" stroke="#c93b2b" stroke-width="1.5" opacity="0.8"/>
+      <circle cx="148" cy="78" r="22" fill="#c93b2b"/>
+      <text x="148" y="84" text-anchor="middle" fill="#fff" font-family="serif" font-size="15" font-weight="700">剣</text>
+      <text x="18" y="48" fill="#f5f2ea" font-family="Georgia,serif" font-size="24" font-weight="700" letter-spacing="1">VAGABOND</text>
+      <text x="18" y="68" fill="#9a968e" font-family="monospace" font-size="10">VOL. 14 · CBZ RTL</text>
+      <text x="18" y="258" fill="#cbc5b8" font-family="sans-serif" font-size="10">Takehiko Inoue</text>
+    </svg>`;
+  }
+  if (book.id === 'dune-mobi') {
+    return `<svg viewBox="0 0 200 280" xmlns="http://www.w3.org/2000/svg">
+      <rect width="200" height="280" fill="#291d14"/>
+      <circle cx="100" cy="118" r="44" fill="#d98a3c"/>
+      <circle cx="112" cy="108" r="44" fill="#291d14" opacity="0.22"/>
+      <path d="M0,188 Q60,158 115,186 T200,178 L200,280 L0,280 Z" fill="#b56b2d"/>
+      <path d="M0,214 Q75,186 145,212 T200,206 L200,280 L0,280 Z" fill="#7c4318"/>
+      <text x="100" y="58" text-anchor="middle" fill="#f4dcc0" font-family="sans-serif" font-size="30" font-weight="700" letter-spacing="8">DUNE</text>
+      <text x="100" y="256" text-anchor="middle" fill="#f4dcc0" font-family="monospace" font-size="10">FRANK HERBERT</text>
+    </svg>`;
+  }
+  return `<svg viewBox="0 0 200 280" xmlns="http://www.w3.org/2000/svg">
+    <rect width="200" height="280" fill="#18202c"/>
+    <rect x="20" y="20" width="160" height="240" fill="none" stroke="#5b7bb2" stroke-width="1.2"/>
+    <rect x="38" y="138" width="124" height="24" fill="#5b7bb2" opacity="0.25" stroke="#7c9dd6"/>
+    <rect x="38" y="172" width="56" height="24" fill="#e5a93c" opacity="0.3" stroke="#e5a93c"/>
+    <rect x="106" y="172" width="56" height="24" fill="#5b7bb2" opacity="0.25" stroke="#7c9dd6"/>
+    <text x="32" y="64" fill="#eef2f8" font-family="monospace" font-size="13" font-weight="700">BLOOD 0.0.22</text>
+    <text x="32" y="88" fill="#9fb2cf" font-family="sans-serif" font-size="13">Systems Architecture</text>
+    <text x="32" y="242" fill="#7689a8" font-family="monospace" font-size="9.5">HOOFY DRAFT · PDF</text>
+  </svg>`;
+}
+
+function renderMangaPanelSvg(pageNum) {
+  const scenes = [
+    // Page 17: Dramatic high-contrast sumi ink duel silence
+    `<svg viewBox="0 0 420 594" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="tone1" width="6" height="6" patternUnits="userSpaceOnUse">
+          <circle cx="2" cy="2" r="1.1" fill="#1a1a1a" opacity="0.32"/>
+        </pattern>
+      </defs>
+      <rect width="420" height="594" fill="#faf9f5"/>
+      <!-- Top Wide Panel -->
+      <rect x="22" y="22" width="376" height="225" fill="#121212" stroke="#111" stroke-width="3"/>
+      <rect x="22" y="22" width="376" height="120" fill="url(#tone1)"/>
+      <circle cx="320" cy="86" r="42" fill="#faf9f5"/>
+      <path d="M22,205 Q150,152 290,192 T398,176 L398,247 L22,247 Z" fill="#0d0d0d"/>
+      <!-- Silhouette Ronin -->
+      <path d="M135,198 L148,136 L166,136 L176,198 Z" fill="#080808"/>
+      <circle cx="156" cy="124" r="11" fill="#080808"/>
+      <line x1="115" y1="176" x2="218" y2="148" stroke="#faf9f5" stroke-width="3"/>
+      <!-- Vertical Japanese speech bubble -->
+      <ellipse cx="76" cy="96" rx="28" ry="56" fill="#fff" stroke="#111" stroke-width="2.2"/>
+      <text x="76" y="74" text-anchor="middle" font-family="serif" font-size="13" fill="#111" font-weight="700">静</text>
+      <text x="76" y="94" text-anchor="middle" font-family="serif" font-size="13" fill="#111" font-weight="700">か</text>
+      <text x="76" y="114" text-anchor="middle" font-family="serif" font-size="13" fill="#111" font-weight="700">な</text>
+      <text x="76" y="134" text-anchor="middle" font-family="serif" font-size="13" fill="#111" font-weight="700">風</text>
+
+      <!-- Middle Left & Right Split Panels -->
+      <rect x="22" y="262" width="178" height="150" fill="#fff" stroke="#111" stroke-width="3"/>
+      <rect x="22" y="262" width="178" height="150" fill="url(#tone1)"/>
+      <path d="M32,395 L186,282" stroke="#111" stroke-width="7"/>
+      <path d="M32,395 L186,282" stroke="#fff" stroke-width="2"/>
+      <text x="40" y="302" font-family="sans-serif" font-size="22" font-weight="900" fill="#111">シュッ</text>
+
+      <rect x="214" y="262" width="184" height="150" fill="#141414" stroke="#111" stroke-width="3"/>
+      <line x1="214" y1="336" x2="398" y2="336" stroke="#fff" stroke-width="1.5" opacity="0.5"/>
+      <path d="M250,322 Q306,304 362,322 Q306,342 250,322 Z" fill="#fff"/>
+      <circle cx="306" cy="322" r="10" fill="#111"/>
+      <circle cx="309" cy="319" r="3" fill="#fff"/>
+
+      <!-- Bottom Full Panel -->
+      <rect x="22" y="426" width="376" height="142" fill="#f2f0ea" stroke="#111" stroke-width="3"/>
+      <g stroke="#111" stroke-width="1.3" opacity="0.35">
+        <line x1="40" y1="426" x2="22" y2="568"/><line x1="90" y1="426" x2="72" y2="568"/>
+        <line x1="150" y1="426" x2="132" y2="568"/><line x1="220" y1="426" x2="202" y2="568"/>
+        <line x1="290" y1="426" x2="272" y2="568"/><line x1="350" y1="426" x2="332" y2="568"/>
+      </g>
+      <text x="210" y="505" text-anchor="middle" font-family="Georgia,serif" font-size="15" font-style="italic" fill="#111">«El cielo y la tierra son un solo trazo.»</text>
+      <text x="388" y="586" text-anchor="end" font-family="monospace" font-size="10" fill="#666">17</text>
+    </svg>`,
+    // Page 18: Rain & Gaze
+    `<svg viewBox="0 0 420 594" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <pattern id="tone2" width="5" height="5" patternUnits="userSpaceOnUse">
+          <circle cx="2" cy="2" r="1.2" fill="#111" opacity="0.28"/>
+        </pattern>
+      </defs>
+      <rect width="420" height="594" fill="#faf9f5"/>
+      <rect x="22" y="22" width="376" height="270" fill="#fff" stroke="#111" stroke-width="3"/>
+      <rect x="22" y="22" width="376" height="270" fill="url(#tone2)"/>
+      <g stroke="#111" stroke-width="2" opacity="0.7">
+        <line x1="22" y1="22" x2="210" y2="155"/><line x1="398" y1="22" x2="210" y2="155"/>
+        <line x1="22" y1="292" x2="210" y2="155"/><line x1="398" y1="292" x2="210" y2="155"/>
+        <line x1="120" y1="22" x2="210" y2="155"/><line x1="300" y1="22" x2="210" y2="155"/>
+      </g>
+      <circle cx="210" cy="155" r="56" fill="#faf9f5" stroke="#111" stroke-width="2.5"/>
+      <text x="210" y="166" text-anchor="middle" font-family="serif" font-size="38" font-weight="700" fill="#111">斬</text>
+
+      <rect x="22" y="308" width="376" height="260" fill="#181818" stroke="#111" stroke-width="3"/>
+      <g stroke="#fff" stroke-width="1.2" opacity="0.24">
+        <line x1="60" y1="308" x2="36" y2="568"/><line x1="115" y1="308" x2="91" y2="568"/>
+        <line x1="175" y1="308" x2="151" y2="568"/><line x1="245" y1="308" x2="221" y2="568"/>
+        <line x1="310" y1="308" x2="286" y2="568"/><line x1="365" y1="308" x2="341" y2="568"/>
+      </g>
+      <path d="M90,568 Q210,400 330,568 Z" fill="#0c0c0c"/>
+      <ellipse cx="330" cy="390" rx="44" ry="28" fill="#fff" stroke="#111" stroke-width="2"/>
+      <text x="330" y="394" text-anchor="middle" font-family="Georgia,serif" font-size="11.5" fill="#111">«Aquí termina.»</text>
+      <text x="32" y="586" font-family="monospace" font-size="10" fill="#666">18</text>
+    </svg>`,
+    // Page 19 & 20
+    `<svg viewBox="0 0 420 594" xmlns="http://www.w3.org/2000/svg">
+      <rect width="420" height="594" fill="#faf9f5"/>
+      <rect x="22" y="22" width="376" height="546" fill="#111" stroke="#111" stroke-width="3"/>
+      <circle cx="210" cy="210" r="88" fill="#f7f4ec"/>
+      <path d="M22,380 Q160,290 280,350 T398,320 L398,568 L22,568 Z" fill="#1b1b1b"/>
+      <text x="210" y="485" text-anchor="middle" font-family="serif" font-size="16" fill="#eee">Cap. 123 · Lluvia en Kioto</text>
+      <text x="388" y="586" text-anchor="end" font-family="monospace" font-size="10" fill="#666">19</text>
+    </svg>`,
+    `<svg viewBox="0 0 420 594" xmlns="http://www.w3.org/2000/svg">
+      <rect width="420" height="594" fill="#faf9f5"/>
+      <rect x="22" y="22" width="376" height="260" fill="#eae7df" stroke="#111" stroke-width="3"/>
+      <rect x="22" y="298" width="376" height="270" fill="#fff" stroke="#111" stroke-width="3"/>
+      <line x1="22" y1="430" x2="398" y2="430" stroke="#111" stroke-width="2"/>
+      <text x="210" y="156" text-anchor="middle" font-family="Georgia,serif" font-size="14" fill="#222">Silencio tras la tormenta</text>
+      <text x="210" y="370" text-anchor="middle" font-family="monospace" font-size="11" fill="#555">[Haz clic en cualquier viñeta para fijar una nota visual]</text>
+      <text x="32" y="586" font-family="monospace" font-size="10" fill="#666">20</text>
+    </svg>`
+  ];
+  return scenes[pageNum % scenes.length];
+}
+
+function renderPdfDiagramSvg() {
+  return `<svg viewBox="0 0 600 132" style="width:100%;height:auto;display:block" xmlns="http://www.w3.org/2000/svg">
+    <rect x="8" y="34" width="128" height="60" rx="6" fill="var(--sheet-bg)" stroke="var(--accent)" stroke-width="2"/>
+    <text x="72" y="60" text-anchor="middle" fill="var(--text)" font-family="monospace" font-size="11.5" font-weight="700">Memtable</text>
+    <text x="72" y="78" text-anchor="middle" fill="var(--text-muted)" font-family="sans-serif" font-size="10">RAM · Ordenado</text>
+
+    <line x1="136" y1="64" x2="188" y2="64" stroke="var(--text-muted)" stroke-width="1.8" stroke-dasharray="4 3"/>
+    <polygon points="188,59 198,64 188,69" fill="var(--text-muted)"/>
+    <text x="166" y="54" text-anchor="middle" fill="var(--text-faint)" font-family="monospace" font-size="9">flush</text>
+
+    <rect x="200" y="18" width="150" height="40" rx="5" fill="var(--sheet-bg)" stroke="var(--border-strong)" stroke-width="1.5"/>
+    <text x="275" y="42" text-anchor="middle" fill="var(--text)" font-family="monospace" font-size="11">SSTable Seg #01</text>
+
+    <rect x="200" y="70" width="150" height="40" rx="5" fill="var(--sheet-bg)" stroke="var(--border-strong)" stroke-width="1.5"/>
+    <text x="275" y="94" text-anchor="middle" fill="var(--text)" font-family="monospace" font-size="11">SSTable Seg #02</text>
+
+    <line x1="350" y1="38" x2="412" y2="60" stroke="var(--text-muted)" stroke-width="1.6"/>
+    <line x1="350" y1="90" x2="412" y2="68" stroke="var(--text-muted)" stroke-width="1.6"/>
+    <polygon points="410,58 422,64 410,70" fill="var(--text-muted)"/>
+
+    <rect x="424" y="34" width="166" height="60" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.8"/>
+    <text x="507" y="60" text-anchor="middle" fill="var(--accent)" font-family="monospace" font-size="11.5" font-weight="700">Compactado L1</text>
+    <text x="507" y="78" text-anchor="middle" fill="var(--text-muted)" font-family="sans-serif" font-size="10">Secuencial · Inmutable</text>
+  </svg>`;
+}
+
+// =========================================================
+// RENDERING ENGINE
+// =========================================================
+function renderAll() {
+  const book = getBook();
+  const page = getPage();
+  const d = DESIGNS[state.design];
+
+  appRoot.dataset.design = state.design;
+  appRoot.dataset.format = book.format;
+  appRoot.classList.toggle('zen-mode', state.zen);
+
+  // Outer switcher bar state
+  document.querySelectorAll('.design-tab').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.pick === state.design);
+  });
+  document.getElementById('design-pitch').innerHTML = d.pitch;
+
+  // Apply reading malleability CSS vars
+  const fontMap = {
+    serif: 'var(--font-reading)',
+    sans: 'var(--font-ui)',
+    mono: 'var(--font-mono)'
+  };
+  appRoot.style.setProperty('--reading-font', fontMap[state.fontMode]);
+  appRoot.style.setProperty('--reading-size', state.fontSize + 'px');
+  appRoot.style.setProperty('--reading-lh', state.lineHeight);
+  appRoot.style.setProperty('--reading-width', state.colWidth + 'px');
+
+  // Panel open/collapsed state
+  const leftEl = document.getElementById('left-panel');
+  const rightEl = document.getElementById('right-panel');
+  const inLib = state.view === 'library';
+  leftEl.classList.toggle('collapsed', inLib || !state.leftOpen);
+  rightEl.classList.toggle('collapsed', inLib || !state.rightOpen);
+
+  // Topbar / Kami / Swiss / Obsidian labels
+  const bookNotes = NOTES.filter(n => n.bookId === book.id);
+  document.getElementById('top-format-badge').textContent = book.formatLabel;
+  document.getElementById('top-book-title').textContent = inLib ? 'Biblioteca Hoofy' : book.title;
+  document.getElementById('top-loc-badge').textContent = inLib ? `${BOOKS.length} libros` : page.loc;
+  document.getElementById('top-notes-count').textContent = bookNotes.length;
+  document.getElementById('kami-title').textContent = inLib ? 'Biblioteca' : book.title;
+  document.getElementById('kami-loc').textContent = inLib ? `${BOOKS.length} libros` : page.loc;
+
+  document.getElementById('swiss-page-num').textContent = page.num;
+  document.getElementById('swiss-fmt-label').textContent = `${book.formatLabel} // ${book.format === 'manga' ? (state.mangaRtl ? 'RTL' : 'LTR') : 'ANCLA ACTIVA'}`;
+  document.getElementById('swiss-pct-label').textContent = `${book.progress}%`;
+
+  const profileLabels = {
+    pdf: 'Perfil: Estudio PDF',
+    epub: 'Perfil: Libro Reflow',
+    mobi: 'Perfil: MOBI Reflow',
+    manga: `Perfil: Manga (${state.mangaRtl ? 'RTL' : 'LTR'})`
+  };
+  document.getElementById('left-profile-chip').textContent = profileLabels[book.format];
+
+  // Obsidian status bar & tabs
+  document.getElementById('obs-stat-fmt').textContent = book.format === 'manga'
+    ? `MANGA · ${state.mangaMode.toUpperCase()} · ${state.mangaRtl ? 'RTL' : 'LTR'}`
+    : `${book.formatLabel} · HiDPI 2x`;
+  document.getElementById('obs-stat-hash').textContent = book.hash;
+  document.getElementById('obs-stat-loc').textContent = `${page.loc} · ${book.totalLabel}`;
+  document.getElementById('obs-stat-notes').textContent = `${bookNotes.length} notas`;
+
+  document.getElementById('rail-lib').classList.toggle('active', inLib);
+  document.getElementById('rail-toc').classList.toggle('active', !inLib && state.leftOpen);
+  document.getElementById('rail-notes').classList.toggle('active', !inLib && state.rightOpen);
+  document.getElementById('btn-nav-library').classList.toggle('active', inLib);
+  document.getElementById('btn-toggle-left').classList.toggle('active', !inLib && state.leftOpen);
+  document.getElementById('btn-toggle-right').classList.toggle('active', !inLib && state.rightOpen);
+
+  document.getElementById('right-panel-title').textContent =
+    state.design === 'swiss' ? '03 · ZETTELKASTEN CARDS' :
+    state.design === 'nocturne' ? 'Diario de Lectura' :
+    'Notas y Subrayados';
+
+  renderObsidianTabs();
+  renderToc();
+  renderNotesPanel();
+
+  // Switch center view
+  document.getElementById('library-view').style.display = inLib ? 'block' : 'none';
+  document.getElementById('reader-scroll').style.display = inLib ? 'none' : 'block';
+  document.getElementById('bottom-scrubber').style.display = (inLib || state.design === 'obsidian') ? 'none' : 'flex';
+
+  if (inLib) {
+    renderLibrary();
+  } else {
+    renderReader();
+  }
+
+  // Scrubber sync
+  const scrub = document.getElementById('page-scrubber');
+  scrub.max = Math.max(0, book.pages.length - 1);
+  scrub.value = state.pageIdx;
+  document.getElementById('scrubber-label').textContent = page.loc;
+  document.getElementById('quick-note-anchor').textContent = page.loc;
+}
+
+function renderObsidianTabs() {
+  const wrap = document.getElementById('obsidian-tabs');
+  wrap.innerHTML = state.openTabs.map(id => {
+    const b = getBook(id);
+    const active = state.view === 'reader' && state.bookId === id;
+    return `<button class="doc-tab ${active ? 'active' : ''}" onclick="openBook('${b.id}')">
+      <span class="fmt-dot" style="background:${b.color}"></span>
+      <span>${b.shortTitle}</span>
+    </button>`;
+  }).join('') + `<button class="doc-tab" onclick="setView('library')" title="Abrir otro libro">＋ Biblioteca</button>`;
+}
+
+function renderToc() {
+  const book = getBook();
+  const el = document.getElementById('toc-list');
+  el.innerHTML = book.toc.map(item => `
+    <button class="toc-item ${item.pageIdx === state.pageIdx ? 'active' : ''}" onclick="goToPage(${item.pageIdx})">
+      <span>${item.label}</span>
+      <span class="toc-loc">${item.loc}</span>
+    </button>
+  `).join('');
+}
+
+function renderLibrary() {
+  const grid = document.getElementById('library-grid');
+  const list = state.libFilter === 'all' ? BOOKS : BOOKS.filter(b => b.format === state.libFilter);
+  grid.innerHTML = list.map(b => {
+    const count = NOTES.filter(n => n.bookId === b.id).length;
+    return `<article class="book-card" onclick="openBook('${b.id}')">
+      <div class="book-cover-wrap">${renderBookCoverSvg(b)}</div>
+      <div>
+        <div class="book-title">${b.title}</div>
+        <div class="book-author">${b.author}</div>
+      </div>
+      <div class="book-meta-row">
+        <span class="pill-badge">${b.formatLabel}</span>
+        <span>${count} notas · ${b.progress}%</span>
+      </div>
+      <div class="progress-track"><div class="progress-fill" style="width:${b.progress}%"></div></div>
+    </article>`;
+  }).join('');
+}
+
+function injectHighlights(text, blockNotes) {
+  let html = escapeHtml(text);
+  blockNotes.forEach(n => {
+    if (!n.quote) return;
+    const escapedQuote = escapeHtml(n.quote);
+    if (html.includes(escapedQuote)) {
+      const pulse = state.pulseNoteId === n.id ? 'anchor-pulse' : '';
+      html = html.replace(
+        escapedQuote,
+        `<mark class="hl-span ${pulse}" data-color="${n.color}" data-note-id="${n.id}" onclick="focusNoteCard('${n.id}', event)" title="Nota guardada en ${n.locLabel}: ${escapeAttr(n.body)}">${escapedQuote}</mark>`
+      );
+    }
+  });
+  return html;
+}
+
+function renderReader() {
+  const book = getBook();
+  const page = getPage();
+  const layout = document.getElementById('reading-layout');
+  const pageNotes = NOTES.filter(n => n.bookId === book.id && n.pageIdx === state.pageIdx);
+
+  if (book.format === 'manga') {
+    const spreadClass = `${state.mangaMode} ${state.mangaRtl ? 'rtl' : ''}`;
+    const slots = state.mangaMode === 'single' ? [page.mangaSpread[0]] : page.mangaSpread;
+    const pagesHtml = slots.map((pgNum, slotIdx) => {
+      const pins = pageNotes.filter(n => n.pin && (state.mangaMode === 'single' || n.pin.pageSlot === slotIdx));
+      const pinsHtml = pins.map(n => `
+        <div class="manga-pin ${state.pulseNoteId === n.id ? 'anchor-pulse' : ''}"
+             style="left:${n.pin.x}%;top:${n.pin.y}%;width:${n.pin.w}%;height:${n.pin.h}%"
+             onclick="focusNoteCard('${n.id}', event)">
+          <span class="manga-pin-tag">✎ ${n.locLabel}</span>
+        </div>
+      `).join('');
+      return `<div class="manga-page-frame" onclick="pinMangaNote(event, ${slotIdx})" title="Haz clic en cualquier viñeta para crear una nota anclada aquí">
+        ${renderMangaPanelSvg(pgNum)}
+        ${pinsHtml}
+      </div>`;
+    }).join('');
+
+    layout.innerHTML = `
+      <div class="manga-stage">
+        <div class="manga-toolbar-inline">
+          <span class="pill-badge accent">MANGA PROFILE</span>
+          <button class="btn ${state.mangaMode === 'single' ? 'active' : ''}" onclick="setMangaMode('single')">Página única</button>
+          <button class="btn ${state.mangaMode === 'spread' ? 'active' : ''}" onclick="setMangaMode('spread')">Doble página</button>
+          <button class="btn ${state.mangaMode === 'webtoon' ? 'active' : ''}" onclick="setMangaMode('webtoon')">Webtoon vertical</button>
+          <button class="btn ${state.mangaRtl ? 'active' : ''}" onclick="toggleMangaRtl()">Dirección: ${state.mangaRtl ? 'RTL (←)' : 'LTR (→)'}</button>
+          <span style="font-size:11.5px;color:var(--text-muted);margin-left:4px">Tip: haz clic sobre una viñeta para anclar una nota</span>
+        </div>
+        <div class="manga-spread-row ${spreadClass}">${pagesHtml}</div>
+      </div>
+    `;
+    return;
+  }
+
+  // PDF / EPUB / MOBI Reading Sheet
+  const blocksHtml = page.blocks.map(blk => {
+    const bNotes = pageNotes.filter(n => n.blockId === blk.id);
+    if (blk.type === 'h3') return `<h3 data-block="${blk.id}">${escapeHtml(blk.text)}</h3>`;
+    if (blk.type === 'quote') return `<blockquote data-block="${blk.id}">${injectHighlights(blk.text, bNotes)}</blockquote>`;
+    if (blk.type === 'diagram') {
+      return `<figure class="pdf-figure" data-block="${blk.id}">
+        ${renderPdfDiagramSvg()}
+        <figcaption class="pdf-figure-cap">${escapeHtml(blk.caption)}</figcaption>
+      </figure>`;
+    }
+    return `<p data-block="${blk.id}">${injectHighlights(blk.text, bNotes)}</p>`;
+  }).join('');
+
+  const marginaliaHtml = pageNotes.map(n => `
+    <div class="margin-note-card" style="border-left-color:var(--hl-${n.color}-solid)" onclick="jumpToNote('${n.id}')">
+      <div class="margin-note-loc">✎ ${n.locLabel} · ${n.anchorCode}</div>
+      <div class="margin-note-body">${escapeHtml(n.body)}</div>
+    </div>
+  `).join('');
+
+  const invertClass = (book.format === 'pdf' && state.pdfInvert) ? 'pdf-invert' : '';
+  layout.innerHTML = `
+    <article class="reading-sheet ${invertClass}" id="reading-sheet">
+      <div class="doc-kicker">
+        <span>${escapeHtml(book.title)} · ${escapeHtml(book.author)}</span>
+        <span>${escapeHtml(page.loc)}</span>
+      </div>
+      <h2 class="doc-chapter-title">${escapeHtml(page.chapter)}</h2>
+      <div class="doc-prose" id="doc-prose">${blocksHtml}</div>
+      <div style="margin-top:34px;padding-top:14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;font-size:12px;color:var(--text-faint)">
+        <button class="btn ghost" onclick="stepPage(-1)" ${state.pageIdx === 0 ? 'disabled style="opacity:0.4"' : ''}>← Página anterior</button>
+        <span style="font-family:var(--font-mono);font-size:11px">Selecciona texto con el ratón para subrayar o anotar</span>
+        <button class="btn ghost" onclick="stepPage(1)" ${state.pageIdx >= book.pages.length - 1 ? 'disabled style="opacity:0.4"' : ''}>Página siguiente →</button>
+      </div>
+    </article>
+    <aside class="marginalia-col ${pageNotes.length ? 'has-notes' : ''}">
+      <div style="font-family:var(--font-mono);font-size:10px;text-transform:uppercase;letter-spacing:0.08em;color:var(--text-faint)">Marginalia · ${page.loc}</div>
+      ${marginaliaHtml}
+    </aside>
+  `;
+}
+
+function renderNotesPanel() {
+  const book = getBook();
+  let list = NOTES.filter(n => n.bookId === book.id);
+  if (state.colorFilter !== 'all') list = list.filter(n => n.color === state.colorFilter);
+
+  document.getElementById('notes-count-label').textContent = `${list.length} ${list.length === 1 ? 'nota' : 'notas'}`;
+  const container = document.getElementById('notes-list');
+
+  if (!list.length) {
+    container.innerHTML = `<div style="padding:26px 12px;text-align:center;color:var(--text-faint);font-size:12.5px">
+      Sin notas con este filtro.<br>Subraya texto o escribe una nota abajo para guardarla con su ubicación exacta.
+    </div>`;
+    return;
+  }
+
+  container.innerHTML = list.map((n, idx) => {
+    const swissIndex = state.design === 'swiss'
+      ? `<span style="font-family:var(--font-mono);font-size:10px;font-weight:700;color:var(--text-faint)">CARD ${String(idx + 1).padStart(2, '0')}</span>`
+      : '';
+    return `<div class="note-card" id="note-card-${n.id}" data-color="${n.color}">
+      <div class="note-card-top">
+        <div style="display:flex;align-items:center;gap:6px">
+          ${swissIndex}
+          <button class="note-loc-btn" onclick="jumpToNote('${n.id}')" title="Saltar al punto exacto (${n.anchorCode})">⌖ ${escapeHtml(n.locLabel)}</button>
+        </div>
+        <button class="btn ghost icon-only" style="padding:2px 5px;font-size:11px" onclick="deleteNote('${n.id}')" title="Eliminar nota">✕</button>
+      </div>
+      ${n.quote ? `<div class="note-quote">${escapeHtml(n.quote)}</div>` : ''}
+      <textarea class="note-editor-area" rows="2" oninput="updateNoteBody('${n.id}', this.value)">${escapeHtml(n.body)}</textarea>
+      <div class="note-tags">
+        <span class="note-tag">${escapeHtml(n.anchorCode)}</span>
+        ${n.tags.map(t => `<span class="note-tag">${escapeHtml(t)}</span>`).join('')}
+      </div>
+    </div>`;
+  }).join('');
+}
+
+// =========================================================
+// INTERACTIONS: NAVIGATION, HIGHLIGHTING, NOTES & EXPORT
+// =========================================================
+function selectDesign(key) {
+  state.design = key;
+  const d = DESIGNS[key];
+  state.leftOpen = d.leftDefault;
+  state.rightOpen = d.rightDefault;
+  state.zen = false;
+  closePopover();
+  renderAll();
+  showToast(`Diseño activo: ${d.name}`);
+}
+
+function setView(v) {
+  state.view = v;
+  closePopover();
+  renderAll();
+}
+
+function openBook(id) {
+  state.bookId = id;
+  state.pageIdx = 0;
+  state.view = 'reader';
+  if (!state.openTabs.includes(id)) state.openTabs.push(id);
+  renderAll();
+  const b = getBook(id);
+  showToast(`Abierto: ${b.title} (${b.formatLabel})`);
+}
+
+function goToPage(idx) {
+  const b = getBook();
+  state.pageIdx = Math.max(0, Math.min(idx, b.pages.length - 1));
+  state.view = 'reader';
+  renderAll();
+}
+
+function stepPage(delta) {
+  goToPage(state.pageIdx + delta);
+}
+
+function toggleLeft() {
+  state.leftOpen = !state.leftOpen;
+  if (state.design === 'kami' && state.leftOpen) state.rightOpen = false;
+  renderAll();
+}
+
+function toggleRight() {
+  state.rightOpen = !state.rightOpen;
+  if (state.design === 'kami' && state.rightOpen) state.leftOpen = false;
+  renderAll();
+}
+
+function toggleZen() {
+  state.zen = !state.zen;
+  closePopover();
+  renderAll();
+}
+
+function toggleAppearance() {
+  document.getElementById('appearance-popover').classList.toggle('open');
+}
+function closePopover() {
+  document.getElementById('appearance-popover').classList.remove('open');
+}
+
+function togglePdfInvert() {
+  state.pdfInvert = !state.pdfInvert;
+  const btn = document.getElementById('btn-pdf-invert');
+  btn.textContent = state.pdfInvert ? 'On' : 'Off';
+  btn.classList.toggle('active', state.pdfInvert);
+  renderReader();
+}
+
+function setMangaMode(mode) {
+  state.mangaMode = mode;
+  renderAll();
+}
+function toggleMangaRtl() {
+  state.mangaRtl = !state.mangaRtl;
+  renderAll();
+}
+
+function filterLibrary(fmt, el) {
+  state.libFilter = fmt;
+  document.querySelectorAll('[data-libfilter]').forEach(b => b.classList.remove('active'));
+  if (el) el.classList.add('active');
+  renderLibrary();
+}
+
+// Text Selection -> Floating Highlight Toolbar
+document.addEventListener('mouseup', (e) => {
+  const toolbar = document.getElementById('sel-toolbar');
+  if (toolbar.contains(e.target)) return;
+  const prose = document.getElementById('doc-prose');
+  if (!prose || state.view !== 'reader') { toolbar.classList.remove('visible'); return; }
+
+  const sel = window.getSelection();
+  const txt = sel ? sel.toString().trim() : '';
+  if (txt.length < 4 || !prose.contains(sel.anchorNode)) {
+    toolbar.classList.remove('visible');
+    state.pendingSelection = null;
+    return;
+  }
+
+  let el = sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement;
+  const blkEl = el ? el.closest('[data-block]') : null;
+  const blockId = blkEl ? blkEl.dataset.block : 'b1';
+  const rect = sel.getRangeAt(0).getBoundingClientRect();
+
+  state.pendingSelection = { text: txt.slice(0, 180), blockId };
+  toolbar.style.left = Math.max(12, Math.min(window.innerWidth - 260, rect.left + rect.width / 2 - 120)) + 'px';
+  toolbar.style.top = Math.max(12, rect.top - 48) + 'px';
+  toolbar.classList.add('visible');
+});
+
+function applyHighlight(color, openNoteFocus) {
+  if (!state.pendingSelection) return;
+  const book = getBook();
+  const page = getPage();
+  const id = 'n' + Date.now();
+  const anchorCode = book.format === 'pdf'
+    ? `pdf:p${page.num}:sel-${String(Date.now()).slice(-3)}`
+    : `reflow:${page.num}:${state.pendingSelection.blockId}`;
+
+  NOTES.unshift({
+    id,
+    bookId: book.id,
+    pageIdx: state.pageIdx,
+    blockId: state.pendingSelection.blockId,
+    locLabel: page.loc,
+    anchorCode,
+    color,
+    quote: state.pendingSelection.text,
+    body: openNoteFocus ? '' : 'Subrayado guardado desde el lector.',
+    tags: ['#subrayado']
+  });
+
+  window.getSelection().removeAllRanges();
+  document.getElementById('sel-toolbar').classList.remove('visible');
+  state.pendingSelection = null;
+  if (openNoteFocus) state.rightOpen = true;
+  state.pulseNoteId = id;
+  renderAll();
+  showToast(`Subrayado guardado en ${page.loc}`);
+
+  if (openNoteFocus) {
+    setTimeout(() => {
+      const card = document.getElementById('note-card-' + id);
+      if (card) {
+        const ta = card.querySelector('textarea');
+        if (ta) { ta.focus(); ta.placeholder = 'Escribe tu anotación para este subrayado…'; }
+      }
+    }, 60);
+  }
+}
+
+function copySelected() {
+  if (!state.pendingSelection) return;
+  navigator.clipboard?.writeText(state.pendingSelection.text).catch(() => {});
+  document.getElementById('sel-toolbar').classList.remove('visible');
+  window.getSelection().removeAllRanges();
+  showToast('Texto copiado');
+}
+
+function pinMangaNote(ev, slotIdx) {
+  if (ev.target.closest('.manga-pin')) return;
+  const frame = ev.currentTarget;
+  const rect = frame.getBoundingClientRect();
+  const x = Math.max(4, Math.min(72, Math.round(((ev.clientX - rect.left) / rect.width) * 100) - 12));
+  const y = Math.max(4, Math.min(76, Math.round(((ev.clientY - rect.top) / rect.height) * 100) - 10));
+  const page = getPage();
+  const id = 'n' + Date.now();
+
+  NOTES.unshift({
+    id,
+    bookId: state.bookId,
+    pageIdx: state.pageIdx,
+    blockId: 'panel-custom',
+    locLabel: page.loc,
+    anchorCode: `region:${page.num}:[${(x/100).toFixed(2)},${(y/100).toFixed(2)}]`,
+    color: state.newNoteColor,
+    quote: `[Viñeta fijada · Slot ${slotIdx + 1}]`,
+    body: 'Nueva nota anclada directamente sobre esta viñeta de manga.',
+    tags: ['#manga', '#viñeta'],
+    pin: { pageSlot: slotIdx, x, y, w: 24, h: 18 }
+  });
+  state.rightOpen = true;
+  state.pulseNoteId = id;
+  renderAll();
+  showToast(`Nota fijada en viñeta (${page.loc})`);
+}
+
+function focusQuickNote() {
+  state.rightOpen = true;
+  renderAll();
+  setTimeout(() => document.getElementById('quick-note-input').focus(), 80);
+}
+
+function saveQuickNote() {
+  const input = document.getElementById('quick-note-input');
+  const text = input.value.trim();
+  if (!text) { showToast('Escribe algo antes de guardar'); return; }
+  const book = getBook();
+  const page = getPage();
+  const id = 'n' + Date.now();
+  NOTES.unshift({
+    id,
+    bookId: book.id,
+    pageIdx: state.pageIdx,
+    blockId: null,
+    locLabel: page.loc,
+    anchorCode: `spot:${book.format}:${page.num}`,
+    color: state.newNoteColor,
+    quote: null,
+    body: text,
+    tags: ['#nota-pagina']
+  });
+  input.value = '';
+  renderAll();
+  showToast(`Nota guardada con ubicación ${page.loc}`);
+}
+
+function updateNoteBody(id, val) {
+  const n = NOTES.find(x => x.id === id);
+  if (n) n.body = val;
+}
+
+function deleteNote(id) {
+  NOTES = NOTES.filter(x => x.id !== id);
+  renderAll();
+  showToast('Nota eliminada');
+}
+
+function jumpToNote(id) {
+  const n = NOTES.find(x => x.id === id);
+  if (!n) return;
+  state.bookId = n.bookId;
+  state.pageIdx = n.pageIdx;
+  state.view = 'reader';
+  state.pulseNoteId = id;
+  renderAll();
+  setTimeout(() => {
+    const target = document.querySelector(`[data-note-id="${id}"], .manga-pin.anchor-pulse`);
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, 60);
+  showToast(`Saltando a ${n.locLabel} (${n.anchorCode})`);
+}
+
+function focusNoteCard(id, ev) {
+  if (ev) ev.stopPropagation();
+  state.rightOpen = true;
+  state.pulseNoteId = id;
+  renderAll();
+  setTimeout(() => {
+    const card = document.getElementById('note-card-' + id);
+    if (card) {
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      card.classList.add('anchor-pulse');
+      setTimeout(() => card.classList.remove('anchor-pulse'), 1400);
+    }
+  }, 70);
+}
+
+// =========================================================
+// EXPORT ENGINE (Markdown / Obsidian / JSON)
+// =========================================================
+function buildExportContent() {
+  const book = getBook();
+  const list = NOTES.filter(n => n.bookId === book.id);
+  const colorName = { yellow: 'Idea', blue: 'Definición', green: 'Cita', rose: 'Duda' };
+
+  if (state.exportFmt === 'json') {
+    return JSON.stringify({
+      exported_by: 'Hoofy Reader (Blood 0.0.22)',
+      book: { id: book.hash, title: book.title, author: book.author, format: book.format },
+      notes: list.map(n => ({
+        location: n.locLabel,
+        anchor: n.anchorCode,
+        category: colorName[n.color] || n.color,
+        quote: n.quote,
+        note_md: n.body,
+        tags: n.tags
+      }))
+    }, null, 2);
+  }
+
+  if (state.exportFmt === 'obsidian') {
+    const lines = [
+      '---',
+      `title: "${book.title}"`,
+      `author: "${book.author}"`,
+      `format: ${book.format}`,
+      `book_hash: "${book.hash}"`,
+      `tags: [hoofy-reader, lectura, ${book.format}]`,
+      '---',
+      '',
+      `# ${book.title}`,
+      `*${book.author} · ${list.length} notas exportadas desde Hoofy Reader*`,
+      ''
+    ];
+    list.forEach(n => {
+      lines.push(`> [!quote] ${n.locLabel} · ${colorName[n.color]} (\`${n.anchorCode}\`)`);
+      if (n.quote) lines.push(`> ${n.quote}`);
+      lines.push('');
+      if (n.body) lines.push(n.body);
+      if (n.tags.length) lines.push(`_${n.tags.join(' ')}_`);
+      lines.push('\n---\n');
+    });
+    return lines.join('\n');
+  }
+
+  // Standard Markdown
+  const lines = [
+    `# Notas de lectura — ${book.title}`,
+    `**Autor:** ${book.author} | **Formato:** ${book.formatLabel} | **Hash:** \`${book.hash}\``,
+    ''
+  ];
+  list.forEach((n, i) => {
+    lines.push(`## ${i + 1}. ${n.locLabel} · [${colorName[n.color]}]`);
+    lines.push(`_Ancla:_ \`${n.anchorCode}\``);
+    if (n.quote) lines.push(`\n> ${n.quote}`);
+    if (n.body) lines.push(`\n${n.body}`);
+    lines.push('');
+  });
+  return lines.join('\n');
+}
+
+function openExportModal() {
+  closePopover();
+  document.getElementById('export-modal').classList.add('open');
+  renderExportPreview();
+}
+function closeExportModal() {
+  document.getElementById('export-modal').classList.remove('open');
+}
+function setExportFmt(fmt) {
+  state.exportFmt = fmt;
+  document.getElementById('exp-tab-md').classList.toggle('active', fmt === 'md');
+  document.getElementById('exp-tab-obs').classList.toggle('active', fmt === 'obsidian');
+  document.getElementById('exp-tab-json').classList.toggle('active', fmt === 'json');
+  renderExportPreview();
+}
+function renderExportPreview() {
+  document.getElementById('export-preview').textContent = buildExportContent();
+}
+function copyExport() {
+  navigator.clipboard?.writeText(buildExportContent()).catch(() => {});
+  showToast('Exportación copiada al portapapeles');
+}
+function downloadExport() {
+  const book = getBook();
+  const ext = state.exportFmt === 'json' ? 'json' : 'md';
+  const blob = new Blob([buildExportContent()], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${book.id}-notas.${ext}`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showToast(`Descargado ${book.id}-notas.${ext}`);
+}
+
+// =========================================================
+// COMMAND PALETTE (Ctrl+K)
+// =========================================================
+function getCommands() {
+  return [
+    ...Object.entries(DESIGNS).map(([k, v]) => ({ label: `Cambiar diseño → ${v.name}`, hint: 'UI', run: () => selectDesign(k) })),
+    ...BOOKS.map(b => ({ label: `Abrir libro → ${b.title} (${b.formatLabel})`, hint: b.formatLabel, run: () => openBook(b.id) })),
+    { label: 'Ir a la Biblioteca', hint: 'Vista', run: () => setView('library') },
+    { label: 'Nueva nota anclada en página actual', hint: 'N', run: () => focusQuickNote() },
+    { label: 'Exportar notas (Markdown / Obsidian / JSON)', hint: 'Export', run: () => openExportModal() },
+    { label: 'Alternar Modo Zen (sin distracciones)', hint: 'Z', run: () => toggleZen() },
+    { label: 'Alternar filtro tinta oscura PDF', hint: 'PDF', run: () => togglePdfInvert() }
+  ];
+}
+function openCmdPalette() {
+  closePopover();
+  const m = document.getElementById('cmd-modal');
+  const inp = document.getElementById('cmd-input');
+  m.classList.add('open');
+  inp.value = '';
+  renderCmdList('');
+  setTimeout(() => inp.focus(), 40);
+}
+function closeCmdPalette() {
+  document.getElementById('cmd-modal').classList.remove('open');
+}
+function renderCmdList(q) {
+  const query = q.trim().toLowerCase();
+  const cmds = getCommands().filter(c => c.label.toLowerCase().includes(query));
+  const listEl = document.getElementById('cmd-list');
+  listEl.innerHTML = '';
+  cmds.forEach(c => {
+    const b = document.createElement('button');
+    b.className = 'cmd-item';
+    b.innerHTML = `<span>${escapeHtml(c.label)}</span><span class="pill-badge">${escapeHtml(c.hint)}</span>`;
+    b.onclick = () => { closeCmdPalette(); c.run(); };
+    listEl.appendChild(b);
+  });
+}
+
+// =========================================================
+// HELPERS & EVENT WIRING
+// =========================================================
+function escapeHtml(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function escapeAttr(s) {
+  return escapeHtml(s).replace(/"/g, '&quot;');
+}
+let toastTimer = null;
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+// Design Switcher Buttons
+document.querySelectorAll('.design-tab').forEach(btn => {
+  btn.addEventListener('click', () => selectDesign(btn.dataset.pick));
+});
+
+// Fullscreen preview toggle
+function toggleFsPreview() {
+  state.fullscreenPreview = !state.fullscreenPreview;
+  document.getElementById('showcase-shell').classList.toggle('preview-fullscreen', state.fullscreenPreview);
+}
+document.getElementById('btn-toggle-fs').addEventListener('click', toggleFsPreview);
+document.getElementById('btn-exit-fs').addEventListener('click', toggleFsPreview);
+
+// Scrubber
+document.getElementById('page-scrubber').addEventListener('input', (e) => {
+  goToPage(parseInt(e.target.value, 10));
+});
+
+// Color filter & new note color dots
+document.querySelectorAll('#color-filters .color-dot').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.colorFilter = btn.dataset.c;
+    document.querySelectorAll('#color-filters .color-dot').forEach(x => x.classList.toggle('active', x === btn));
+    renderNotesPanel();
+  });
+});
+document.querySelectorAll('#new-note-colors .color-dot').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.newNoteColor = btn.dataset.c;
+    document.querySelectorAll('#new-note-colors .color-dot').forEach(x => x.classList.toggle('active', x === btn));
+  });
+});
+
+// Malleability controls
+document.querySelectorAll('#font-seg .seg-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.fontMode = btn.dataset.font;
+    document.querySelectorAll('#font-seg .seg-btn').forEach(x => x.classList.toggle('active', x === btn));
+    renderAll();
+  });
+});
+document.getElementById('range-fontsize').addEventListener('input', (e) => {
+  state.fontSize = parseFloat(e.target.value);
+  document.getElementById('val-fontsize').textContent = state.fontSize + 'px';
+  renderAll();
+});
+document.getElementById('range-lh').addEventListener('input', (e) => {
+  state.lineHeight = parseFloat(e.target.value);
+  document.getElementById('val-lh').textContent = state.lineHeight.toFixed(2);
+  renderAll();
+});
+document.getElementById('range-width').addEventListener('input', (e) => {
+  state.colWidth = parseInt(e.target.value, 10);
+  document.getElementById('val-width').textContent = state.colWidth + 'px';
+  renderAll();
+});
+
+// Modals close on backdrop
+document.getElementById('export-modal').addEventListener('click', (e) => {
+  if (e.target.id === 'export-modal') closeExportModal();
+});
+document.getElementById('cmd-modal').addEventListener('click', (e) => {
+  if (e.target.id === 'cmd-modal') closeCmdPalette();
+});
+document.getElementById('cmd-input').addEventListener('input', (e) => renderCmdList(e.target.value));
+
+// Keyboard shortcuts
+document.addEventListener('keydown', (e) => {
+  const tag = (e.target.tagName || '').toLowerCase();
+  const typing = tag === 'input' || tag === 'textarea';
+
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    openCmdPalette();
+    return;
+  }
+  if (e.key === 'Escape') {
+    closeCmdPalette();
+    closeExportModal();
+    closePopover();
+    document.getElementById('sel-toolbar').classList.remove('visible');
+    if (state.zen) toggleZen();
+    return;
+  }
+  if (typing) return;
+
+  const map = { '1': 'atelier', '2': 'obsidian', '3': 'kami', '4': 'swiss', '5': 'nocturne' };
+  if (map[e.key]) { selectDesign(map[e.key]); return; }
+  if (e.key.toLowerCase() === 'z') { toggleZen(); return; }
+  if (e.key.toLowerCase() === 'f') { toggleFsPreview(); return; }
+  if (e.key.toLowerCase() === 'n' && state.view === 'reader') { e.preventDefault(); focusQuickNote(); return; }
+  if (e.key === 'ArrowRight' && state.view === 'reader') { stepPage(1); }
+  if (e.key === 'ArrowLeft' && state.view === 'reader') { stepPage(-1); }
+});
+
+// Initial render
+renderAll();
+</script>
+</body>
+</html>

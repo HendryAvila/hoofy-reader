@@ -1,0 +1,20 @@
+/// PDFium C FFI engine for Hoofy Reader (Apache-2.0 prebuilt binaries for Linux/macOS/Windows).
+Package {
+    name: "hoofy.doc.pdf"
+    src: "src"
+    caps: [.Fs]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "hoofy.core" }
+        Dep { name: "hoofy.doc" }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["hoofy_pdf_*"]
+        common: Link {
+            c_sources: ["native/hoofy_pdfium.c"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
+            libs: ["pdfium"]
+        }
+    } }
+}

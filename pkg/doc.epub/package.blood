@@ -1,0 +1,12 @@
+/// Pure-Blood EPUB 2/3 parser and reflow chapter engine over `zip` + `hoofy.doc`.
+Package {
+    name: "hoofy.doc.epub"
+    src: "src"
+    caps: [.Fs]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "hoofy.core" }
+        Dep { name: "hoofy.doc" }
+        Dep { name: "zip", source: .Blood }
+    ]
+}

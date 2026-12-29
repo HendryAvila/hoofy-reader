@@ -1,0 +1,46 @@
+namespace hoofy.doc
+
+test "html_to_reflow_blocks extracts headings, paragraphs, quotes and entities" {
+    let html = r##"
+<!DOCTYPE html>
+<html>
+<head><title>Ignored Title</title><style>p { color: red; }</style></head>
+<body>
+  <h1>La Biblioteca de Babel</h1>
+  <p>El universo &mdash;que otros llaman la Biblioteca&mdash; es infinito.</p>
+  <blockquote>&laquo;Es una esfera cuyo centro es cualquier hex&aacute;gono.&raquo;</blockquote>
+  <ul><li>Primer anaquel</li><li>Segundo anaquel</li></ul>
+</body>
+</html>
+"##
+    let blocks = html_to_reflow_blocks(html)
+    assert blocks.len() == 5u64
+    assert blocks[0].kind == .Heading { level: 1u8 }
+    assert blocks[0].text == "La Biblioteca de Babel"
+    assert blocks[1].kind == .Paragraph
+    assert blocks[1].text.contains("—que otros llaman la Biblioteca—")
+    assert blocks[2].kind == .Blockquote
+    assert blocks[2].text.contains("hexágono")
+    assert blocks[3].kind == .ListItem
+    assert blocks[3].text == "Primer anaquel"
+}
+
+test "natural_cmp sorts manga chapter page filenames numerically" {
+    assert natural_cmp("ch01_p2.jpg", "ch01_p10.jpg") == .Less
+    assert natural_cmp("page_010.webp", "page_2.webp") == .Greater
+    assert natural_cmp("Page_01.png", "page_01.png") == .Equal
+}
+
+test "compute_spread_pair respects cover offset and RTL manga progression" {
+    // Cover page 0 is shown solo
+    let c0 = compute_spread_pair(0u32, 20u32, .Spread, .Rtl, true)
+    assert c0.left == .Some(0u32) && c0.right == .None
+
+    // Pages 1 & 2 in RTL place page 2 on left, page 1 on right
+    let rtl = compute_spread_pair(1u32, 20u32, .Spread, .Rtl, true)
+    assert rtl.left == .Some(2u32) && rtl.right == .Some(1u32)
+
+    // Same pages in LTR place page 1 on left, page 2 on right
+    let ltr = compute_spread_pair(1u32, 20u32, .Spread, .Ltr, true)
+    assert ltr.left == .Some(1u32) && ltr.right == .Some(2u32)
+}

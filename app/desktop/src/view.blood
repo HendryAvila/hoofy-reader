@@ -1,0 +1,1705 @@
+/// `01 · Atelier Editorial` native GPU UI built on Blood `pkg/ui`.
+namespace hoofy.desktop
+
+priv fn rgb(c: hoofy.theme.Rgb8, a: f32) -> ui.Color {
+    ui.Color.srgb(c.r, c.g, c.b, a)
+}
+
+priv fn truncate_label(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let cut = s.floor_char_boundary(max_bytes)
+    "${s[0u64..cut]}…"
+}
+
+priv fn reading_body_face(s: AppState) -> u8 {
+    match s.typography.font_family {
+        .Serif => FACE_SERIF
+        .Sans => ui.FACE_REGULAR
+        .Mono => ui.FACE_MONO
+    }
+}
+
+priv fn draw_h_rule(key: str, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(t.border, 1.0)) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+}
+
+priv fn draw_v_rule(key: str, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let st = v.style(ui.Style { bg: .Some(rgb(t.border, 1.0)) })
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st })
+}
+
+priv fn make_btn_style(mut v: ui.View<AppMsg>, t: hoofy.theme.AtelierTheme, active: bool) -> ui.StyleId {
+    if active {
+        v.style(ui.Style {
+            pad: ui.Insets.xy(10.0, 5.0)
+            radius: t.radius_sm
+            border_w: 1.0
+            bg: .Some(rgb(t.accent, 0.13))
+            hover_bg: .Some(rgb(t.accent, 0.20))
+            pressed_bg: .Some(rgb(t.accent, 0.26))
+            border: .Some(rgb(t.accent, 0.85))
+            color: .Some(rgb(t.accent, 1.0))
+            font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        })
+    } else {
+        v.style(ui.Style {
+            pad: ui.Insets.xy(10.0, 5.0)
+            radius: t.radius_sm
+            border_w: 1.0
+            bg: .Some(rgb(t.bg_elev, 1.0))
+            hover_bg: .Some(rgb(t.bg_hover, 1.0))
+            pressed_bg: .Some(rgb(t.bg_subtle, 1.0))
+            border: .Some(rgb(t.border, 1.0))
+            color: .Some(rgb(t.text, 1.0))
+            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        })
+    }
+}
+
+priv fn make_ghost_btn_style(mut v: ui.View<AppMsg>, t: hoofy.theme.AtelierTheme, active: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 5.0)
+        radius: t.radius_sm
+        bg: if active { .Some(rgb(t.accent, 0.13)) } else { .None }
+        hover_bg: .Some(rgb(t.bg_subtle, 1.0))
+        pressed_bg: .Some(rgb(t.bg_hover, 1.0))
+        color: .Some(if active { rgb(t.accent, 1.0) } else { rgb(t.text_muted, 1.0) })
+        hover_color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+    })
+}
+
+priv fn make_accent_btn_style(mut v: ui.View<AppMsg>, t: hoofy.theme.AtelierTheme) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 5.0)
+        radius: t.radius_sm
+        bg: .Some(rgb(t.accent, 1.0))
+        hover_bg: .Some(ui.Color.mix_srgb(rgb(t.accent, 1.0), rgb(t.accent_fg, 1.0), 0.10))
+        pressed_bg: .Some(ui.Color.mix_srgb(rgb(t.accent, 1.0), rgb(t.bg, 1.0), 0.14))
+        color: .Some(rgb(t.accent_fg, 1.0))
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    })
+}
+
+priv fn make_badge_style(mut v: ui.View<AppMsg>, t: hoofy.theme.AtelierTheme, accented: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(7.0, 2.0)
+        radius: 4.0
+        border_w: if accented { 0.0 } else { 1.0 }
+        bg: .Some(if accented { rgb(t.accent, 0.12) } else { rgb(t.bg_subtle, 1.0) })
+        border: if accented { .None } else { .Some(rgb(t.border, 1.0)) }
+        color: .Some(if accented { rgb(t.accent, 1.0) } else { rgb(t.text_muted, 1.0) })
+        font: ui.Font.sized(10.5, ui.FACE_MONO)
+    })
+}
+
+/// Deterministic `ui.Id` for the inline side-note composer field (used for `cmds.focus(...)`).
+pub fn side_note_field_id() -> ui.Id {
+    ui.Id.root()
+        .child("root")
+        .child("shell")
+        .child("body")
+        .child("right_notes_wrap")
+        .child("right_notes")
+        .child("side_composer_wrap")
+        .child("side_composer")
+        .child("side_composer_body")
+        .child("side_note_draft")
+}
+
+/// Deterministic `ui.Id` for an inline saved-note editor field at index `ix`.
+pub fn edit_note_field_id(ix: u64) -> ui.Id {
+    ui.Id.root()
+        .child("root")
+        .child("shell")
+        .child("body")
+        .child("right_notes_wrap")
+        .child("right_notes")
+        .child("notes_scroll")
+        .child("notes_col")
+        .index(ix)
+        .child("ncard")
+        .child("edit_note_draft")
+}
+
+/// Root UI declaration for Hoofy Reader (`01 · Atelier Editorial`).
+pub fn draw_app(s: AppState, mut v: ui.View<AppMsg>) {
+    let t = s.theme.clone()
+    let root_st = v.style(ui.Style { bg: .Some(rgb(t.bg, 1.0)) })
+    let side_notes_visible = !s.zen_mode && (s.right_open || s.composing_side_note || s.editing_note_id.is_some())
+    let is_fixed_format = match s.active_book {
+        .Some(b) => b.format == .Pdf || b.format == .Manga
+        .None => false
+    }
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        // Safe modifier-based shortcuts (never hijack plain letters like e/b/z while typing in note or search fields!)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .CloseModal)
+        v.key(ui.KeyIn.Char { ch: 107u32 }, ui.Mods { cmd: true }, .OpenCommandPalette)
+        v.key(ui.KeyIn.Char { ch: 111u32 }, ui.Mods { cmd: true }, .OpenFileDialog)
+        v.key(ui.KeyIn.Char { ch: 101u32 }, ui.Mods { cmd: true }, .OpenExportModal)
+        v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods { cmd: true }, .ToggleBookmark)
+        v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .ToggleZen)
+        if s.modal == .None && s.view == .Reader && !side_notes_visible && is_fixed_format {
+            v.key(ui.KeyIn.Left, ui.Mods {}, .PrevPage)
+            v.key(ui.KeyIn.Right, ui.Mods {}, .NextPage)
+        }
+
+        // Clean Atelier Editorial vertical frame: Refined Masthead + Full-Height Workspace (no bottom chrome)
+        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if !s.zen_mode {
+                draw_masthead(s, t.clone(), mut v)
+            }
+
+            v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                if s.view == .Library {
+                    draw_library(s, t.clone(), mut v)
+                } else {
+                    if !s.zen_mode && s.left_open {
+                        draw_left_toc(s, t.clone(), mut v)
+                    }
+                    draw_reader_stage(s, t.clone(), side_notes_visible, mut v)
+                    if side_notes_visible {
+                        draw_right_notes(s, t.clone(), mut v)
+                    }
+                }
+            }
+
+            if s.zen_mode {
+                draw_zen_strip(s, t.clone(), mut v)
+            }
+        }
+
+        // Modal overlays (Appearance/Themes, Export Studio, Open Path, Command Palette)
+        match s.modal {
+            .Appearance => draw_appearance_modal(s, t.clone(), mut v)
+            .Export => draw_export_modal(s, t.clone(), mut v)
+            .OpenPath => draw_open_path_modal(s, t.clone(), mut v)
+            .CommandPalette => draw_command_palette(s, t.clone(), mut v)
+            .None => {}
+        }
+    }
+}
+
+/// Seamless `01 · Atelier Editorial` masthead: sits on `t.bg` with italic serif title and 1px bottom rule.
+priv fn draw_masthead(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg, 1.0))
+        pad: ui.Insets.xy(20.0, 9.0)
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(15.5, FACE_SERIF_ITALIC)
+    })
+    let ghost_lib = make_ghost_btn_style(mut v, t.clone(), s.view == .Library)
+    let ghost_toc = make_ghost_btn_style(mut v, t.clone(), s.view == .Reader && s.left_open)
+    let ghost_plain = make_ghost_btn_style(mut v, t.clone(), false)
+    let ghost_theme = make_ghost_btn_style(mut v, t.clone(), s.modal == .Appearance)
+    let ghost_zen = make_ghost_btn_style(mut v, t.clone(), s.zen_mode)
+    let notes_btn = make_btn_style(mut v, t.clone(), s.view == .Reader && s.right_open)
+    let export_btn = make_accent_btn_style(mut v, t.clone())
+    let fmt_badge = make_badge_style(mut v, t.clone(), true)
+    let loc_badge = make_badge_style(mut v, t.clone(), false)
+
+    v.col("masthead_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("masthead", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0, style: bar_st }) { mut v =>
+            v.row("left_nav", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                v.button_styled("btn_lib", "Biblioteca", ghost_lib, .ShowLibrary)
+                if s.view == .Reader {
+                    v.button_styled("btn_toc", "Índice", ghost_toc, .ToggleLeftToc)
+                }
+                v.button_styled("btn_open", "+ Abrir", ghost_plain, .OpenFileDialog)
+            }
+
+            v.row("center_title", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 9.0 }) { mut v =>
+                if s.view == .Library {
+                    v.text("lib_hdr", "Hoofy Reader · Atelier Editorial", title_st)
+                    v.text("lib_cnt", "${s.books.len()} libros", loc_badge)
+                } else if s.active_book is .Some(b) {
+                    v.text("fmt_pill", b.format.display_label(), fmt_badge)
+                    v.text("book_title", truncate_label(b.title, 44u64), title_st)
+                    let meta_pill = match b.format {
+                        .Pdf | .Manga => "Pág. ${s.current_page + 1u32} / ${s.total_pages}"
+                        .Epub | .Mobi => "${s.total_pages} secciones"
+                    }
+                    v.text("loc_pill", meta_pill, loc_badge)
+                }
+            }
+
+            v.row("right_nav", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                v.button_styled("btn_theme", "Aa", ghost_theme, .ToggleAppearance)
+                if s.view == .Reader {
+                    v.button_styled("btn_bm", "★", ghost_plain, .ToggleBookmark)
+                    v.button_styled("btn_zen", "Zen", ghost_zen, .ToggleZen)
+                    v.button_styled("btn_notes", "Notas (${s.notes.len()})", notes_btn, .ToggleRightNotes)
+                    v.button_styled("btn_export", "Exportar", export_btn, .OpenExportModal)
+                }
+            }
+        }
+        draw_h_rule("masthead_rule", t, mut v)
+    }
+}
+
+/// Visual Bookshelf Library Grid with real book cover photos, centered inside the viewport.
+priv fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let h1_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(30.0, FACE_DISPLAY)
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(14.0, FACE_SERIF_ITALIC)
+    })
+    let empty_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(14.0, FACE_SERIF)
+    })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 6.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let accent_btn = make_accent_btn_style(mut v, t.clone())
+    let plain_btn = make_btn_style(mut v, t.clone(), false)
+    let fmt_badge = make_badge_style(mut v, t.clone(), true)
+    let meta_badge = make_badge_style(mut v, t.clone(), false)
+
+    v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(36.0, 28.0) }) { mut v =>
+        v.col("lib_center", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+            v.col("lib_inner", ui.Box { w: .Fill, h: .Hug, max_w: 1120.0, gap: 22.0 }) { mut v =>
+                v.row("lib_head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 16.0 }) { mut v =>
+                    v.col("lib_titles", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                        v.text("h1", "Tu Biblioteca", h1_st)
+                        v.text("sub", "PDF, EPUB, MOBI y Manga con subrayados y notas ancladas en SQLite.", sub_st)
+                    }
+                    v.row("lib_actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                        v.button_styled("open_sys", "Abrir archivo...", accent_btn, .OpenFileDialog)
+                        v.button_styled("open_path", "Abrir ruta...", plain_btn, .OpenPathModal)
+                    }
+                }
+
+                // Search + format filter pills
+                v.row("lib_filters", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.field(
+                        "lib_search",
+                        "Buscar libro o autor...",
+                        s.lib_search,
+                        ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 34.0 }, style: field_st },
+                    ) { move q => AppMsg.SetLibSearch { query: move q } }
+
+                    let f_all = make_btn_style(mut v, t.clone(), s.lib_filter.is_none())
+                    let f_pdf = make_btn_style(mut v, t.clone(), s.lib_filter == .Some(.Pdf))
+                    let f_epub = make_btn_style(mut v, t.clone(), s.lib_filter == .Some(.Epub))
+                    let f_mobi = make_btn_style(mut v, t.clone(), s.lib_filter == .Some(.Mobi))
+                    let f_manga = make_btn_style(mut v, t.clone(), s.lib_filter == .Some(.Manga))
+                    v.button_styled("flt_all", "Todos", f_all, .SetLibFilter { format: .None })
+                    v.button_styled("flt_pdf", "PDF", f_pdf, .SetLibFilter { format: .Some(.Pdf) })
+                    v.button_styled("flt_epub", "EPUB", f_epub, .SetLibFilter { format: .Some(.Epub) })
+                    v.button_styled("flt_mobi", "MOBI", f_mobi, .SetLibFilter { format: .Some(.Mobi) })
+                    v.button_styled("flt_manga", "Manga", f_manga, .SetLibFilter { format: .Some(.Manga) })
+                }
+
+                draw_h_rule("lib_rule", t.clone(), mut v)
+
+                // Visual Bookshelf Grid of Books with Real Cover Photos
+                let q_lower = hoofy.core.to_ascii_lower(s.lib_search.trim())
+                let visible_books: Vec<hoofy.core.Book> = []
+                for b in s.books {
+                    if s.lib_filter is .Some(ff) {
+                        if b.format != ff { continue }
+                    }
+                    if !q_lower.is_empty() {
+                        let hay = hoofy.core.to_ascii_lower("${b.title} ${b.author}")
+                        if !hay.contains(q_lower) { continue }
+                    }
+                    visible_books.push(b.clone())
+                }
+
+                if visible_books.is_empty() {
+                    v.text("empty_lib", "No hay libros con este filtro. Pulsa «Abrir archivo...» para añadir un PDF, EPUB, MOBI o Manga CBZ.", empty_st)
+                } else {
+                    let vp_w = v.vp().w
+                    let cols_n: u64 = if vp_w >= 1220.0 { 5u64 } else if vp_w >= 960.0 { 4u64 } else if vp_w >= 720.0 { 3u64 } else { 2u64 }
+                    let tracks: Vec<ui.GridTrack> = []
+                    for _c in 0..cols_n {
+                        tracks.push(ui.GridTrack.Fixed { pt: 204.0 })
+                    }
+
+                    let book_card_st = v.style(ui.Style {
+                        pad: ui.Insets.all(12.0)
+                        radius: t.radius_md
+                        border_w: 1.0
+                        bg: .Some(rgb(t.sheet_bg, 1.0))
+                        hover_bg: .Some(rgb(t.bg_hover, 0.55))
+                        border: .Some(rgb(t.border, 1.0))
+                        hover_border: .Some(rgb(t.accent, 0.85))
+                        shadow_blur: 14.0
+                        shadow_dy: 3.0
+                        shadow_alpha: if t.is_dark { 0.35 } else { 0.07 }
+                    })
+                    let cover_frame_st = v.style(ui.Style {
+                        radius: 6.0
+                        border_w: 1.0
+                        bg: .Some(rgb(t.bg_subtle, 1.0))
+                        border: .Some(rgb(t.border_strong, 0.7))
+                        clip_children: true
+                    })
+                    let card_ttl_st = v.style(ui.Style {
+                        color: .Some(rgb(t.text, 1.0))
+                        font: ui.Font.sized(13.5, FACE_SERIF_BOLD)
+                    })
+                    let card_auth_st = v.style(ui.Style {
+                        color: .Some(rgb(t.text_muted, 1.0))
+                        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                    })
+
+                    v.grid("book_grid", ui.Box { w: .Fill, h: .Hug, gap: 20.0 }, tracks.view_of()) { mut v =>
+                        for i in 0..visible_books.len() {
+                            let b = visible_books[i]
+                            let bid = b.id.clone()
+                            let unit_word = match b.format {
+                                .Pdf | .Manga => "págs."
+                                .Epub | .Mobi => "caps."
+                            }
+                            v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 9.0, style: book_card_st }) { mut v =>
+                                v.on_click(.OpenBookById { id: bid })
+
+                                // Real book cover art slot (178 x 248 pt)
+                                v.col("cover_box", ui.Box { w: .Fixed { pt: 178.0 }, h: .Fixed { pt: 248.0 }, align: .Center, justify: .Center, style: cover_frame_st }) { mut v =>
+                                    match s.cover_images.lookup(b.id) {
+                                        .Some(img_id) => {
+                                            let (cw, ch): (f32, f32) = match s.cover_sizes.lookup(b.id) {
+                                                .Some(sz) => sz
+                                                .None => (176.0, 246.0)
+                                            }
+                                            let sx = 176.0 / std.num.max<f32>(1.0, cw)
+                                            let sy = 246.0 / std.num.max<f32>(1.0, ch)
+                                            let sc = if sx < sy { sx } else { sy }
+                                            v.image("cov_img", ui.Size { w: cw * sc, h: ch * sc }, img_id)
+                                        }
+                                        .None => {
+                                            v.text("cov_ph", b.format.display_label(), fmt_badge)
+                                        }
+                                    }
+                                }
+
+                                v.row("meta_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                                    v.text("fmt", b.format.display_label(), fmt_badge)
+                                    v.text("units", "${b.total_units} ${unit_word}", meta_badge)
+                                }
+                                v.text("ttl", truncate_label(b.title, 44u64), card_ttl_st)
+                                v.text("auth", truncate_label(b.author, 28u64), card_auth_st)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Left TOC & Bookmarks drawer with a single crisp 1px right hairline divider.
+priv fn draw_left_toc(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let rail_st = v.style(ui.Style { bg: .Some(rgb(t.bg_elev, 1.0)) })
+    let sec_hdr_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(10.5, ui.FACE_MONO)
+    })
+    let item_box_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: t.radius_sm
+        hover_bg: .Some(rgb(t.bg_subtle, 1.0))
+    })
+    let item_active_box_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: t.radius_sm
+        bg: .Some(rgb(t.accent, 0.13))
+    })
+    let item_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let item_active_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.accent, 1.0))
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
+
+    v.row("left_toc_wrap", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+        v.col("left_toc", ui.Box { w: .Fixed { pt: 264.0 }, h: .Fill, style: rail_st }) { mut v =>
+            v.row("toc_hdr", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(15.0, 12.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("lbl", "ÍNDICE Y MARCADORES", sec_hdr_st)
+            }
+            draw_h_rule("toc_hdr_rule", t.clone(), mut v)
+            v.scroll("toc_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(10.0, 8.0) }) { mut v =>
+                v.col("toc_items", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    for i in 0..s.toc.len() {
+                        let entry = s.toc[i]
+                        let active = entry.page_index == s.current_page
+                        let box_st = if active { item_active_box_st } else { item_box_st }
+                        let txt_st = if active { item_active_txt_st } else { item_txt_st }
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 8.0, style: box_st }) { mut v =>
+                            v.on_click(.GoToPage { page: entry.page_index })
+                            v.text_box("t", truncate_label(entry.title, 28u64), .Fill, .Hug, txt_st)
+                            v.text("l", entry.location_label, sec_hdr_st)
+                        }
+                    }
+                    if !s.bookmarks.is_empty() {
+                        v.spacer("bm_sp", .Fill, .Fixed { pt: 14.0 })
+                        v.text("bm_hdr", "MARCADORES (${s.bookmarks.len()})", sec_hdr_st)
+                        for i in 0..s.bookmarks.len() {
+                            let bm = s.bookmarks[i]
+                            let pg = bm.anchor.page_index()
+                            v.row_at("bm", i, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: item_box_st }) { mut v =>
+                                v.on_click(.GoToPage { page: pg })
+                                v.text_box("bl", "★ ${bm.location_label}", .Fill, .Hug, item_txt_st)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        draw_v_rule("left_toc_rule", t, mut v)
+    }
+}
+
+priv fn draw_reader_stage(s: AppState, t: hoofy.theme.AtelierTheme, side_notes_visible: bool, mut v: ui.View<AppMsg>) {
+    let book = match s.active_book {
+        .Some(b) => b
+        .None => return
+    }
+    let stage_st = v.style(ui.Style { bg: .Some(rgb(t.bg, 1.0)) })
+
+    v.col("reader_stage", ui.Box { w: .Fill, h: .Fill, style: stage_st }) { mut v =>
+        // Top selection toolbar for fixed-page formats (PDF / Manga) when not yet composing a side note
+        if (book.format == .Pdf || book.format == .Manga) && !s.composing_side_note {
+            if s.pending_quote is .Some(q) {
+                draw_selection_toolbar(q, s.pending_loc, t.clone(), mut v)
+            }
+        }
+
+        // Compact format-specific toolbar ONLY for fixed-page formats (Manga & PDF)
+        if book.format == .Manga {
+            draw_manga_controls(s, t.clone(), mut v)
+        } else if book.format == .Pdf {
+            draw_pdf_controls(s, t.clone(), mut v)
+        }
+
+        // Generous full-height scrollable reading stage + optional Atelier Marginalia
+        v.scroll("reader_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(24.0, 20.0) }) { mut v =>
+            v.row("atelier_stage_row", ui.Box { w: .Fill, h: .Hug, justify: .Center, align: .Start, gap: 26.0 }) { mut v =>
+                match book.format {
+                    .Epub | .Mobi => draw_reflow_sheet(s, book, t.clone(), mut v)
+                    .Pdf => draw_pdf_sheet(s, t.clone(), mut v)
+                    .Manga => draw_manga_sheet(s, t.clone(), mut v)
+                }
+
+                // Signature Atelier Editorial Live Marginalia Column (shown beside sheet when side notes pane is closed)
+                if !s.zen_mode && !side_notes_visible && book.format != .Manga {
+                    draw_atelier_marginalia(s, t.clone(), mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_selection_toolbar(quote: str, loc: str, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        pad: ui.Insets.xy(18.0, 8.0)
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(11.5, ui.FACE_MONO)
+    })
+    let y_st = make_color_chip_style(mut v, t.hl_yellow, t.radius_sm)
+    let b_st = make_color_chip_style(mut v, t.hl_blue, t.radius_sm)
+    let g_st = make_color_chip_style(mut v, t.hl_green, t.radius_sm)
+    let r_st = make_color_chip_style(mut v, t.hl_rose, t.radius_sm)
+    let note_st = make_accent_btn_style(mut v, t.clone())
+    let ghost_st = make_ghost_btn_style(mut v, t.clone(), false)
+
+    let short_q = truncate_label(quote, 56u64)
+
+    v.col("sel_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("sel_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0, style: bar_st }) { mut v =>
+            v.text("sel_preview", "${loc} · «${short_q}»", lbl_st)
+            v.row("sel_btns", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                v.button_styled("hl_y", "Amarillo", y_st, .ApplyHighlight { color: .Yellow, attach_note: false })
+                v.button_styled("hl_b", "Azul", b_st, .ApplyHighlight { color: .Blue, attach_note: false })
+                v.button_styled("hl_g", "Verde", g_st, .ApplyHighlight { color: .Green, attach_note: false })
+                v.button_styled("hl_r", "Rosa", r_st, .ApplyHighlight { color: .Rose, attach_note: false })
+                v.button_styled("hl_note", "+ Nota al lado", note_st, .StartSideNote { color: .None })
+                v.button_styled("hl_cancel", "✕", ghost_st, .DismissSelection)
+            }
+        }
+        draw_h_rule("sel_rule", t, mut v)
+    }
+}
+
+priv fn make_color_chip_style(mut v: ui.View<AppMsg>, col: hoofy.theme.Rgb8, radius: f32) -> ui.StyleId {
+    let fg = hoofy.theme.contrast_fg(col)
+    v.style(ui.Style {
+        pad: ui.Insets.xy(9.0, 4.0)
+        radius
+        bg: .Some(rgb(col, 0.92))
+        hover_bg: .Some(rgb(col, 1.0))
+        color: .Some(rgb(fg, 1.0))
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+    })
+}
+
+priv fn draw_manga_controls(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        pad: ui.Insets.xy(16.0, 6.0)
+    })
+    let b_plain = make_btn_style(mut v, t.clone(), false)
+    let b_single = make_btn_style(mut v, t.clone(), s.layout_mode == .Single)
+    let b_spread = make_btn_style(mut v, t.clone(), s.layout_mode == .Spread)
+    let b_web = make_btn_style(mut v, t.clone(), s.layout_mode == .Webtoon)
+    let b_dir = make_btn_style(mut v, t.clone(), s.direction == .Rtl)
+    let lbl_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(11.0, ui.FACE_MONO)
+    })
+
+    v.col("manga_ctrl_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("manga_ctrl", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 8.0, style: bar_st }) { mut v =>
+            v.button_styled("m_prev", "←", b_plain, .PrevPage)
+            v.text("m_pg", "${s.current_page + 1u32} / ${s.total_pages}", lbl_st)
+            v.button_styled("m_next", "→", b_plain, .NextPage)
+            v.button_styled("m_single", "Única", b_single, .SetLayoutMode { mode: .Single })
+            v.button_styled("m_spread", "Doble", b_spread, .SetLayoutMode { mode: .Spread })
+            v.button_styled("m_web", "Webtoon", b_web, .SetLayoutMode { mode: .Webtoon })
+            let dir_lbl = if s.direction == .Rtl { "RTL (←)" } else { "LTR (→)" }
+            v.button_styled("m_dir", dir_lbl, b_dir, .ToggleDirection)
+            v.text("m_hint", "Arrastra sobre una viñeta para fijar una nota", lbl_st)
+        }
+        draw_h_rule("manga_ctrl_rule", t, mut v)
+    }
+}
+
+priv fn draw_pdf_controls(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        pad: ui.Insets.xy(16.0, 6.0)
+    })
+    let b_plain = make_btn_style(mut v, t.clone(), false)
+    let b_ink = make_btn_style(mut v, t.clone(), s.typography.pdf_dark_ink)
+    let pct = (s.zoom * 100.0 + 0.5).to_u64()
+    let lbl_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(11.0, ui.FACE_MONO)
+    })
+
+    v.col("pdf_ctrl_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("pdf_ctrl", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 8.0, style: bar_st }) { mut v =>
+            v.button_styled("p_prev", "←", b_plain, .PrevPage)
+            v.text("p_pg", "Pág. ${s.current_page + 1u32} / ${s.total_pages}", lbl_st)
+            v.button_styled("p_next", "→", b_plain, .NextPage)
+            v.button_styled("z_out", "−", b_plain, .ZoomOut)
+            v.text("z_val", "${pct}%", lbl_st)
+            v.button_styled("z_in", "+", b_plain, .ZoomIn)
+            v.button_styled("pdf_ink", if s.typography.pdf_dark_ink { "Tinta Oscura: On" } else { "Tinta Oscura: Off" }, b_ink, .TogglePdfDarkInk)
+            v.text("pdf_q", "${s.page_text_quads.len()} líneas · arrastra en página para fijar región", lbl_st)
+        }
+        draw_h_rule("pdf_ctrl_rule", t, mut v)
+    }
+}
+
+/// True when reflow block `(spine, block_index)` currently holds the active mouse text selection.
+priv fn is_selected_reflow_block(s: AppState, spine: u32, block_index: u32) -> bool {
+    match s.pending_anchor {
+        .Some(.ReflowRange { spine_index, block_index: bi, .. }) => spine_index == spine && bi == block_index
+        _ => false
+    }
+}
+
+/// Compact Atelier action bar anchored directly under the mouse-selected paragraph.
+priv fn draw_inline_selection_bar(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let quote = match s.pending_quote {
+        .Some(q) => q
+        .None => return
+    }
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.accent, 0.45))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.xy(14.0, 10.0)
+        shadow_blur: 14.0
+        shadow_dy: 3.0
+        shadow_alpha: if t.is_dark { 0.35 } else { 0.08 }
+    })
+    let quote_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, FACE_SERIF_ITALIC)
+    })
+    let loc_st = make_badge_style(mut v, t.clone(), true)
+    let y_st = make_color_chip_style(mut v, t.hl_yellow, t.radius_sm)
+    let b_st = make_color_chip_style(mut v, t.hl_blue, t.radius_sm)
+    let g_st = make_color_chip_style(mut v, t.hl_green, t.radius_sm)
+    let r_st = make_color_chip_style(mut v, t.hl_rose, t.radius_sm)
+    let note_st = make_accent_btn_style(mut v, t.clone())
+    let ghost_st = make_ghost_btn_style(mut v, t.clone(), false)
+
+    let is_partial = match s.pending_full_block {
+        .Some(full) => quote.len() < full.len()
+        .None => false
+    }
+    let has_existing_hl = match s.pending_anchor {
+        .Some(.ReflowRange { spine_index, block_index, .. }) => find_block_highlight(s, spine_index, block_index).is_some()
+        _ => false
+    }
+
+    v.col("inline_sel_bar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: bar_st }) { mut v =>
+        v.row("sel_head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+            let prefix = if s.dragging_sel { "Seleccionando: " } else { "" }
+            v.text_box("sel_q", "${prefix}«${truncate_label(quote, 120u64)}»", .Fill, .Hug, quote_st)
+            v.text("sel_loc", truncate_label(s.pending_loc, 26u64), loc_st)
+        }
+        if !s.dragging_sel {
+            v.row("sel_acts", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                v.row("sel_colors", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                    v.button_styled("ihl_y", "Amarillo", y_st, .ApplyHighlight { color: .Yellow, attach_note: false })
+                    v.button_styled("ihl_b", "Azul", b_st, .ApplyHighlight { color: .Blue, attach_note: false })
+                    v.button_styled("ihl_g", "Verde", g_st, .ApplyHighlight { color: .Green, attach_note: false })
+                    v.button_styled("ihl_r", "Rosa", r_st, .ApplyHighlight { color: .Rose, attach_note: false })
+                    if has_existing_hl {
+                        v.button_styled("ihl_rm", "Quitar", ghost_st, .RemovePendingHighlight)
+                    }
+                }
+                v.row("sel_right", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                    if is_partial {
+                        v.button_styled("ihl_full", "Párrafo entero", ghost_st, .ExpandSelectionToParagraph)
+                    }
+                    v.button_styled("ihl_note", "+ Nota al lado", note_st, .StartSideNote { color: .None })
+                    v.button_styled("ihl_x", "✕", ghost_st, .DismissSelection)
+                }
+            }
+        }
+    }
+}
+
+priv fn attach_block_pointer_handlers(
+    mut v: ui.View<AppMsg>,
+    spine: u32,
+    bidx: u32,
+    text: str,
+) {
+    let q_click = text.clone()
+    let q_drag = text.clone()
+    v.on_click(.SelectReflowBlock { spine_index: spine, block_index: bidx, quote: q_click })
+    v.on_drag { ev =>
+        let dx = std.f32.abs(ev.x - ev.start_x)
+        let dy = std.f32.abs(ev.y - ev.start_y)
+        let moved = dx + dy >= 6.0
+        match ev.kind {
+            .Move => if moved {
+                .Some(AppMsg.DragSelectReflow {
+                    spine_index: spine
+                    block_index: bidx
+                    text: q_drag.clone()
+                    start_x: ev.start_x
+                    start_y: ev.start_y
+                    end_x: ev.x
+                    end_y: ev.y
+                    rect_x: ev.rect.x
+                    rect_y: ev.rect.y
+                    rect_w: ev.rect.w
+                    rect_h: ev.rect.h
+                    finished: false
+                })
+            } else {
+                .None
+            }
+            .End => if moved {
+                .Some(AppMsg.DragSelectReflow {
+                    spine_index: spine
+                    block_index: bidx
+                    text: q_drag.clone()
+                    start_x: ev.start_x
+                    start_y: ev.start_y
+                    end_x: ev.x
+                    end_y: ev.y
+                    rect_x: ev.rect.x
+                    rect_y: ev.rect.y
+                    rect_w: ev.rect.w
+                    rect_h: ev.rect.h
+                    finished: true
+                })
+            } else {
+                .Some(AppMsg.SelectReflowBlock {
+                    spine_index: spine
+                    block_index: bidx
+                    quote: q_drag.clone()
+                })
+            }
+            _ => .None
+        }
+    }
+}
+
+/// Find the most recent highlight color attached to reflow block `(spine, block_index)`.
+pub fn find_block_highlight(s: AppState, spine: u32, block_index: u32) -> Option<hoofy.core.HighlightColor> {
+    let found: Option<hoofy.core.HighlightColor> = .None
+    for h in s.highlights {
+        match h.anchor {
+            .ReflowRange { spine_index, block_index: bi, .. } => {
+                if spine_index == spine && bi == block_index {
+                    found = .Some(h.color)
+                }
+            }
+            _ => {}
+        }
+    }
+    if found.is_some() { return found }
+    for n in s.notes {
+        match n.anchor {
+            .ReflowRange { spine_index, block_index: bi, .. } => {
+                if spine_index == spine && bi == block_index {
+                    return .Some(n.color)
+                }
+            }
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// Continuous multi-chapter vertical editorial reading sheet (`01 · Atelier Editorial`).
+priv fn draw_reflow_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let fs = s.typography.font_size
+    let body_face = reading_body_face(s)
+    let sheet_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.xy(54.0, 42.0)
+        shadow_blur: 18.0
+        shadow_dy: 2.0
+        shadow_alpha: if t.is_dark { 0.30 } else { 0.06 }
+    })
+
+    // Typography text styles — every v.text receives explicit Font.sized(...) + color!
+    let kicker_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(10.5, ui.FACE_MONO)
+    })
+    let h1_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(fs + 11.0, FACE_DISPLAY)
+    })
+    let h2_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(fs + 4.5, FACE_SERIF_BOLD)
+    })
+    let body_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(fs, body_face)
+    })
+    let quote_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(fs - 0.5, FACE_SERIF_ITALIC)
+    })
+    let code_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(std.num.max<f32>(11.5, fs - 3.5), ui.FACE_MONO)
+    })
+    let bullet_st = v.style(ui.Style {
+        color: .Some(rgb(t.accent, 0.9))
+        font: ui.Font.sized(fs, FACE_SERIF_BOLD)
+    })
+    let end_mark_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.aligned(14.0, FACE_SERIF, ui.TextAlign.Center)
+    })
+
+    // Container styles (clean, zero boxy 4-sided borders on prose!)
+    let h1_box_st = v.style(ui.Style {
+        pad: ui.Insets { left: 4.0, top: 12.0, right: 4.0, bottom: 4.0, specified: true }
+        radius: 4.0
+        hover_bg: .Some(rgb(t.bg_subtle, 0.45))
+    })
+    let h2_box_st = v.style(ui.Style {
+        pad: ui.Insets { left: 4.0, top: 10.0, right: 4.0, bottom: 2.0, specified: true }
+        radius: 4.0
+        hover_bg: .Some(rgb(t.bg_subtle, 0.45))
+    })
+    let p_box_st = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 4.0)
+        radius: 4.0
+        hover_bg: .Some(rgb(t.bg_subtle, 0.52))
+    })
+    let list_box_st = v.style(ui.Style {
+        pad: ui.Insets { left: 16.0, top: 3.0, right: 6.0, bottom: 3.0, specified: true }
+        radius: 4.0
+        hover_bg: .Some(rgb(t.bg_subtle, 0.52))
+    })
+    let quote_box_st = v.style(ui.Style {
+        bg: .Some(rgb(t.accent, 0.05))
+        hover_bg: .Some(rgb(t.accent, 0.10))
+        pad: ui.Insets { left: 0.0, top: 8.0, right: 14.0, bottom: 8.0, specified: true }
+        radius: 4.0
+    })
+    let quote_bar_st = v.style(ui.Style {
+        bg: .Some(rgb(t.accent, 0.90))
+        radius: 2.0
+    })
+    let code_box_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_subtle, 0.85))
+        hover_bg: .Some(rgb(t.bg_hover, 0.85))
+        pad: ui.Insets.xy(14.0, 10.0)
+        radius: 6.0
+    })
+    let ghost_nav_st = make_ghost_btn_style(mut v, t.clone(), false)
+
+    let start_ch = s.current_page.to_u64()
+    let end_ch = stream_end_chapter(s)
+    let max_img_w = std.num.max<f32>(240.0, s.typography.col_width - 112.0)
+
+    v.col("reflow_sheet", ui.Box { w: .Fill, h: .Hug, max_w: s.typography.col_width, gap: 14.0, style: sheet_st }) { mut v =>
+        // Quiet editorial running header
+        v.row("kicker", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+            v.text("k_l", truncate_label("${book.title} · ${book.author}", 64u64), kicker_st)
+            v.text("k_r", "${book.format.display_label()} · ${s.chapters.len()} secciones", kicker_st)
+        }
+        draw_h_rule("kicker_rule", t.clone(), mut v)
+
+        // Quiet return-to-top shortcut only when jumped to a middle chapter via TOC / Note
+        if start_ch > 0u64 {
+            v.row("jump_start_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                v.button_styled("btn_from_start", "↑ Mostrar desde el principio del libro", ghost_nav_st, .GoToPage { page: 0u32 })
+            }
+        }
+
+        if s.chapters.is_empty() || start_ch >= s.chapters.len() {
+            v.text("empty_book", "Este documento no contiene texto extraíble.", body_txt_st)
+        } else {
+            // Render all chapters continuously from start_ch..end_ch — NO "Siguiente capítulo" wall!
+            for ch_idx in start_ch..end_ch {
+                let ch = s.chapters[ch_idx]
+                let spine_u32 = ch_idx.to_u32()
+
+                v.col_ix(ch_idx, ui.Box { w: .Fill, h: .Hug, gap: 12.0 }) { mut v =>
+                    if ch_idx > start_ch {
+                        v.spacer("ch_sp", .Fill, .Fixed { pt: 22.0 })
+                        draw_h_rule("ch_rule", t.clone(), mut v)
+                        let clean_title = ch.title.trim()
+                        if !clean_title.is_empty() {
+                            v.text("ch_kick", "SECCIÓN ${ch_idx + 1u64} · ${truncate_label(clean_title, 56u64)}", kicker_st)
+                        }
+                    }
+
+                    for i in 0..ch.blocks.len() {
+                        let blk = ch.blocks[i]
+                        if blk.kind == .Image {
+                            let img_key = blk.text.clone()
+                            v.col_ix(i, ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 10.0) }) { mut v =>
+                                match s.chapter_images.lookup(img_key) {
+                                    .Some(iid) => {
+                                        let (raw_w, raw_h): (f32, f32) = match s.chapter_img_sizes.lookup(blk.text) {
+                                            .Some(sz) => sz
+                                            .None => (420.0, 560.0)
+                                        }
+                                        let sc = if raw_w > max_img_w { max_img_w / raw_w } else { 1.0 }
+                                        v.image("ch_img", ui.Size { w: raw_w * sc, h: raw_h * sc }, iid)
+                                    }
+                                    .None => {
+                                        v.text("img_cap", "[Imagen: ${blk.text}]", kicker_st)
+                                    }
+                                }
+                            }
+                            continue
+                        }
+
+                        let bidx = blk.block_index
+                        let is_sel = is_selected_reflow_block(s, spine_u32, bidx)
+                        let hl_opt = find_block_highlight(s, spine_u32, bidx)
+                        let txt_st = match blk.kind {
+                            .Heading { level } => if level <= 1u8 { h1_txt_st } else { h2_txt_st }
+                            .Blockquote => quote_txt_st
+                            .Code => code_txt_st
+                            _ => body_txt_st
+                        }
+
+                        v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                            if is_sel {
+                                let sel_col = if s.composing_side_note { t.highlight_rgb(s.new_note_color) } else { t.accent }
+                                let sel_bar_st = v.style(ui.Style { bg: .Some(rgb(sel_col, 0.95)), radius: 2.0 })
+                                let sel_row_st = v.style(ui.Style {
+                                    bg: .Some(rgb(sel_col, if t.is_dark { 0.22 } else { 0.16 }))
+                                    pad: ui.Insets { left: 0.0, top: 7.0, right: 12.0, bottom: 7.0, specified: true }
+                                    radius: 4.0
+                                })
+                                let sel_txt = match blk.kind {
+                                    .ListItem => "• ${blk.text}"
+                                    _ => blk.text.clone()
+                                }
+                                v.row("blk", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: sel_row_st }) { mut v =>
+                                    attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
+                                    v.rect("sel_bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: sel_bar_st })
+                                    v.text_box("blk_txt", sel_txt, .Fill, .Hug, txt_st)
+                                }
+                                if !s.composing_side_note {
+                                    draw_inline_selection_bar(s, t.clone(), mut v)
+                                }
+                            } else if hl_opt is .Some(hc) {
+                                let hrgb = t.highlight_rgb(hc)
+                                let hl_bar_st = v.style(ui.Style { bg: .Some(rgb(hrgb, 0.95)), radius: 2.0 })
+                                let hl_row_st = v.style(ui.Style {
+                                    bg: .Some(rgb(hrgb, if t.is_dark { 0.22 } else { 0.24 }))
+                                    hover_bg: .Some(rgb(hrgb, if t.is_dark { 0.30 } else { 0.32 }))
+                                    pad: ui.Insets { left: 0.0, top: 7.0, right: 12.0, bottom: 7.0, specified: true }
+                                    radius: 4.0
+                                })
+                                let hl_txt = match blk.kind {
+                                    .ListItem => "• ${blk.text}"
+                                    _ => blk.text.clone()
+                                }
+                                v.row("blk", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: hl_row_st }) { mut v =>
+                                    attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
+                                    v.rect("hl_bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: hl_bar_st })
+                                    v.text_box("blk_txt", hl_txt, .Fill, .Hug, txt_st)
+                                }
+                            } else {
+                                match blk.kind {
+                                    .Blockquote => {
+                                        v.row("blk", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: quote_box_st }) { mut v =>
+                                            attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
+                                            v.rect("q_bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: quote_bar_st })
+                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, quote_txt_st)
+                                        }
+                                    }
+                                    .ListItem => {
+                                        v.row("blk", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start, style: list_box_st }) { mut v =>
+                                            attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
+                                            v.text("bul", "•", bullet_st)
+                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, body_txt_st)
+                                        }
+                                    }
+                                    .Code => {
+                                        v.col("blk", ui.Box { w: .Fill, h: .Hug, style: code_box_st }) { mut v =>
+                                            attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
+                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, code_txt_st)
+                                        }
+                                    }
+                                    .Heading { level } => {
+                                        let hbox = if level <= 1u8 { h1_box_st } else { h2_box_st }
+                                        v.col("blk", ui.Box { w: .Fill, h: .Hug, style: hbox }) { mut v =>
+                                            attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
+                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, txt_st)
+                                        }
+                                    }
+                                    _ => {
+                                        v.col("blk", ui.Box { w: .Fill, h: .Hug, style: p_box_st }) { mut v =>
+                                            attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
+                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, body_txt_st)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // End of stream: quiet continuation link ONLY for huge books (>900 blocks), else editorial fleuron
+            v.spacer("end_sp", .Fill, .Fixed { pt: 16.0 })
+            if end_ch < s.chapters.len() {
+                v.row("cont_row", ui.Box { w: .Fill, h: .Hug, justify: .Center }) { mut v =>
+                    v.button_styled("btn_cont", "Continuar lectura desde sección ${end_ch + 1u64} →", ghost_nav_st, .GoToPage { page: end_ch.to_u32() })
+                }
+            } else {
+                v.text_box("end_fleuron", "❖", .Fill, .Hug, end_mark_st)
+            }
+        }
+    }
+}
+
+priv fn draw_pdf_sheet(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let frame_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.all(10.0)
+        shadow_blur: 18.0
+        shadow_dy: 4.0
+        shadow_alpha: if t.is_dark { 0.45 } else { 0.10 }
+    })
+    let line_box_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 4.0)
+        radius: 4.0
+        hover_bg: .Some(rgb(t.accent, 0.14))
+    })
+    let line_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+    })
+    let hdr_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(10.5, ui.FACE_MONO)
+    })
+
+    v.col("pdf_col", ui.Box { w: .Hug, h: .Hug, gap: 14.0, align: .Center }) { mut v =>
+        v.col("pdf_frame", ui.Box { w: .Hug, h: .Hug, style: frame_st }) { mut v =>
+            if !s.page_img_left.is_none() && s.page_img_left_w > 0.0 && s.page_img_left_h > 0.0 {
+                let disp_w = s.page_img_left_w * s.zoom
+                let disp_h = s.page_img_left_h * s.zoom
+                v.image("pdf_bitmap", ui.Size { w: disp_w, h: disp_h }, s.page_img_left)
+                v.on_drag { ev =>
+                    if ev.kind == .End {
+                        .Some(AppMsg.PinVisualRegion { x: ev.ratio_x(), y: ev.ratio_y(), slot: 0u8 })
+                    } else {
+                        .None
+                    }
+                }
+            } else {
+                v.text("pdf_loading", "Renderizando página PDF con PDFium…", hdr_st)
+            }
+        }
+
+        if !s.page_text_quads.is_empty() {
+            let cap_st = v.style(ui.Style {
+                bg: .Some(rgb(t.bg_elev, 1.0))
+                border: .Some(rgb(t.border, 1.0))
+                border_w: 1.0
+                radius: t.radius_md
+                pad: ui.Insets.all(12.0)
+            })
+            v.col("pdf_text_picker", ui.Box { w: .Fixed { pt: 680.0 }, h: .Hug, gap: 4.0, style: cap_st }) { mut v =>
+                v.text("q_hdr", "TEXTO SELECCIONABLE DE ESTA PÁGINA (clic para subrayar o anotar):", hdr_st)
+                let lim = std.num.min<u64>(s.page_text_quads.len(), 24u64)
+                for i in 0..lim {
+                    let q = s.page_text_quads[i]
+                    let qi = i.to_u32()
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Hug, style: line_box_st }) { mut v =>
+                        v.on_click(.SelectPdfQuad { quad_index: qi })
+                        v.text_box("qt", q.text, .Fill, .Hug, line_txt_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_manga_sheet(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let frame_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        pad: ui.Insets.all(4.0)
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+
+    if s.layout_mode == .Webtoon {
+        v.col("manga_webtoon", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }) { mut v =>
+            draw_manga_slot("m_slot_0", s.page_img_left, s.page_img_left_w * s.zoom, s.page_img_left_h * s.zoom, 0u8, frame_st, lbl_st, mut v)
+            if !s.page_img_right.is_none() {
+                draw_manga_slot("m_slot_1", s.page_img_right, s.page_img_right_w * s.zoom, s.page_img_right_h * s.zoom, 1u8, frame_st, lbl_st, mut v)
+            }
+        }
+    } else {
+        v.row("manga_spread", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+            draw_manga_slot("m_slot_0", s.page_img_left, s.page_img_left_w * s.zoom, s.page_img_left_h * s.zoom, 0u8, frame_st, lbl_st, mut v)
+            if s.layout_mode == .Spread && !s.page_img_right.is_none() {
+                draw_manga_slot("m_slot_1", s.page_img_right, s.page_img_right_w * s.zoom, s.page_img_right_h * s.zoom, 1u8, frame_st, lbl_st, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_manga_slot(
+    key: str,
+    img: ui.ImageId,
+    w: f32,
+    h: f32,
+    slot: u8,
+    frame_st: ui.StyleId,
+    lbl_st: ui.StyleId,
+    mut v: ui.View<AppMsg>,
+) {
+    v.col(key, ui.Box { w: .Hug, h: .Hug, style: frame_st }) { mut v =>
+        if !img.is_none() && w > 0.0 && h > 0.0 {
+            v.image("img", ui.Size { w, h }, img)
+            v.on_drag { ev =>
+                if ev.kind == .End {
+                    .Some(AppMsg.PinVisualRegion { x: ev.ratio_x(), y: ev.ratio_y(), slot })
+                } else {
+                    .None
+                }
+            }
+        } else {
+            v.text("empty", "Cargando página de Manga…", lbl_st)
+        }
+    }
+}
+
+/// Signature Atelier Editorial live marginalia column next to the reading sheet.
+priv fn draw_atelier_marginalia(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let hdr_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(10.0, ui.FACE_MONO)
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(12.0, FACE_SERIF)
+    })
+
+    let is_reflow = match s.active_book {
+        .Some(b) => b.format == .Epub || b.format == .Mobi
+        .None => false
+    }
+    let start_pg = s.current_page
+    let end_pg: u32 = if is_reflow { stream_end_chapter(s).to_u32() } else { start_pg + 1u32 }
+
+    let count: u64 = 0u64
+    for n in s.notes {
+        let pg = n.anchor.page_index()
+        if pg >= start_pg && pg < end_pg { count += 1u64 }
+    }
+    if count == 0u64 { return }
+
+    v.col("marginalia", ui.Box { w: .Fixed { pt: 230.0 }, h: .Hug, gap: 12.0, pad: ui.Insets { left: 0.0, top: 22.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        v.text("m_hdr", "MARGINALIA · ${count}", hdr_st)
+        for i in 0..s.notes.len() {
+            let n = s.notes[i]
+            let pg = n.anchor.page_index()
+            if pg < start_pg || pg >= end_pg { continue }
+            let col_rgb = t.highlight_rgb(n.color)
+            let bar_st = v.style(ui.Style { bg: .Some(rgb(col_rgb, 0.95)), radius: 2.0 })
+            let card_st = v.style(ui.Style {
+                bg: .Some(rgb(t.bg_elev, 1.0))
+                border: .Some(rgb(t.border, 1.0))
+                border_w: 1.0
+                radius: 6.0
+                pad: ui.Insets { left: 0.0, top: 8.0, right: 10.0, bottom: 8.0, specified: true }
+            })
+            let nid = n.id.clone()
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+                v.on_click(.JumpToNote { id: nid })
+                v.rect("mbar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: bar_st })
+                v.col("mtxt", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("mloc", n.location_label, hdr_st)
+                    let txt = if !n.body_md.trim().is_empty() { n.body_md.clone() } else { n.quote.clone() ?? "" }
+                    v.text_box("mbody", txt, .Fill, .Hug, body_st)
+                }
+            }
+        }
+    }
+}
+
+/// Right Side Notes & Inline Composer Pane (docked right next to the text, always in view).
+priv fn draw_right_notes(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let drawer_st = v.style(ui.Style { bg: .Some(rgb(t.bg_elev, 1.0)) })
+    let hdr_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(10.5, ui.FACE_MONO)
+    })
+    let quote_box_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_subtle, 0.65))
+        radius: 4.0
+        pad: ui.Insets.xy(9.0, 6.0)
+    })
+    let quote_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(12.5, FACE_SERIF_ITALIC)
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.accent, 0.78))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let hint_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+    })
+    let loc_btn_st = make_badge_style(mut v, t.clone(), true)
+    let ghost_st = make_ghost_btn_style(mut v, t.clone(), false)
+    let save_st = make_accent_btn_style(mut v, t.clone())
+
+    v.row("right_notes_wrap", ui.Box { w: .Hug, h: .Fill }) { mut v =>
+        draw_v_rule("right_notes_rule", t.clone(), mut v)
+        v.col("right_notes", ui.Box { w: .Fixed { pt: 356.0 }, h: .Fill, style: drawer_st }) { mut v =>
+            // Header
+            v.row("n_hdr", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 10.0), justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("ttl", "NOTAS AL MARGEN (${s.notes.len()})", hdr_st)
+                v.row("n_hdr_acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                    if !s.composing_side_note {
+                        v.button_styled("n_new", "+ Nota", ghost_st, .StartSideNote { color: .None })
+                    }
+                    v.button_styled("n_close", "✕", ghost_st, .ToggleRightNotes)
+                }
+            }
+            draw_h_rule("n_hdr_rule", t.clone(), mut v)
+
+            // Active Inline Side-Note Card RIGHT AT THE TOP (referenced to exact selected quote + page/section!)
+            if s.composing_side_note {
+                let c_rgb = t.highlight_rgb(s.new_note_color)
+                let c_bar_st = v.style(ui.Style { bg: .Some(rgb(c_rgb, 0.95)), radius: 2.0 })
+                let c_card_st = v.style(ui.Style {
+                    bg: .Some(rgb(t.sheet_bg, 1.0))
+                    border: .Some(rgb(t.accent, 0.60))
+                    border_w: 1.0
+                    radius: t.radius_md
+                    pad: ui.Insets { left: 0.0, top: 12.0, right: 12.0, bottom: 12.0, specified: true }
+                    shadow_blur: 12.0
+                    shadow_dy: 2.0
+                    shadow_alpha: if t.is_dark { 0.30 } else { 0.06 }
+                })
+                let active_loc = if !s.pending_loc.is_empty() { s.pending_loc.clone() } else { current_location_label(s) }
+
+                v.col("side_composer_wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(12.0) }) { mut v =>
+                    v.row("side_composer", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: c_card_st }) { mut v =>
+                        v.rect("c_bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: c_bar_st })
+                        v.col("side_composer_body", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }) { mut v =>
+                            v.row("sc_top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 6.0 }) { mut v =>
+                                v.text("sc_lbl", "NUEVA NOTA", hdr_st)
+                                v.text("sc_loc", "§ ${truncate_label(active_loc, 24u64)}", loc_btn_st)
+                            }
+                            if s.pending_quote is .Some(q) {
+                                v.col("sc_qbox", ui.Box { w: .Fill, h: .Hug, style: quote_box_st }) { mut v =>
+                                    v.text_box("sc_q", "«${truncate_label(q, 180u64)}»", .Fill, .Hug, quote_st)
+                                }
+                            }
+                            v.field(
+                                "side_note_draft",
+                                "Escribe tu nota aquí y pulsa Enter...",
+                                s.note_draft,
+                                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 40.0 }, style: field_st },
+                            ) { move val => AppMsg.SetNoteDraft { value: move val } }
+                            v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SaveSideNote)
+                            v.on_key(ui.KeyIn.Escape, ui.Mods {}, .CancelSideNote)
+
+                            v.row("sc_foot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 6.0 }) { mut v =>
+                                v.row("sc_cols", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                                    let cy = make_btn_style(mut v, t.clone(), s.new_note_color == .Yellow)
+                                    let cb = make_btn_style(mut v, t.clone(), s.new_note_color == .Blue)
+                                    let cg = make_btn_style(mut v, t.clone(), s.new_note_color == .Green)
+                                    let cr = make_btn_style(mut v, t.clone(), s.new_note_color == .Rose)
+                                    v.button_styled("nc_y", "Am", cy, .SetNewNoteColor { color: .Yellow })
+                                    v.button_styled("nc_b", "Az", cb, .SetNewNoteColor { color: .Blue })
+                                    v.button_styled("nc_g", "Ve", cg, .SetNewNoteColor { color: .Green })
+                                    v.button_styled("nc_r", "Ro", cr, .SetNewNoteColor { color: .Rose })
+                                }
+                                v.row("sc_btns", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
+                                    v.button_styled("sc_cancel", "Cancelar", ghost_st, .CancelSideNote)
+                                    v.button_styled("sc_save", "Guardar", save_st, .SaveSideNote)
+                                }
+                            }
+                            v.text("sc_hint", "Enter guarda · Esc cancela · se guarda con texto y ubicación exactos", hint_st)
+                        }
+                    }
+                }
+                draw_h_rule("sc_rule", t.clone(), mut v)
+            }
+
+            // Color filters
+            v.row("n_filters", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 8.0), gap: 5.0 }) { mut v =>
+                let fa = make_btn_style(mut v, t.clone(), s.filter_color.is_none())
+                let fy = make_btn_style(mut v, t.clone(), s.filter_color == .Some(.Yellow))
+                let fb = make_btn_style(mut v, t.clone(), s.filter_color == .Some(.Blue))
+                let fg = make_btn_style(mut v, t.clone(), s.filter_color == .Some(.Green))
+                let fr = make_btn_style(mut v, t.clone(), s.filter_color == .Some(.Rose))
+                v.button_styled("nf_a", "Todo", fa, .FilterNoteColor { color: .None })
+                v.button_styled("nf_y", "Am", fy, .FilterNoteColor { color: .Some(.Yellow) })
+                v.button_styled("nf_b", "Az", fb, .FilterNoteColor { color: .Some(.Blue) })
+                v.button_styled("nf_g", "Ve", fg, .FilterNoteColor { color: .Some(.Green) })
+                v.button_styled("nf_r", "Ro", fr, .FilterNoteColor { color: .Some(.Rose) })
+            }
+
+            // Scrollable saved notes list (each card supports click-to-jump and inline editing!)
+            v.scroll("notes_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                v.col("notes_col", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+                    let shown: u64 = 0u64
+                    for i in 0..s.notes.len() {
+                        let n = s.notes[i]
+                        if s.filter_color is .Some(cf) {
+                            if n.color != cf { continue }
+                        }
+                        shown += 1u64
+                        let is_editing = s.editing_note_id == .Some(n.id.clone())
+                        let active_col = if is_editing { s.edit_color } else { n.color }
+                        let accent_col = t.highlight_rgb(active_col)
+                        let is_focused = is_editing || s.focused_note_id == .Some(n.id.clone())
+                        let bar_st = v.style(ui.Style { bg: .Some(rgb(accent_col, 0.95)), radius: 2.0 })
+                        let card_st = v.style(ui.Style {
+                            bg: .Some(rgb(t.sheet_bg, 1.0))
+                            border: .Some(if is_focused { rgb(t.accent, 0.85) } else { rgb(t.border, 1.0) })
+                            border_w: 1.0
+                            radius: t.radius_sm
+                            pad: ui.Insets { left: 0.0, top: 10.0, right: 10.0, bottom: 10.0, specified: true }
+                        })
+                        let nid_jump = n.id.clone()
+                        let nid_edit = n.id.clone()
+                        let nid_del = n.id.clone()
+                        let acode = n.anchor.code()
+                        v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+                            v.rect("nbar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: bar_st })
+                            v.col("ncard", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }) { mut v =>
+                                v.row("top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 4.0 }) { mut v =>
+                                    v.button_styled("jump", "§ ${truncate_label(n.location_label, 22u64)}", loc_btn_st, .JumpToNote { id: nid_jump })
+                                    v.row("card_acts", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                                        if !is_editing {
+                                            v.button_styled("edit", "Editar", ghost_st, .BeginEditNote { id: nid_edit })
+                                        }
+                                        v.button_styled("del", "✕", ghost_st, .DeleteNote { id: nid_del })
+                                    }
+                                }
+                                if n.quote is .Some(q) {
+                                    v.col("nq_box", ui.Box { w: .Fill, h: .Hug, style: quote_box_st }) { mut v =>
+                                        v.text_box("q", "«${truncate_label(q, 160u64)}»", .Fill, .Hug, quote_st)
+                                    }
+                                }
+                                if is_editing {
+                                    v.field(
+                                        "edit_note_draft",
+                                        "Edita tu nota...",
+                                        s.edit_draft,
+                                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: field_st },
+                                    ) { move val => AppMsg.SetEditDraft { value: move val } }
+                                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SaveEditNote)
+                                    v.on_key(ui.KeyIn.Escape, ui.Mods {}, .CancelEditNote)
+
+                                    v.row("ed_foot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 4.0 }) { mut v =>
+                                        v.row("ed_cols", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
+                                            let cy = make_btn_style(mut v, t.clone(), s.edit_color == .Yellow)
+                                            let cb = make_btn_style(mut v, t.clone(), s.edit_color == .Blue)
+                                            let cg = make_btn_style(mut v, t.clone(), s.edit_color == .Green)
+                                            let cr = make_btn_style(mut v, t.clone(), s.edit_color == .Rose)
+                                            v.button_styled("ec_y", "Am", cy, .SetEditColor { color: .Yellow })
+                                            v.button_styled("ec_b", "Az", cb, .SetEditColor { color: .Blue })
+                                            v.button_styled("ec_g", "Ve", cg, .SetEditColor { color: .Green })
+                                            v.button_styled("ec_r", "Ro", cr, .SetEditColor { color: .Rose })
+                                        }
+                                        v.row("ed_btns", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                                            v.button_styled("ed_cancel", "Cancelar", ghost_st, .CancelEditNote)
+                                            v.button_styled("ed_save", "Guardar", save_st, .SaveEditNote)
+                                        }
+                                    }
+                                } else {
+                                    if !n.body_md.trim().is_empty() {
+                                        v.text_box("b", n.body_md, .Fill, .Hug, body_st)
+                                    }
+                                    v.text("anc", "${acode} · ${n.color.default_label()}", hdr_st)
+                                }
+                            }
+                        }
+                    }
+                    if shown == 0u64 && !s.composing_side_note {
+                        v.text_box("empty_notes", "Arrastra el ratón sobre cualquier frase del libro y pulsa «+ Nota al lado» (o «Notas») para escribir tu nota vinculada a ese texto y ubicación exacta.", .Fill, .Hug, quote_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_zen_strip(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg, 0.94))
+        pad: ui.Insets.xy(18.0, 6.0)
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(11.0, ui.FACE_MONO)
+    })
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+
+    v.col("zen_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        draw_h_rule("zen_rule", t, mut v)
+        v.row("zen_strip", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, style: bar_st }) { mut v =>
+            v.text("z_loc", current_location_label(s), lbl_st)
+            v.button_styled("z_exit", "Salir de Zen (Esc)", ghost, .ToggleZen)
+        }
+    }
+}
+
+priv fn draw_appearance_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.48))
+        overlay: true
+        blocks_input: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.30
+    })
+    let h_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(18.0, FACE_DISPLAY)
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let plain = make_btn_style(mut v, t.clone(), false)
+
+    v.col("app_modal_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("app_modal", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: 14.0, style: card_st }) { mut v =>
+            v.row("mh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("mt", "Apariencia y Tipografía", h_st)
+                v.button_styled("mclose", "✕", ghost, .CloseModal)
+            }
+            draw_h_rule("app_m_rule", t.clone(), mut v)
+
+            v.text("t_lbl", "Tema visual (Atelier Editorial + Omarchy vivo):", lbl_st)
+            v.col("theme_btns", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                let om_lbl = match s.omarchy {
+                    .Some(snap) => "Sincronizar con Omarchy (vivo: ${snap.theme_name})"
+                    .None => "Sincronizar con Omarchy (no detectado)"
+                }
+                let om_st = make_btn_style(mut v, t.clone(), s.selected_theme_id == "omarchy")
+                v.button_styled("th_omarchy", om_lbl, om_st, .SelectTheme { id: "omarchy" })
+
+                for bth in hoofy.theme.builtin_themes() {
+                    let bst = make_btn_style(mut v, t.clone(), s.selected_theme_id == bth.id)
+                    let tid = bth.id.clone()
+                    v.button_styled("th_${bth.id}", bth.name, bst, .SelectTheme { id: tid })
+                }
+                for ut in s.user_themes {
+                    let ust = make_btn_style(mut v, t.clone(), s.selected_theme_id == ut.id)
+                    let uid = ut.id.clone()
+                    v.button_styled("uth_${ut.id}", "${ut.name} (TOML usuario)", ust, .SelectTheme { id: uid })
+                }
+            }
+
+            draw_h_rule("app_m_rule2", t.clone(), mut v)
+
+            v.row("typo_fam", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("lfam", "Tipografía de lectura", lbl_st)
+                v.row("bfam", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                    let fs_ser = make_btn_style(mut v, t.clone(), s.typography.font_family == .Serif)
+                    let fs_san = make_btn_style(mut v, t.clone(), s.typography.font_family == .Sans)
+                    let fs_mon = make_btn_style(mut v, t.clone(), s.typography.font_family == .Mono)
+                    v.button_styled("ff_ser", "Serif", fs_ser, .SetFontFamily { family: .Serif })
+                    v.button_styled("ff_san", "Sans", fs_san, .SetFontFamily { family: .Sans })
+                    v.button_styled("ff_mon", "Mono", fs_mon, .SetFontFamily { family: .Mono })
+                }
+            }
+
+            v.row("typo_sz", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("lsz", "Tamaño de lectura: ${s.typography.font_size.to_u64()} pt", lbl_st)
+                v.row("bsz", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.button_styled("fs_dn", "A−", plain, .StepFontSize { delta: -1.5 })
+                    v.button_styled("fs_up", "A+", plain, .StepFontSize { delta: 1.5 })
+                }
+            }
+
+            v.row("typo_w", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("lw", "Ancho de hoja: ${s.typography.col_width.to_u64()} px", lbl_st)
+                v.row("bw", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.button_styled("cw_dn", "Estrecho", plain, .StepColWidth { delta: -80.0 })
+                    v.button_styled("cw_up", "Amplio", plain, .StepColWidth { delta: 80.0 })
+                }
+            }
+
+            v.row("m_dark", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("lmd", "Manga: lienzo oscuro automático", lbl_st)
+                let md_st = make_btn_style(mut v, t.clone(), s.manga_auto_dark)
+                v.button_styled("tog_md", if s.manga_auto_dark { "Activado" } else { "Desactivado" }, md_st, .ToggleMangaAutoDark)
+            }
+        }
+    }
+}
+
+priv fn draw_export_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.52))
+        overlay: true
+        blocks_input: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.30
+    })
+    let h_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(18.0, FACE_DISPLAY)
+    })
+    let pre_box_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg, 1.0))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.all(14.0)
+    })
+    let pre_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(12.0, ui.FACE_MONO)
+    })
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let save_st = make_accent_btn_style(mut v, t.clone())
+
+    v.col("exp_modal_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("exp_modal", ui.Box { w: .Fixed { pt: 680.0 }, h: .Fixed { pt: 520.0 }, gap: 12.0, style: card_st }) { mut v =>
+            v.row("eh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("et", "Exportar Notas y Subrayados", h_st)
+                v.button_styled("eclose", "✕", ghost, .CloseModal)
+            }
+
+            v.row("efmts", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                let bm = make_btn_style(mut v, t.clone(), s.export_format == .Markdown)
+                let bo = make_btn_style(mut v, t.clone(), s.export_format == .Obsidian)
+                let bj = make_btn_style(mut v, t.clone(), s.export_format == .Json)
+                v.button_styled("ef_md", "Markdown (.md)", bm, .SetExportFormat { format: .Markdown })
+                v.button_styled("ef_obs", "Obsidian (YAML + Callouts)", bo, .SetExportFormat { format: .Obsidian })
+                v.button_styled("ef_js", "JSON (.json)", bj, .SetExportFormat { format: .Json })
+            }
+
+            v.scroll("eprev_scroll", ui.Box { w: .Fill, h: .Fill, style: pre_box_st }) { mut v =>
+                v.text_box("eprev_txt", s.export_preview, .Fill, .Hug, pre_txt_st)
+            }
+
+            v.row("efoot", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+                v.button_styled("ecancel", "Cerrar", ghost, .CloseModal)
+                v.button_styled("esave", "Guardar archivo...", save_st, .DoExportFile)
+            }
+        }
+    }
+}
+
+priv fn draw_open_path_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.52))
+        overlay: true
+        blocks_input: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+    })
+    let h_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(18.0, FACE_DISPLAY)
+    })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(12.5, ui.FACE_MONO)
+    })
+    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let acc = make_accent_btn_style(mut v, t.clone())
+
+    v.col("open_modal_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("open_modal", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+            v.row("oh", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                v.text("ot", "Abrir libro o carpeta de Manga", h_st)
+                v.button_styled("oclose", "✕", ghost, .CloseModal)
+            }
+            v.field(
+                "path_in",
+                "/ruta/al/libro.pdf | .epub | .mobi | .cbz | carpeta/",
+                s.path_input,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: field_st },
+            ) { move p => AppMsg.SetPathInput { value: move p } }
+
+            v.row("ofoot", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+                v.button_styled("ocancel", "Cancelar", ghost, .CloseModal)
+                v.button_styled("osubmit", "Abrir documento", acc, .SubmitOpenPath)
+            }
+        }
+    }
+}
+
+priv fn draw_command_palette(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.50))
+        overlay: true
+        blocks_input: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(14.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.30
+    })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.accent, 0.85))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    let cmd_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: t.radius_sm
+        hover_bg: .Some(rgb(t.accent, 0.13))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+
+    let q = hoofy.core.to_ascii_lower(s.cmd_query.trim())
+
+    v.col("cmd_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("cmd_box", ui.Box { w: .Fixed { pt: 480.0 }, h: .Hug, gap: 6.0, style: card_st }) { mut v =>
+            v.field(
+                "cmd_in",
+                "Comando (tema, omarchy, exportar, biblioteca, zen...)",
+                s.cmd_query,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
+            ) { move val => AppMsg.SetCmdQuery { query: move val } }
+
+            draw_cmd_row("cmd_lib", "Ir a Biblioteca", q, cmd_st, .ShowLibrary, mut v)
+            draw_cmd_row("cmd_open", "Abrir libro desde disco...", q, cmd_st, .OpenFileDialog, mut v)
+            draw_cmd_row("cmd_path", "Abrir ruta manual...", q, cmd_st, .OpenPathModal, mut v)
+            draw_cmd_row("cmd_omarchy", "Sincronizar tema con Omarchy (en vivo)", q, cmd_st, .SelectTheme { id: "omarchy" }, mut v)
+            draw_cmd_row("cmd_paper", "Tema: Atelier Paper", q, cmd_st, .SelectTheme { id: "atelier-paper" }, mut v)
+            draw_cmd_row("cmd_sepia", "Tema: Atelier Sepia", q, cmd_st, .SelectTheme { id: "atelier-sepia" }, mut v)
+            draw_cmd_row("cmd_ink", "Tema: Atelier Ink Dark", q, cmd_st, .SelectTheme { id: "atelier-ink" }, mut v)
+            draw_cmd_row("cmd_oled", "Tema: Atelier Midnight OLED", q, cmd_st, .SelectTheme { id: "atelier-oled" }, mut v)
+            draw_cmd_row("cmd_walnut", "Tema: Atelier Walnut", q, cmd_st, .SelectTheme { id: "atelier-walnut" }, mut v)
+            draw_cmd_row("cmd_export", "Exportar notas (Markdown / Obsidian / JSON)", q, cmd_st, .OpenExportModal, mut v)
+            draw_cmd_row("cmd_zen", "Alternar Modo Zen", q, cmd_st, .ToggleZen, mut v)
+        }
+    }
+}
+
+priv fn draw_cmd_row(key: str, label: str, query: str, st: ui.StyleId, move msg: AppMsg, mut v: ui.View<AppMsg>) {
+    if !query.is_empty() && !hoofy.core.to_ascii_lower(label).contains(query) { return }
+    v.button_styled(key, label, st, move msg)
+}

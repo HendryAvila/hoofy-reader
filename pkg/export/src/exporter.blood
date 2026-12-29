@@ -1,0 +1,242 @@
+/// Export book highlights and page-anchored notes to Markdown, Obsidian, and JSON.
+namespace hoofy.export
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ExportFormat {
+    Markdown,
+    Obsidian,
+    Json,
+}
+
+pub fn ExportFormat.extension(f: ExportFormat) -> str {
+    match f {
+        .Markdown => "md"
+        .Obsidian => "md"
+        .Json => "json"
+    }
+}
+
+pub fn ExportFormat.label(f: ExportFormat) -> str {
+    match f {
+        .Markdown => "Markdown (.md)"
+        .Obsidian => "Obsidian (YAML + Callouts)"
+        .Json => "JSON (.json)"
+    }
+}
+
+pub struct ExportOptions {
+    pub format: ExportFormat = .Markdown
+    pub include_anchor_codes: bool = true
+    pub include_standalone_highlights: bool = true
+    pub color_filter: Option<hoofy.core.HighlightColor> = .None
+    pub exported_at_iso: str = ""
+}
+
+@derive(std.Json)
+pub struct ExportedNoteRecord {
+    pub id: str
+    pub location: str
+    pub anchor_code: str
+    pub anchor: hoofy.core.Anchor
+    pub category: str
+    pub color: str
+    pub quote: Option<str>
+    pub title: str
+    pub body_md: str
+    pub tags: Vec<str>
+    pub created_at: i64
+    pub updated_at: i64
+}
+
+@derive(std.Json)
+pub struct ExportBundle {
+    pub exported_by: str
+    pub exported_at: str
+    pub book: hoofy.core.Book
+    pub notes: Vec<ExportedNoteRecord>
+}
+
+priv fn yaml_escape(s: str) -> str {
+    let step1 = s.replace("\\", "\\\\")
+    step1.replace("\"", "\\\"")
+}
+
+priv fn push_blockquote(mut out: std.bytes.Bytes, quote: str) {
+    for line in quote.lines() {
+        out.push_str("> ")
+        out.push_str(line)
+        out.push_str("\n")
+    }
+}
+
+/// Collect filtered notes (plus standalone highlights that don't yet have a note attached).
+priv fn build_records(
+    notes: [hoofy.core.Note],
+    highlights: [hoofy.core.Highlight],
+    opts: ExportOptions,
+) -> Vec<ExportedNoteRecord> {
+    let linked_hl = Set.new<str>()
+    let records: Vec<ExportedNoteRecord> = []
+
+    for n in notes {
+        if opts.color_filter is .Some(cf) {
+            if n.color != cf { continue }
+        }
+        if n.highlight_id is .Some(hid) {
+            let _ = linked_hl.insert(hid.clone())
+        }
+        records.push(ExportedNoteRecord {
+            id: n.id.clone()
+            location: n.location_label.clone()
+            anchor_code: n.anchor.code()
+            anchor: n.anchor.clone()
+            category: n.color.default_label()
+            color: n.color.as_str()
+            quote: n.quote.clone()
+            title: n.title.clone()
+            body_md: n.body_md.clone()
+            tags: n.tags.clone()
+            created_at: n.created_at
+            updated_at: n.updated_at
+        })
+    }
+
+    if opts.include_standalone_highlights {
+        for h in highlights {
+            if linked_hl.contains(h.id) { continue }
+            if opts.color_filter is .Some(cf) {
+                if h.color != cf { continue }
+            }
+            records.push(ExportedNoteRecord {
+                id: h.id.clone()
+                location: h.location_label.clone()
+                anchor_code: h.anchor.code()
+                anchor: h.anchor.clone()
+                category: h.color.default_label()
+                color: h.color.as_str()
+                quote: .Some(h.quote.clone())
+                title: ""
+                body_md: ""
+                tags: ["#subrayado"]
+                created_at: h.created_at
+                updated_at: h.updated_at
+            })
+        }
+    }
+    records
+}
+
+/// Render all notes and highlights of a book into Markdown, Obsidian YAML+Callouts, or JSON.
+pub fn export_book_notes(
+    book: hoofy.core.Book,
+    notes: [hoofy.core.Note],
+    highlights: [hoofy.core.Highlight],
+    opts: ExportOptions,
+) -> str {
+    let records = build_records(notes, highlights, opts)
+
+    match opts.format {
+        .Json => {
+            let bundle = ExportBundle {
+                exported_by: "Hoofy Reader"
+                exported_at: opts.exported_at_iso.clone()
+                book: book.clone()
+                notes: move records
+            }
+            let out = std.bytes.Bytes.new()
+            std.json.encode_pretty_into(bundle, std.json.PrettyOptions { indent: 2u64 }, mut out)
+            out.push_str("\n")
+            out.to_str() catch { std.Malformed { .. } => "{}" }
+        }
+        .Obsidian => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("---\n")
+            out.push_str("title: \"${yaml_escape(book.title)}\"\n")
+            out.push_str("author: \"${yaml_escape(book.author)}\"\n")
+            out.push_str("format: ${book.format.as_str()}\n")
+            out.push_str("book_id: \"${book.id}\"\n")
+            if !opts.exported_at_iso.is_empty() {
+                out.push_str("exported_at: \"${opts.exported_at_iso}\"\n")
+            }
+            out.push_str("tags: [hoofy-reader, lectura, ${book.format.as_str()}]\n")
+            out.push_str("---\n\n")
+            out.push_str("# ${book.title}\n")
+            out.push_str("*${book.author} · ${records.len()} anotaciones exportadas desde Hoofy Reader*\n\n")
+
+            for rec in records {
+                out.push_str("> [!quote] ${rec.location} · ${rec.category}")
+                if opts.include_anchor_codes {
+                    out.push_str(" (`${rec.anchor_code}`)")
+                }
+                out.push_str("\n")
+                if rec.quote is .Some(q) {
+                    push_blockquote(mut out, q)
+                }
+                out.push_str("\n")
+                if !rec.title.trim().is_empty() {
+                    out.push_str("**${rec.title.trim()}**\n\n")
+                }
+                if !rec.body_md.trim().is_empty() {
+                    out.push_str(rec.body_md.trim())
+                    out.push_str("\n\n")
+                }
+                if !rec.tags.is_empty() {
+                    out.push_str("_")
+                    out.push_str(std.text.join(rec.tags.clone(), " "))
+                    out.push_str("_\n\n")
+                }
+                out.push_str("---\n\n")
+            }
+            out.to_str() catch { std.Malformed { .. } => "" }
+        }
+        .Markdown => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("# Notas de lectura — ${book.title}\n\n")
+            out.push_str("**Autor:** ${book.author} | **Formato:** ${book.format.display_label()} | **ID:** `${book.id}`\n\n")
+            let idx: u64 = 0u64
+            for rec in records {
+                idx += 1u64
+                out.push_str("## ${idx}. ${rec.location} · [${rec.category}]")
+                if !rec.title.trim().is_empty() {
+                    out.push_str(" — ${rec.title.trim()}")
+                }
+                out.push_str("\n")
+                if opts.include_anchor_codes {
+                    out.push_str("_Ancla:_ `${rec.anchor_code}`\n\n")
+                }
+                if rec.quote is .Some(q) {
+                    push_blockquote(mut out, q)
+                    out.push_str("\n")
+                }
+                if !rec.body_md.trim().is_empty() {
+                    out.push_str(rec.body_md.trim())
+                    out.push_str("\n\n")
+                }
+                if !rec.tags.is_empty() {
+                    out.push_str("Etiquetas: ")
+                    out.push_str(std.text.join(rec.tags.clone(), " "))
+                    out.push_str("\n\n")
+                }
+            }
+            out.to_str() catch { std.Malformed { .. } => "" }
+        }
+    }
+}
+
+/// Write exported notes directly to disk via Blood's `std.sys.Fs` service.
+pub fn export_to_file(
+    path: str,
+    book: hoofy.core.Book,
+    notes: [hoofy.core.Note],
+    highlights: [hoofy.core.Highlight],
+    opts: ExportOptions,
+) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = try { std.path.parent(path)? } catch { NotFound {} => "" }
+    if !parent.is_empty() && parent != "." && parent != "/" {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let content = export_book_notes(book, notes, highlights, opts)
+    let len = content.len()
+    std.sys.write_text(path, content)?
+    len
+}

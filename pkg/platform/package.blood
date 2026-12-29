@@ -1,0 +1,12 @@
+/// Cross-platform OS paths, user theme discovery, and native file dialogs (Linux/macOS/Windows).
+Package {
+    name: "hoofy.platform"
+    src: "src"
+    caps: [.Env, .Fs, .Process]
+    test_caps: [.Env, .Fs, .Process]
+    deps: [
+        Dep { name: "hoofy.core" }
+        Dep { name: "hoofy.theme", caps: [.Env, .Fs] }
+        Dep { name: "toml", source: .Blood }
+    ]
+}

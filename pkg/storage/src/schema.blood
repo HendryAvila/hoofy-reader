@@ -1,0 +1,75 @@
+/// SQLite schema and idempotent migrations for Hoofy Reader.
+namespace hoofy.storage
+
+pub const SCHEMA_SQL: str = r##"
+CREATE TABLE IF NOT EXISTS books (
+    id TEXT PRIMARY KEY,
+    file_path TEXT NOT NULL,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    format TEXT NOT NULL,
+    total_units INTEGER NOT NULL DEFAULT 0,
+    cover_key TEXT NOT NULL DEFAULT '',
+    added_at INTEGER NOT NULL DEFAULT 0,
+    last_opened_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS reading_state (
+    book_id TEXT PRIMARY KEY,
+    anchor_json TEXT NOT NULL,
+    progress_bp INTEGER NOT NULL DEFAULT 0,
+    zoom REAL NOT NULL DEFAULT 1.0,
+    layout_mode TEXT NOT NULL DEFAULT 'single',
+    direction TEXT NOT NULL DEFAULT 'ltr',
+    theme_override TEXT,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS highlights (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    anchor_json TEXT NOT NULL,
+    location_label TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT 'yellow',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_highlights_book ON highlights(book_id, created_at);
+
+CREATE TABLE IF NOT EXISTS notes (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    highlight_id TEXT,
+    anchor_json TEXT NOT NULL,
+    location_label TEXT NOT NULL,
+    quote TEXT,
+    color TEXT NOT NULL DEFAULT 'yellow',
+    title TEXT NOT NULL DEFAULT '',
+    body_md TEXT NOT NULL DEFAULT '',
+    tags_csv TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_notes_book ON notes(book_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS bookmarks (
+    id TEXT PRIMARY KEY,
+    book_id TEXT NOT NULL,
+    anchor_json TEXT NOT NULL,
+    location_label TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book_id, created_at);
+
+CREATE TABLE IF NOT EXISTS app_prefs (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"##
+
+/// Ensure all Hoofy Reader tables and indices exist in the active SQLite database.
+pub fn migrate() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SCHEMA_SQL)?
+}

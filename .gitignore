@@ -1,0 +1,20 @@
+# Build outputs
+/target/
+*.o
+*.so
+*.dylib
+*.dll
+*.exe
+
+# Local native vendor binaries & staged upstream UI snapshot
+/vendor/pdfium/
+/vendor/ui/
+/vendor/ui_*/
+
+# Blood local state
+/.blood/
+
+# Local SQLite databases
+*.db
+*.db-wal
+*.db-shm

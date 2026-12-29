@@ -1,0 +1,11 @@
+/// Pure-Blood MOBI / PalmDOC binary reader (PalmDB + LZ77 + EXTH metadata) over `hoofy.doc`.
+Package {
+    name: "hoofy.doc.mobi"
+    src: "src"
+    caps: [.Fs]
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "hoofy.core" }
+        Dep { name: "hoofy.doc" }
+    ]
+}

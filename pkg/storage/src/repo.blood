@@ -1,0 +1,354 @@
+/// Repository operations for books, reading progress, highlights, notes, bookmarks, and prefs.
+namespace hoofy.storage
+
+@derive(sql.Row)
+priv struct BookRow {
+    id: str
+    file_path: str
+    title: str
+    author: str
+    format: str
+    total_units: i64
+    cover_key: str
+    added_at: i64
+    last_opened_at: i64
+}
+
+@derive(sql.Row)
+priv struct ReadingStateRow {
+    book_id: str
+    anchor_json: str
+    progress_bp: i64
+    zoom: f64
+    layout_mode: str
+    direction: str
+    theme_override: Option<str>
+    updated_at: i64
+}
+
+@derive(sql.Row)
+priv struct HighlightRow {
+    id: str
+    book_id: str
+    anchor_json: str
+    location_label: str
+    quote: str
+    color: str
+    created_at: i64
+    updated_at: i64
+}
+
+@derive(sql.Row)
+priv struct NoteRow {
+    id: str
+    book_id: str
+    highlight_id: Option<str>
+    anchor_json: str
+    location_label: str
+    quote: Option<str>
+    color: str
+    title: str
+    body_md: str
+    tags_csv: str
+    created_at: i64
+    updated_at: i64
+}
+
+@derive(sql.Row)
+priv struct BookmarkRow {
+    id: str
+    book_id: str
+    anchor_json: str
+    location_label: str
+    label: str
+    created_at: i64
+}
+
+@derive(sql.Row)
+priv struct PrefRow {
+    value: str
+}
+
+priv fn decode_anchor_or_default(raw: str) -> hoofy.core.Anchor {
+    try { hoofy.core.Anchor.from_json(raw)? } catch {
+        std.json.Bad { .. } => hoofy.core.Anchor.BookmarkSpot { page: 0u32, spine_index: .None, progress_bp: 0u16 }
+    }
+}
+
+priv fn book_from_row(move r: BookRow) -> hoofy.core.Book {
+    let units: u32 = if r.total_units <= 0i64 { 0u32 } else { r.total_units.to_u64().to_u32() }
+    hoofy.core.Book {
+        id: r.id
+        file_path: r.file_path
+        title: r.title
+        author: r.author
+        format: hoofy.core.Format.from_str(r.format) ?? .Pdf
+        total_units: units
+        cover_key: r.cover_key
+        added_at: r.added_at
+        last_opened_at: r.last_opened_at
+    }
+}
+
+priv fn note_from_row(move r: NoteRow) -> hoofy.core.Note {
+    hoofy.core.Note {
+        id: r.id
+        book_id: r.book_id
+        highlight_id: r.highlight_id
+        anchor: decode_anchor_or_default(r.anchor_json)
+        location_label: r.location_label
+        quote: r.quote
+        color: hoofy.core.HighlightColor.from_str(r.color)
+        title: r.title
+        body_md: r.body_md
+        tags: hoofy.core.split_tags_csv(r.tags_csv)
+        created_at: r.created_at
+        updated_at: r.updated_at
+    }
+}
+
+/// Insert or update a book record keyed by its BLAKE3 content fingerprint.
+pub fn upsert_book(b: hoofy.core.Book) needs { sql.Db } fails { sql.Error } {
+    let fmt = b.format.as_str()
+    let units = b.total_units.to_u64().to_i64()
+    let _ = sql"""
+        INSERT INTO books(id, file_path, title, author, format, total_units, cover_key, added_at, last_opened_at)
+        VALUES(${b.id}, ${b.file_path}, ${b.title}, ${b.author}, $fmt, $units, ${b.cover_key}, ${b.added_at}, ${b.last_opened_at})
+        ON CONFLICT(id) DO UPDATE SET
+            file_path = excluded.file_path,
+            title = excluded.title,
+            author = excluded.author,
+            format = excluded.format,
+            total_units = excluded.total_units,
+            cover_key = excluded.cover_key,
+            last_opened_at = excluded.last_opened_at
+    """.exec()?
+}
+
+pub fn list_books() -> Vec<hoofy.core.Book> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT id, file_path, title, author, format, total_units, cover_key, added_at, last_opened_at
+        FROM books
+        ORDER BY last_opened_at DESC, added_at DESC
+    """.query_as<BookRow>()?
+    let out: Vec<hoofy.core.Book> = []
+    for r in move rows {
+        out.push(book_from_row(move r))
+    }
+    out
+}
+
+pub fn get_book(book_id: str) -> Option<hoofy.core.Book> needs { sql.Db } fails { sql.Error } {
+    let row = sql"""
+        SELECT id, file_path, title, author, format, total_units, cover_key, added_at, last_opened_at
+        FROM books WHERE id = $book_id
+    """.query_opt<BookRow>()?
+    match move row {
+        .Some(r) => .Some(book_from_row(move r))
+        .None => .None
+    }
+}
+
+pub fn touch_book_opened(book_id: str, now_s: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE books SET last_opened_at = $now_s WHERE id = $book_id".exec()?
+}
+
+pub fn delete_book(book_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM bookmarks WHERE book_id = $book_id".exec()?
+    let _ = sql"DELETE FROM notes WHERE book_id = $book_id".exec()?
+    let _ = sql"DELETE FROM highlights WHERE book_id = $book_id".exec()?
+    let _ = sql"DELETE FROM reading_state WHERE book_id = $book_id".exec()?
+    let _ = sql"DELETE FROM books WHERE id = $book_id".exec()?
+}
+
+/// Persist the user's current reading position and layout settings for a book.
+pub fn save_reading_state(s: hoofy.core.ReadingState) needs { sql.Db } fails { sql.Error } {
+    let anchor_json = s.anchor.to_json()
+    let bp = s.progress_bp.to_u64().to_i64()
+    let zoom = s.zoom.to_f64()
+    let layout = s.layout_mode.as_str()
+    let dir = s.direction.as_str()
+    let _ = sql"""
+        INSERT INTO reading_state(book_id, anchor_json, progress_bp, zoom, layout_mode, direction, theme_override, updated_at)
+        VALUES(${s.book_id}, $anchor_json, $bp, $zoom, $layout, $dir, ${s.theme_override}, ${s.updated_at})
+        ON CONFLICT(book_id) DO UPDATE SET
+            anchor_json = excluded.anchor_json,
+            progress_bp = excluded.progress_bp,
+            zoom = excluded.zoom,
+            layout_mode = excluded.layout_mode,
+            direction = excluded.direction,
+            theme_override = excluded.theme_override,
+            updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn load_reading_state(book_id: str) -> Option<hoofy.core.ReadingState> needs { sql.Db } fails { sql.Error } {
+    let row = sql"""
+        SELECT book_id, anchor_json, progress_bp, zoom, layout_mode, direction, theme_override, updated_at
+        FROM reading_state WHERE book_id = $book_id
+    """.query_opt<ReadingStateRow>()?
+    match move row {
+        .Some(r) => {
+            let bp: u16 = std.num.clamp<i64>(r.progress_bp, 0i64, 10000i64).to_u64().to_u16()
+            .Some(hoofy.core.ReadingState {
+                book_id: r.book_id
+                anchor: decode_anchor_or_default(r.anchor_json)
+                progress_bp: bp
+                zoom: r.zoom.to_f32()
+                layout_mode: hoofy.core.LayoutMode.from_str(r.layout_mode)
+                direction: hoofy.core.ReadingDirection.from_str(r.direction)
+                theme_override: r.theme_override
+                updated_at: r.updated_at
+            })
+        }
+        .None => .None
+    }
+}
+
+/// Insert or update a highlight record.
+pub fn save_highlight(h: hoofy.core.Highlight) needs { sql.Db } fails { sql.Error } {
+    let anchor_json = h.anchor.to_json()
+    let color = h.color.as_str()
+    let _ = sql"""
+        INSERT INTO highlights(id, book_id, anchor_json, location_label, quote, color, created_at, updated_at)
+        VALUES(${h.id}, ${h.book_id}, $anchor_json, ${h.location_label}, ${h.quote}, $color, ${h.created_at}, ${h.updated_at})
+        ON CONFLICT(id) DO UPDATE SET
+            anchor_json = excluded.anchor_json,
+            location_label = excluded.location_label,
+            quote = excluded.quote,
+            color = excluded.color,
+            updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn list_highlights(book_id: str) -> Vec<hoofy.core.Highlight> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT id, book_id, anchor_json, location_label, quote, color, created_at, updated_at
+        FROM highlights WHERE book_id = $book_id
+        ORDER BY created_at ASC
+    """.query_as<HighlightRow>()?
+    let out: Vec<hoofy.core.Highlight> = []
+    for r in move rows {
+        out.push(hoofy.core.Highlight {
+            id: r.id
+            book_id: r.book_id
+            anchor: decode_anchor_or_default(r.anchor_json)
+            location_label: r.location_label
+            quote: r.quote
+            color: hoofy.core.HighlightColor.from_str(r.color)
+            created_at: r.created_at
+            updated_at: r.updated_at
+        })
+    }
+    out
+}
+
+pub fn delete_highlight(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM highlights WHERE id = $id".exec()?
+}
+
+/// Insert or update a page/location-anchored user note.
+pub fn save_note(n: hoofy.core.Note) needs { sql.Db } fails { sql.Error } {
+    let anchor_json = n.anchor.to_json()
+    let color = n.color.as_str()
+    let tags_csv = hoofy.core.join_tags_csv(n.tags.view_of())
+    let _ = sql"""
+        INSERT INTO notes(id, book_id, highlight_id, anchor_json, location_label, quote, color, title, body_md, tags_csv, created_at, updated_at)
+        VALUES(${n.id}, ${n.book_id}, ${n.highlight_id}, $anchor_json, ${n.location_label}, ${n.quote}, $color, ${n.title}, ${n.body_md}, $tags_csv, ${n.created_at}, ${n.updated_at})
+        ON CONFLICT(id) DO UPDATE SET
+            highlight_id = excluded.highlight_id,
+            anchor_json = excluded.anchor_json,
+            location_label = excluded.location_label,
+            quote = excluded.quote,
+            color = excluded.color,
+            title = excluded.title,
+            body_md = excluded.body_md,
+            tags_csv = excluded.tags_csv,
+            updated_at = excluded.updated_at
+    """.exec()?
+}
+
+pub fn update_note_body(id: str, body_md: str, now_s: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE notes SET body_md = $body_md, updated_at = $now_s WHERE id = $id".exec()?
+}
+
+pub fn list_notes(book_id: str) -> Vec<hoofy.core.Note> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT id, book_id, highlight_id, anchor_json, location_label, quote, color, title, body_md, tags_csv, created_at, updated_at
+        FROM notes WHERE book_id = $book_id
+        ORDER BY updated_at DESC, created_at DESC
+    """.query_as<NoteRow>()?
+    let out: Vec<hoofy.core.Note> = []
+    for r in move rows {
+        out.push(note_from_row(move r))
+    }
+    out
+}
+
+pub fn list_all_notes() -> Vec<hoofy.core.Note> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT id, book_id, highlight_id, anchor_json, location_label, quote, color, title, body_md, tags_csv, created_at, updated_at
+        FROM notes
+        ORDER BY updated_at DESC, created_at DESC
+    """.query_as<NoteRow>()?
+    let out: Vec<hoofy.core.Note> = []
+    for r in move rows {
+        out.push(note_from_row(move r))
+    }
+    out
+}
+
+pub fn delete_note(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM notes WHERE id = $id".exec()?
+}
+
+pub fn save_bookmark(bm: hoofy.core.Bookmark) needs { sql.Db } fails { sql.Error } {
+    let anchor_json = bm.anchor.to_json()
+    let _ = sql"""
+        INSERT INTO bookmarks(id, book_id, anchor_json, location_label, label, created_at)
+        VALUES(${bm.id}, ${bm.book_id}, $anchor_json, ${bm.location_label}, ${bm.label}, ${bm.created_at})
+        ON CONFLICT(id) DO UPDATE SET
+            anchor_json = excluded.anchor_json,
+            location_label = excluded.location_label,
+            label = excluded.label
+    """.exec()?
+}
+
+pub fn list_bookmarks(book_id: str) -> Vec<hoofy.core.Bookmark> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT id, book_id, anchor_json, location_label, label, created_at
+        FROM bookmarks WHERE book_id = $book_id
+        ORDER BY created_at ASC
+    """.query_as<BookmarkRow>()?
+    let out: Vec<hoofy.core.Bookmark> = []
+    for r in move rows {
+        out.push(hoofy.core.Bookmark {
+            id: r.id
+            book_id: r.book_id
+            anchor: decode_anchor_or_default(r.anchor_json)
+            location_label: r.location_label
+            label: r.label
+            created_at: r.created_at
+        })
+    }
+    out
+}
+
+pub fn delete_bookmark(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM bookmarks WHERE id = $id".exec()?
+}
+
+pub fn set_pref(key: str, value: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO app_prefs(key, value) VALUES($key, $value)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+    """.exec()?
+}
+
+pub fn get_pref(key: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT value FROM app_prefs WHERE key = $key".query_opt<PrefRow>()?
+    match move row {
+        .Some(r) => .Some(r.value)
+        .None => .None
+    }
+}

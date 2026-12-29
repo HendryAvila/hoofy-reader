@@ -1,0 +1,12 @@
+/// Local SQLite persistence for Hoofy Reader built on Blood's pure-Blood `bsqlite`.
+Package {
+    name: "hoofy.storage"
+    src: "src"
+    caps: [.Clock, .Fs, .Stdio]
+    test_caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "hoofy.core" }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

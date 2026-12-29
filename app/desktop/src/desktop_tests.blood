@@ -1,0 +1,117 @@
+namespace hoofy.desktop
+
+test "atelier editorial headless flow: highlight, anchored note, jump, theme switch, and export" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        let s = AppState {}
+        assert !s.left_open
+        assert !s.right_open
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", 1000i64)
+        assert stream_end_chapter(s) == 2u64
+
+        // Render full Atelier UI headless via ui.FakeShell + ui.OutlineText
+        let scene = ui.Scene.open<AppMsg>(256, 1280.0, 820.0)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // 1. Mouse-drag partial phrase selection directly from chapter 2 inside continuous scroll
+        let cmds = ui.Cmds.new<AppMsg>()
+        let para = "Flechas ← / → para cambiar de página o capítulo. Pulsa Z para activar el Modo Zen sin distracciones."
+        handle_msg(mut s, mut doc, .DragSelectReflow {
+            spine_index: 1u32
+            block_index: 1u32
+            text: para.clone()
+            start_x: 100.0
+            start_y: 12.0
+            end_x: 340.0
+            end_y: 12.0
+            rect_x: 50.0
+            rect_y: 0.0
+            rect_w: 700.0
+            rect_h: 52.0
+            finished: true
+        }, paths, false, mut cmds)
+        assert s.pending_quote.is_some()
+        assert !s.dragging_sel
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // 2. Click «+ Nota al lado» (or «Notas» while text is selected) -> opens side composer right next to text
+        handle_msg(mut s, mut doc, .ToggleRightNotes, paths, false, mut cmds)
+        assert s.right_open
+        assert s.composing_side_note
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // 3. Type note containing letters e/b/z safely and save -> creates linked highlight + anchored note
+        handle_msg(mut s, mut doc, .SetNewNoteColor { color: .Green }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNoteDraft { value: "Recordar probar el Modo Zen en Hyprland bien." }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveSideNote, paths, false, mut cmds)
+        assert !s.composing_side_note
+        assert s.highlights.len() == 1u64
+        assert s.notes.len() == 1u64
+        assert s.notes[0u64].anchor.page_index() == 1u32
+        let saved_note_id = s.notes[0u64].id.clone()
+
+        // 4. Inline edit an existing saved note right inside its side card
+        handle_msg(mut s, mut doc, .BeginEditNote { id: saved_note_id.clone() }, paths, false, mut cmds)
+        assert s.editing_note_id == .Some(saved_note_id.clone())
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .SetEditDraft { value: "Recordar probar Modo Zen en Hyprland." }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveEditNote, paths, false, mut cmds)
+        assert s.editing_note_id.is_none()
+        assert s.notes[0u64].body_md == "Recordar probar Modo Zen en Hyprland."
+
+        // 5. Jump straight to the anchored note -> positions continuous stream at chapter 2!
+        handle_msg(mut s, mut doc, .GoToPage { page: 0u32 }, paths, false, mut cmds)
+        assert s.current_page == 0u32
+        handle_msg(mut s, mut doc, .JumpToNote { id: saved_note_id }, paths, false, mut cmds)
+        assert s.current_page == 1u32
+
+        // 4. Switch Atelier theme to Walnut and verify headless re-render succeeds cleanly
+        handle_msg(mut s, mut doc, .SelectTheme { id: "atelier-walnut" }, paths, false, mut cmds)
+        assert s.theme.id == "atelier-walnut"
+        assert s.theme.is_dark
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // 5. Export notes to Obsidian Markdown under MemFs and verify file contents
+        handle_msg(mut s, mut doc, .OpenExportModal, paths, false, mut cmds)
+        assert s.export_preview.contains("> [!quote]")
+        assert s.export_preview.contains("Recordar probar Modo Zen en Hyprland.")
+        handle_msg(mut s, mut doc, .DoExportFile, paths, false, mut cmds)
+        let exported_files = std.sys.Fs.list(paths.exports_dir)?
+        assert exported_files.len() == 1u64
+
+        // 6. Re-highlighting the same block with Blue, Green, Rose replaces Yellow cleanly (never stuck on Yellow!)
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "Texto de prueba." }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .ApplyHighlight { color: .Yellow, attach_note: false }, paths, false, mut cmds)
+        assert find_block_highlight(s, 0u32, 1u32) == .Some(.Yellow)
+
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "Texto de prueba." }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .ApplyHighlight { color: .Blue, attach_note: false }, paths, false, mut cmds)
+        assert find_block_highlight(s, 0u32, 1u32) == .Some(.Blue)
+
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "Texto de prueba." }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .ApplyHighlight { color: .Green, attach_note: false }, paths, false, mut cmds)
+        assert find_block_highlight(s, 0u32, 1u32) == .Some(.Green)
+
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "Texto de prueba." }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .ApplyHighlight { color: .Rose, attach_note: false }, paths, false, mut cmds)
+        assert find_block_highlight(s, 0u32, 1u32) == .Some(.Rose)
+
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "Texto de prueba." }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .RemovePendingHighlight, paths, false, mut cmds)
+        assert find_block_highlight(s, 0u32, 1u32) == .None
+    }
+}

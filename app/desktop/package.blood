@@ -1,0 +1,30 @@
+/// Hoofy Reader — Atelier Editorial native desktop application over Blood `pkg/ui` + `wgpu`.
+Package {
+    name: "hoofy.desktop"
+    src: "src"
+    entry: "hoofy.desktop.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+        Dep { name: "ui.inbox" }
+        Dep { name: "hoofy.core" }
+        Dep { name: "hoofy.theme", caps: [.Env, .Fs] }
+        Dep { name: "hoofy.storage", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "hoofy.export", caps: [.Fs] }
+        Dep { name: "hoofy.doc" }
+        Dep { name: "hoofy.doc.manga", caps: [.Fs] }
+        Dep { name: "hoofy.doc.epub", caps: [.Fs] }
+        Dep { name: "hoofy.doc.mobi", caps: [.Fs] }
+        Dep { name: "hoofy.doc.pdf", caps: [.Fs], allow_ffi: true }
+        Dep { name: "hoofy.platform", caps: [.Env, .Fs, .Process] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "image", source: .Blood }
+        Dep { name: "fuzzy", source: .Blood }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs, .Scheduler], allow_ffi: true }
+    ]
+    ffi: .Some { value: Ffi {} }
+}

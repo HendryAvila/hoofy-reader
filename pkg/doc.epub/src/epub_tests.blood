@@ -1,0 +1,63 @@
+namespace hoofy.doc.epub
+
+test "epub parser reads container, OPF metadata, NCX TOC and chapters" {
+    let container = r##"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"##
+
+    let opf = r##"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Ficciones</dc:title>
+    <dc:creator>Jorge Luis Borges</dc:creator>
+    <meta name="cover" content="cover-img"/>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="cover-img" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>"##
+
+    let ncx = r##"<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+  <navMap>
+    <navPoint id="p1"><navLabel><text>La Biblioteca de Babel</text></navLabel><content src="text/ch1.xhtml"/></navPoint>
+    <navPoint id="p2"><navLabel><text>El jardín de senderos</text></navLabel><content src="text/ch2.xhtml"/></navPoint>
+  </navMap>
+</ncx>"##
+
+    let ch1 = "<html><body><h1>La Biblioteca de Babel</h1><img src=\"../images/cover.png\"/><p>El universo se compone de galer&iacute;as hexagonales.</p></body></html>"
+    let ch2 = "<html><body><h1>El jard&iacute;n de senderos</h1><p>Pens&eacute; en un laberinto de laberintos.</p></body></html>"
+
+    let z = zip.Archive.new()
+    z.put("mimetype", std.bytes.of_str("application/epub+zip").view_of(), .Stored)?
+    z.put("META-INF/container.xml", std.bytes.of_str(container).view_of(), .Deflated)?
+    z.put("OEBPS/content.opf", std.bytes.of_str(opf).view_of(), .Deflated)?
+    z.put("OEBPS/toc.ncx", std.bytes.of_str(ncx).view_of(), .Deflated)?
+    z.put("OEBPS/images/cover.png", [137u8, 80u8, 78u8, 71u8], .Stored)?
+    z.put("OEBPS/text/ch1.xhtml", std.bytes.of_str(ch1).view_of(), .Deflated)?
+    z.put("OEBPS/text/ch2.xhtml", std.bytes.of_str(ch2).view_of(), .Deflated)?
+    let wire = zip.Archive.to_bytes(z)
+
+    let doc = EpubDoc.open_bytes("fallback", wire.view_of())?
+    assert doc.title == "Ficciones"
+    assert doc.author == "Jorge Luis Borges"
+    assert doc.cover_path == .Some("OEBPS/images/cover.png")
+    assert doc.cover_bytes().is_some()
+    assert doc.chapters.len() == 2u64
+    assert doc.toc.len() == 2u64
+    assert doc.toc[0u64].title == "La Biblioteca de Babel"
+    assert doc.chapters[0u64].blocks[1u64].kind == .Image
+    assert doc.chapters[0u64].blocks[1u64].text == "OEBPS/images/cover.png"
+    assert doc.chapters[0u64].blocks[2u64].text.contains("galerías hexagonales")
+    assert doc.chapters[1u64].blocks[1u64].text.contains("Pensé en un laberinto")
+}

@@ -1,0 +1,72 @@
+namespace hoofy.doc.pdf
+
+/// Build a tiny, valid 1-page PDF 1.4 document with Helvetica text for deterministic PDFium tests.
+priv fn make_minimal_pdf() -> Vec<u8> {
+    let stream = "BT /F1 24 Tf 72 700 Td (Hoofy Reader PDFium Test) Tj ET\n"
+    let slen = stream.len()
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+
+    let o1 = out.len()
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+
+    let o2 = out.len()
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+
+    let o3 = out.len()
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n")
+
+    let o4 = out.len()
+    out.push_str("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+
+    let o5 = out.len()
+    out.push_str("5 0 obj\n<< /Length ${slen} >>\nstream\n")
+    out.push_str(stream)
+    out.push_str("endstream\nendobj\n")
+
+    let xref = out.len()
+    out.push_str("xref\n0 6\n")
+    out.push_str("0000000000 65535 f \n")
+    push_xref_entry(mut out, o1)
+    push_xref_entry(mut out, o2)
+    push_xref_entry(mut out, o3)
+    push_xref_entry(mut out, o4)
+    push_xref_entry(mut out, o5)
+    out.push_str("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn push_xref_entry(mut out: std.bytes.Bytes, off: u64) {
+    let s = "${off}"
+    let pad = if s.len() < 10u64 { 10u64 - s.len() } else { 0u64 }
+    for _i in 0..pad { out.push_byte(48u8) }
+    out.push_str(s)
+    out.push_str(" 00000 n \n")
+}
+
+test "pdfium renders valid PDF to RGBA and extracts selectable text quads" {
+    provide { PdfiumC } {
+        let bytes = make_minimal_pdf()
+        let doc = PdfDoc.open_bytes("Hoofy Spec", bytes.view_of())?
+        defer doc.close()
+
+        assert doc.pages == 1u32
+        assert doc.title == "Hoofy Spec"
+
+        let page = doc.render_page(0u32, 300u32, false)?
+        assert page.width == 300u32
+        assert page.height > 300u32
+        assert page.rgba.len() == page.width.to_u64() * page.height.to_u64() * 4u64
+
+        // Verify PDFium extracted our text line and normalized bounding box
+        assert !page.text_quads.is_empty()
+        assert page.text_quads[0u64].text.contains("Hoofy Reader PDFium Test")
+        assert page.text_quads[0u64].rect.w > 0.05
+        assert page.text_quads[0u64].rect.y < 0.25
+
+        // Verify dark-ink inversion mode produces dark paper background pixels
+        let dark_page = doc.render_page(0u32, 200u32, true)?
+        assert dark_page.rgba[0u64] < 40u8
+    }
+}

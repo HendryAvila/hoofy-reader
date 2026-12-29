@@ -1,0 +1,91 @@
+namespace hoofy.storage
+
+test "storage migrations and full book/note/highlight lifecycle in memory" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+        // Calling migrate twice must be idempotent
+        migrate()?
+
+        let book = hoofy.core.Book {
+            id: "blake3-book-01"
+            file_path: "/books/ddia.pdf"
+            title: "Designing Data-Intensive Applications"
+            author: "Martin Kleppmann"
+            format: .Pdf
+            total_units: 611u32
+            added_at: 100i64
+            last_opened_at: 200i64
+        }
+        upsert_book(book)?
+
+        let books = list_books()?
+        assert books.len() == 1u64
+        assert books[0].title == "Designing Data-Intensive Applications"
+        assert books[0].format == .Pdf
+
+        let anchor = hoofy.core.Anchor.PdfText {
+            page: 41u32
+            start_char: 100u32
+            end_char: 184u32
+            quads: [hoofy.core.NormRect { x: 0.1, y: 0.3, w: 0.7, h: 0.04 }]
+        }
+        let hl = hoofy.core.Highlight {
+            id: "hl-1"
+            book_id: "blake3-book-01"
+            anchor: anchor.clone()
+            location_label: "Pág. 42"
+            quote: "Indexes speed up reads but slow down writes."
+            color: .Yellow
+            created_at: 210i64
+            updated_at: 210i64
+        }
+        save_highlight(hl)?
+
+        let note = hoofy.core.Note {
+            id: "note-1"
+            book_id: "blake3-book-01"
+            highlight_id: .Some("hl-1")
+            anchor: anchor.clone()
+            location_label: "Pág. 42"
+            quote: .Some("Indexes speed up reads but slow down writes.")
+            color: .Yellow
+            title: "Regla de índices"
+            body_md: "Aplicar esto en el esquema SQLite de Hoofy."
+            tags: ["#sqlite", "#arquitectura"]
+            created_at: 215i64
+            updated_at: 215i64
+        }
+        save_note(note)?
+
+        let loaded_notes = list_notes("blake3-book-01")?
+        assert loaded_notes.len() == 1u64
+        assert loaded_notes[0].location_label == "Pág. 42"
+        assert loaded_notes[0].anchor.page_index() == 41u32
+        assert loaded_notes[0].tags.len() == 2u64
+
+        update_note_body("note-1", "Texto editado en Markdown.", 225i64)?
+        let updated = list_notes("blake3-book-01")?
+        assert updated[0].body_md == "Texto editado en Markdown."
+
+        let st = hoofy.core.ReadingState {
+            book_id: "blake3-book-01"
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 41u32, spine_index: .None, progress_bp: 3400u16 }
+            progress_bp: 3400u16
+            zoom: 1.25
+            layout_mode: .Single
+            direction: .Ltr
+            theme_override: .Some("omarchy")
+            updated_at: 230i64
+        }
+        save_reading_state(st)?
+        let loaded_st = load_reading_state("blake3-book-01")?
+        assert loaded_st.is_some()
+        if loaded_st is .Some(rs) {
+            assert rs.progress_bp == 3400u16
+            assert rs.theme_override == .Some("omarchy")
+        }
+
+        set_pref("theme", "omarchy")?
+        assert get_pref("theme")? == .Some("omarchy")
+    }
+}

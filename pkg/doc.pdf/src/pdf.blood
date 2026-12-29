@@ -1,0 +1,248 @@
+/// Safe Blood wrapper over PDFium C FFI: HiDPI RGBA rendering, text quads, and TOC.
+namespace hoofy.doc.pdf
+
+@repr(C)
+@derive(Copy)
+priv struct CPdfTextLine {
+    start_char: u32 = 0u32
+    end_char: u32 = 0u32
+    text_off: u32 = 0u32
+    text_len: u32 = 0u32
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+@repr(C)
+@derive(Copy)
+priv struct CPdfTocItem {
+    page_index: u32 = 0u32
+    level: u32 = 0u32
+    title_off: u32 = 0u32
+    title_len: u32 = 0u32
+}
+
+pub extern service PdfiumC {
+    fn open_file(path: [u8]) -> u64 = "hoofy_pdf_open_file"
+    fn open_mem(data: [u8]) -> u64 = "hoofy_pdf_open_mem"
+    fn close(handle: u64) = "hoofy_pdf_close"
+    fn page_count(handle: u64) -> u32 = "hoofy_pdf_page_count"
+    fn get_meta(handle: u64, tag: [u8], mut out: [u8]) -> std.ffi.CSize = "hoofy_pdf_get_meta"
+    fn page_size(handle: u64, page_index: u32, mut out_w: f32, mut out_h: f32) -> i32 = "hoofy_pdf_page_size"
+    fn render_rgba(handle: u64, page_index: u32, width: u32, height: u32, dark_ink: u32, mut out_rgba: [u8]) -> i32 = "hoofy_pdf_render_rgba"
+    fn extract_text_lines(
+        handle: u64,
+        page_index: u32,
+        mut out_lines: [CPdfTextLine],
+        mut text_buf: [u8],
+        mut out_text_len: u32,
+    ) -> u32 = "hoofy_pdf_extract_text_lines"
+    fn extract_toc(
+        handle: u64,
+        mut out_items: [CPdfTocItem],
+        mut title_buf: [u8],
+        mut out_title_len: u32,
+    ) -> u32 = "hoofy_pdf_extract_toc"
+}
+
+/// Active PDFium document handle wrapped in a clean Blood struct.
+pub struct PdfDoc {
+    priv handle: u64
+    pub title: str
+    pub author: str
+    pub pages: u32
+    pub toc: Vec<hoofy.doc.TocEntry>
+}
+
+priv fn read_meta_field(handle: u64, tag: str) -> str needs { PdfiumC } {
+    let buf: Vec<u8> = Vec.with_capacity(512u64)
+    for _i in 0..512u64 { buf.push(0u8) }
+    let tag_bytes = std.bytes.of_str(tag)
+    let got = PdfiumC.get_meta(handle, tag_bytes.view_of(), mut buf.slice_mut(0u64, 512u64)).to_u64()
+    if got == 0u64 || got > 512u64 { return "" }
+    let s = try { std.text.from_utf8_slice(buf.view_of()[0u64..got])? } catch { std.Malformed { .. } => "" }
+    s.trim()
+}
+
+priv fn read_toc_entries(handle: u64) -> Vec<hoofy.doc.TocEntry> needs { PdfiumC } {
+    let max_items: u64 = 256u64
+    let buf_cap: u64 = 16384u64
+    let items: Vec<CPdfTocItem> = Vec.with_capacity(max_items)
+    for _i in 0..max_items { items.push(CPdfTocItem {}) }
+    let text_buf: Vec<u8> = Vec.with_capacity(buf_cap)
+    for _i in 0..buf_cap { text_buf.push(0u8) }
+    let text_len: u32 = 0u32
+
+    let count = PdfiumC.extract_toc(
+        handle,
+        mut items.slice_mut(0u64, max_items),
+        mut text_buf.slice_mut(0u64, buf_cap),
+        mut text_len,
+    )
+    let out: Vec<hoofy.doc.TocEntry> = []
+    let limit = std.num.min<u64>(count.to_u64(), max_items)
+    let tlen = std.num.min<u64>(text_len.to_u64(), buf_cap)
+    for i in 0..limit {
+        let it = items[i]
+        let off = it.title_off.to_u64()
+        let end = off + it.title_len.to_u64()
+        if end <= tlen {
+            let label = try { std.text.from_utf8_slice(text_buf.view_of()[off..end])? } catch { std.Malformed { .. } => "" }
+            if !label.trim().is_empty() {
+                out.push(hoofy.doc.TocEntry {
+                    title: label.trim()
+                    page_index: it.page_index
+                    level: std.num.min<u32>(it.level, 3u32).to_u8()
+                    location_label: "Pág. ${it.page_index + 1u32}"
+                })
+            }
+        }
+    }
+    out
+}
+
+priv fn finalize_open(handle: u64, fallback_title: str) -> PdfDoc needs { PdfiumC } fails { hoofy.doc.DocError } {
+    if handle == 0u64 {
+        fail hoofy.doc.DocError.Malformed { msg: "PDFium no pudo abrir el documento PDF" }
+    }
+    let pages = PdfiumC.page_count(handle)
+    if pages == 0u32 {
+        PdfiumC.close(handle)
+        fail hoofy.doc.DocError.Malformed { msg: "El PDF no contiene páginas" }
+    }
+    let meta_title = read_meta_field(handle, "Title")
+    let meta_author = read_meta_field(handle, "Author")
+    let title = if !meta_title.is_empty() { meta_title } else if !fallback_title.trim().is_empty() { fallback_title.trim() } else { "Documento PDF" }
+    let author = if !meta_author.is_empty() { meta_author } else { "Autor desconocido" }
+    let toc = read_toc_entries(handle)
+    if toc.is_empty() {
+        let p: u32 = 0u32
+        while p < pages {
+            toc.push(hoofy.doc.TocEntry {
+                title: "Página ${p + 1u32}"
+                page_index: p
+                level: 0u8
+                location_label: "Pág. ${p + 1u32}"
+            })
+            p += 10u32
+        }
+    }
+    PdfDoc { handle, title, author, pages, toc: move toc }
+}
+
+/// Open a PDF file from disk using PDFium.
+pub fn PdfDoc.open_path(path: str) -> PdfDoc needs { PdfiumC } fails { hoofy.doc.DocError } {
+    let pbytes = std.bytes.of_str(path)
+    let h = PdfiumC.open_file(pbytes.view_of())
+    finalize_open(h, hoofy.doc.title_from_path(path))?
+}
+
+/// Open a PDF from an in-memory byte slice using PDFium.
+pub fn PdfDoc.open_bytes(fallback_title: str, data: [u8]) -> PdfDoc needs { PdfiumC } fails { hoofy.doc.DocError } {
+    let h = PdfiumC.open_mem(data)
+    finalize_open(h, fallback_title)?
+}
+
+/// Close the underlying PDFium handle cleanly.
+pub fn PdfDoc.close(mut doc: PdfDoc) needs { PdfiumC } {
+    if doc.handle != 0u64 {
+        PdfiumC.close(doc.handle)
+        doc.handle = 0u64
+    }
+}
+
+pub fn PdfDoc.meta(doc: PdfDoc) -> hoofy.doc.DocumentMeta {
+    hoofy.doc.DocumentMeta {
+        title: doc.title.clone()
+        author: doc.author.clone()
+        format: .Pdf
+        total_units: doc.pages
+        toc: doc.toc.clone()
+    }
+}
+
+/// Render a PDF page at `target_width_px` into RGBA8 pixels + selectable normalized `TextQuad`s.
+pub fn PdfDoc.render_page(
+    doc: PdfDoc,
+    page_index: u32,
+    target_width_px: u32,
+    dark_ink: bool,
+) -> hoofy.doc.RenderedPage needs { PdfiumC } fails { hoofy.doc.DocError } {
+    if doc.handle == 0u64 {
+        fail hoofy.doc.DocError.Malformed { msg: "Documento PDF cerrado" }
+    }
+    if page_index >= doc.pages {
+        fail hoofy.doc.DocError.PageOutOfBounds { page: page_index, total: doc.pages }
+    }
+
+    let pw: f32 = 612.0
+    let ph: f32 = 792.0
+    let _ = PdfiumC.page_size(doc.handle, page_index, mut pw, mut ph)
+    if pw <= 1.0 { pw = 612.0 }
+    if ph <= 1.0 { ph = 792.0 }
+
+    let w = std.num.clamp<u32>(target_width_px, 128u32, 2400u32)
+    let aspect = ph / pw
+    let h = std.num.clamp<u32>((w.to_f32() * aspect + 0.5).to_u32(), 128u32, 3600u32)
+
+    let byte_len = w.to_u64() * h.to_u64() * 4u64
+    let rgba: Vec<u8> = Vec.with_capacity(byte_len)
+    for _i in 0..byte_len { rgba.push(255u8) }
+
+    let ok = PdfiumC.render_rgba(
+        doc.handle,
+        page_index,
+        w,
+        h,
+        if dark_ink { 1u32 } else { 0u32 },
+        mut rgba.slice_mut(0u64, byte_len),
+    )
+    if ok == 0i32 {
+        fail hoofy.doc.DocError.Malformed { msg: "PDFium falló al renderizar página ${page_index + 1u32}" }
+    }
+
+    // Extract line-level TextQuads for text selection & highlight anchoring
+    let max_lines: u64 = 512u64
+    let text_cap: u64 = 65536u64
+    let lines: Vec<CPdfTextLine> = Vec.with_capacity(max_lines)
+    for _i in 0..max_lines { lines.push(CPdfTextLine {}) }
+    let tbuf: Vec<u8> = Vec.with_capacity(text_cap)
+    for _i in 0..text_cap { tbuf.push(0u8) }
+    let tlen_u32: u32 = 0u32
+
+    let nlines = PdfiumC.extract_text_lines(
+        doc.handle,
+        page_index,
+        mut lines.slice_mut(0u64, max_lines),
+        mut tbuf.slice_mut(0u64, text_cap),
+        mut tlen_u32,
+    )
+    let quads: Vec<hoofy.doc.TextQuad> = []
+    let lim = std.num.min<u64>(nlines.to_u64(), max_lines)
+    let tlen = std.num.min<u64>(tlen_u32.to_u64(), text_cap)
+    for i in 0..lim {
+        let ln = lines[i]
+        let off = ln.text_off.to_u64()
+        let end = off + ln.text_len.to_u64()
+        if end <= tlen {
+            let txt = try { std.text.from_utf8_slice(tbuf.view_of()[off..end])? } catch { std.Malformed { .. } => "" }
+            if !txt.trim().is_empty() {
+                quads.push(hoofy.doc.TextQuad {
+                    start_char: ln.start_char
+                    end_char: ln.end_char
+                    rect: hoofy.core.NormRect { x: ln.x, y: ln.y, w: ln.w, h: ln.h }.clamped()
+                    text: txt.trim()
+                })
+            }
+        }
+    }
+
+    hoofy.doc.RenderedPage {
+        page_index
+        width: w
+        height: h
+        rgba: move rgba
+        text_quads: move quads
+    }
+}

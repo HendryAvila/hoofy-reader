@@ -1,0 +1,289 @@
+/// Shared pure-Blood HTML/XHTML to ReflowBlock converter used by both EPUB and MOBI engines.
+namespace hoofy.doc
+
+priv fn push_utf8_scalar(mut out: std.bytes.Bytes, cp: u32) {
+    if cp <= 0x7Fu32 {
+        out.push_byte(cp.to_u8())
+    } else if cp <= 0x7FFu32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0xFFFFu32 {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp <= 0x10FFFFu32 {
+        out.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+priv fn parse_hex_u32(s: str) -> Option<u32> {
+    if s.is_empty() || s.len() > 6u64 { return .None }
+    let acc: u32 = 0u32
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let d: u32 = if b >= 48u8 && b <= 57u8 { (b - 48u8).to_u32() }
+            else if b >= 65u8 && b <= 70u8 { (b - 55u8).to_u32() }
+            else if b >= 97u8 && b <= 102u8 { (b - 87u8).to_u32() }
+            else { return .None }
+        acc = (acc << 4u32) | d
+    }
+    .Some(acc)
+}
+
+/// Decode common named and numeric HTML/XML entities into clean UTF-8 text.
+pub fn decode_html_entities(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let i: u64 = 0u64
+    let n = input.len()
+    while i < n {
+        let b = input.byte(i)
+        if b == 38u8 { // '&'
+            let semi = i + 1u64
+            let limit = std.num.min<u64>(n, i + 12u64)
+            let found = false
+            while semi < limit {
+                if input.byte(semi) == 59u8 { found = true; break }
+                semi += 1u64
+            }
+            if found && semi > i + 1u64 {
+                let ent = input[(i + 1u64)..semi].clone()
+                if decode_one_entity(ent, mut out) {
+                    i = semi + 1u64
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => input.clone() }
+}
+
+priv fn decode_one_entity(ent: str, mut out: std.bytes.Bytes) -> bool {
+    if ent == "amp" { out.push_byte(38u8); return true }
+    if ent == "lt" { out.push_byte(60u8); return true }
+    if ent == "gt" { out.push_byte(62u8); return true }
+    if ent == "quot" { out.push_byte(34u8); return true }
+    if ent == "apos" { out.push_byte(39u8); return true }
+    if ent == "nbsp" { out.push_byte(32u8); return true }
+    if ent == "mdash" { push_utf8_scalar(mut out, 0x2014u32); return true }
+    if ent == "ndash" { push_utf8_scalar(mut out, 0x2013u32); return true }
+    if ent == "hellip" { push_utf8_scalar(mut out, 0x2026u32); return true }
+    if ent == "laquo" { push_utf8_scalar(mut out, 0x00ABu32); return true }
+    if ent == "raquo" { push_utf8_scalar(mut out, 0x00BBu32); return true }
+    if ent == "ldquo" { push_utf8_scalar(mut out, 0x201Cu32); return true }
+    if ent == "rdquo" { push_utf8_scalar(mut out, 0x201Du32); return true }
+    if ent == "lsquo" { push_utf8_scalar(mut out, 0x2018u32); return true }
+    if ent == "rsquo" { push_utf8_scalar(mut out, 0x2019u32); return true }
+    if ent == "iexcl" { push_utf8_scalar(mut out, 0x00A1u32); return true }
+    if ent == "iquest" { push_utf8_scalar(mut out, 0x00BFu32); return true }
+    if ent == "ntilde" { push_utf8_scalar(mut out, 0x00F1u32); return true }
+    if ent == "Ntilde" { push_utf8_scalar(mut out, 0x00D1u32); return true }
+    if ent == "aacute" { push_utf8_scalar(mut out, 0x00E1u32); return true }
+    if ent == "eacute" { push_utf8_scalar(mut out, 0x00E9u32); return true }
+    if ent == "iacute" { push_utf8_scalar(mut out, 0x00EDu32); return true }
+    if ent == "oacute" { push_utf8_scalar(mut out, 0x00F3u32); return true }
+    if ent == "uacute" { push_utf8_scalar(mut out, 0x00FAu32); return true }
+    if ent.starts_with("#x") || ent.starts_with("#X") {
+        let hex_part = ent[2u64..ent.len()].clone()
+        if parse_hex_u32(hex_part) is .Some(cp) {
+            push_utf8_scalar(mut out, cp)
+            return true
+        }
+    } else if ent.starts_with("#") {
+        let dec_part = ent[1u64..ent.len()].clone()
+        let v = try { std.num.parse_u64(dec_part)? } catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+        if v <= 0x10FFFFu64 {
+            push_utf8_scalar(mut out, v.to_u32())
+            return true
+        }
+    }
+    false
+}
+
+priv fn collapse_ws(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let prev_space = true
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let is_ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if is_ws {
+            if !prev_space {
+                out.push_byte(32u8)
+                prev_space = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    let s = out.to_str() catch { std.Malformed { .. } => "" }
+    s.trim()
+}
+
+priv fn flush_block(mut out: Vec<ReflowBlock>, mut buf: std.bytes.Bytes, kind: ReflowBlockKind) {
+    let raw = buf.to_str() catch { std.Malformed { .. } => "" }
+    buf.clear()
+    let text = if kind == .Code {
+        decode_html_entities(raw).trim()
+    } else {
+        collapse_ws(decode_html_entities(raw))
+    }
+    if text.is_empty() { return }
+    let idx = out.len().to_u32()
+    out.push(ReflowBlock { block_index: idx, kind, text })
+}
+
+priv fn extract_tag_name(raw_tag: str) -> (bool, str) {
+    let s = raw_tag.trim()
+    if s.is_empty() { return (false, "") }
+    let closing = s.starts_with("/")
+    let start: u64 = if closing { 1u64 } else { 0u64 }
+    let end = start
+    while end < s.len() {
+        let b = s.byte(end)
+        if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 47u8 { break }
+        end += 1u64
+    }
+    let name = hoofy.core.to_ascii_lower(s[start..end].clone())
+    (closing, name)
+}
+
+priv fn extract_src_attr(raw_tag: str) -> Option<str> {
+    let lower = hoofy.core.to_ascii_lower(raw_tag)
+    let pos: u64 = 0u64
+    let n = lower.len()
+    while pos < n {
+        let hit = try { lower.find_from("src", pos)? } catch { NotFound {} => return .None }
+        let before_ok = hit == 0u64 || lower.byte(hit - 1u64) <= 32u8
+        let p = hit + 3u64
+        if before_ok && p < n {
+            while p < n && lower.byte(p) <= 32u8 { p += 1u64 }
+            if p < n && lower.byte(p) == 61u8 { // '='
+                p += 1u64
+                while p < n && lower.byte(p) <= 32u8 { p += 1u64 }
+                if p < n {
+                    let q = raw_tag.byte(p)
+                    if q == 34u8 || q == 39u8 {
+                        let start = p + 1u64
+                        let end = start
+                        while end < n && raw_tag.byte(end) != q { end += 1u64 }
+                        if end <= n && end > start {
+                            return .Some(decode_html_entities(raw_tag[start..end].clone()))
+                        }
+                    }
+                }
+            }
+        }
+        pos = hit + 1u64
+    }
+    .None
+}
+
+priv fn resolve_rel_asset(base_dir: str, href: str) -> str {
+    let clean = href.replace("%20", " ").trim()
+    if clean.starts_with("http://") || clean.starts_with("https://") || clean.starts_with("data:") {
+        return clean
+    }
+    let combined = if base_dir.is_empty() { clean } else { "${base_dir}/${clean}" }
+    let parts: Vec<str> = []
+    for seg in combined.split("/") {
+        if seg.is_empty() || seg == "." { continue }
+        if seg == ".." {
+            let _ = try { parts.pop()? } catch { NotFound {} => "" }
+            continue
+        }
+        parts.push(seg.clone())
+    }
+    std.text.join(parts, "/")
+}
+
+/// Convert an HTML/XHTML chapter document into ordered, reflow-safe `ReflowBlock`s.
+pub fn html_to_reflow_blocks(html: str) -> Vec<ReflowBlock> {
+    html_to_reflow_blocks_with_base(html, "")
+}
+
+/// Convert HTML/XHTML into `ReflowBlock`s while resolving `<img src="...">` paths against `base_dir`.
+pub fn html_to_reflow_blocks_with_base(html: str, base_dir: str) -> Vec<ReflowBlock> {
+    let blocks: Vec<ReflowBlock> = []
+    let buf = std.bytes.Bytes.new()
+    let cur_kind = ReflowBlockKind.Paragraph
+    let skip_depth: u32 = 0u32
+    let in_quote = false
+
+    let i: u64 = 0u64
+    let n = html.len()
+    while i < n {
+        let b = html.byte(i)
+        if b == 60u8 { // '<'
+            // Skip HTML comments <!-- ... -->
+            if i + 3u64 < n && html.byte(i + 1u64) == 33u8 && html.byte(i + 2u64) == 45u8 && html.byte(i + 3u64) == 45u8 {
+                let end_c = try { html.find_from("-->", i + 4u64)? } catch { NotFound {} => n }
+                i = if end_c + 3u64 <= n { end_c + 3u64 } else { n }
+                continue
+            }
+            let gt = i + 1u64
+            while gt < n && html.byte(gt) != 62u8 { gt += 1u64 }
+            if gt >= n { break }
+
+            let raw_tag = html[(i + 1u64)..gt].clone()
+            let (closing, name) = extract_tag_name(raw_tag)
+
+            if name == "head" || name == "script" || name == "style" || name == "title" {
+                if !closing {
+                    skip_depth += 1u32
+                } else if skip_depth > 0u32 {
+                    skip_depth -= 1u32
+                }
+            } else if skip_depth == 0u32 {
+                if name == "br" {
+                    buf.push_byte(32u8)
+                } else if name == "img" && !closing {
+                    flush_block(mut blocks, mut buf, cur_kind)
+                    if extract_src_attr(raw_tag) is .Some(src) {
+                        let resolved = resolve_rel_asset(base_dir, src)
+                        if !resolved.is_empty() {
+                            let idx = blocks.len().to_u32()
+                            blocks.push(ReflowBlock { block_index: idx, kind: .Image, text: resolved })
+                        }
+                    }
+                } else if name == "hr" {
+                    flush_block(mut blocks, mut buf, cur_kind)
+                    let idx = blocks.len().to_u32()
+                    blocks.push(ReflowBlock { block_index: idx, kind: .Separator, text: "—" })
+                } else if name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6" {
+                    flush_block(mut blocks, mut buf, cur_kind)
+                    let lvl: u8 = (name.byte(1u64) - 48u8)
+                    cur_kind = if closing { if in_quote { .Blockquote } else { .Paragraph } } else { .Heading { level: lvl } }
+                } else if name == "blockquote" {
+                    flush_block(mut blocks, mut buf, cur_kind)
+                    in_quote = !closing
+                    cur_kind = if in_quote { .Blockquote } else { .Paragraph }
+                } else if name == "li" {
+                    flush_block(mut blocks, mut buf, cur_kind)
+                    cur_kind = if closing { .Paragraph } else { .ListItem }
+                } else if name == "pre" {
+                    flush_block(mut blocks, mut buf, cur_kind)
+                    cur_kind = if closing { .Paragraph } else { .Code }
+                } else if name == "p" || name == "div" || name == "section" || name == "article" || name == "tr" {
+                    flush_block(mut blocks, mut buf, cur_kind)
+                    cur_kind = if in_quote { .Blockquote } else { .Paragraph }
+                }
+            }
+
+            i = gt + 1u64
+            continue
+        }
+
+        if skip_depth == 0u32 {
+            buf.push_byte(b)
+        }
+        i += 1u64
+    }
+
+    flush_block(mut blocks, mut buf, cur_kind)
+    blocks
+}

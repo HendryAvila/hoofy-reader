@@ -1,0 +1,178 @@
+/// Real cover extraction, PNG disk caching, inline EPUB image decoding, and Atelier fallback covers.
+namespace hoofy.desktop
+
+priv const COVER_W: u32 = 220u32
+priv const COVER_H: u32 = 310u32
+
+/// Resize an arbitrary RGBA image to fit cleanly within `(max_w, max_h)` preserving aspect ratio.
+pub fn fit_image_rgba(move img: image.Image, max_w: u32, max_h: u32) -> image.Image {
+    if img.w == 0u32 || img.h == 0u32 { return move img }
+    if img.w <= max_w && img.h <= max_h { return move img }
+    let sx = max_w.to_f32() / img.w.to_f32()
+    let sy = max_h.to_f32() / img.h.to_f32()
+    let scale = if sx < sy { sx } else { sy }
+    let tw = std.num.max<u32>(1u32, (img.w.to_f32() * scale + 0.5).to_u32())
+    let th = std.num.max<u32>(1u32, (img.h.to_f32() * scale + 0.5).to_u32())
+    try { image.resample(img, tw, th, .Bilinear)? } catch { _ => move img }
+}
+
+/// Generate a tactile Atelier Editorial procedural book cover (spine shadow, border, accent band).
+pub fn make_fallback_cover(fmt: hoofy.core.Format) -> image.Image {
+    let w = COVER_W
+    let h = COVER_H
+    let (bg_r, bg_g, bg_b, acc_r, acc_g, acc_b): (u8, u8, u8, u8, u8, u8) = match fmt {
+        .Pdf => (34u8, 39u8, 48u8, 198u8, 76u8, 52u8)
+        .Epub => (238u8, 231u8, 215u8, 184u8, 74u8, 39u8)
+        .Mobi => (46u8, 34u8, 24u8, 212u8, 152u8, 76u8)
+        .Manga => (22u8, 22u8, 24u8, 201u8, 59u8, 43u8)
+    }
+    let px: Vec<u8> = Vec.with_capacity((w * h * 4u32).to_u64())
+    for y in 0..h {
+        for x in 0..w {
+            let r = bg_r
+            let g = bg_g
+            let b = bg_b
+            // Left cloth book-spine crease
+            if x < 14u32 {
+                r = ((r.to_u32() * 78u32) / 100u32).to_u8()
+                g = ((g.to_u32() * 78u32) / 100u32).to_u8()
+                b = ((b.to_u32() * 78u32) / 100u32).to_u8()
+            } else if x == 14u32 || x == 15u32 {
+                r = ((r.to_u32() * 62u32) / 100u32).to_u8()
+                g = ((g.to_u32() * 62u32) / 100u32).to_u8()
+                b = ((b.to_u32() * 62u32) / 100u32).to_u8()
+            }
+            // Top editorial accent band
+            if y >= 22u32 && y <= 34u32 && x >= 26u32 && x <= w - 18u32 {
+                r = acc_r; g = acc_g; b = acc_b
+            }
+            // Subtle inner editorial frame
+            let on_h = (y == 14u32 || y == h - 15u32) && x >= 22u32 && x <= w - 14u32
+            let on_v = (x == 22u32 || x == w - 14u32) && y >= 14u32 && y <= h - 15u32
+            if on_h || on_v {
+                r = acc_r; g = acc_g; b = acc_b
+            }
+            // Emblem rectangle in lower half
+            let in_box = x >= 68u32 && x <= 162u32 && y >= 140u32 && y <= 234u32
+            if in_box {
+                let border = x <= 71u32 || x >= 159u32 || y <= 143u32 || y >= 231u32
+                let inner = x >= 94u32 && x <= 136u32 && y >= 166u32 && y <= 208u32
+                if border || inner {
+                    r = acc_r; g = acc_g; b = acc_b
+                }
+            }
+            px.push(r)
+            px.push(g)
+            px.push(b)
+            px.push(255u8)
+        }
+    }
+    image.Image { w, h, pixels: move px }
+}
+
+/// Extract the raw cover image from any supported book format (EPUB, PDF, Manga, MOBI).
+priv fn extract_raw_cover_image(book: hoofy.core.Book) -> Option<image.Image> needs { std.sys.Fs, hoofy.doc.pdf.PdfiumC } {
+    if book.file_path.starts_with(":builtin:") {
+        return .None
+    }
+    match book.format {
+        .Epub => {
+            let bytes = hoofy.doc.epub.extract_cover_from_path(book.file_path)?
+            let decoded = try { Option.Some(image.decode(bytes.view_of(), image.Caps.default())?) } catch { _ => .None }
+            match move decoded {
+                .Some(img) => .Some(fit_image_rgba(move img, COVER_W, COVER_H))
+                .None => .None
+            }
+        }
+        .Pdf => {
+            let opened: Option<hoofy.doc.pdf.PdfDoc> = try { .Some(hoofy.doc.pdf.PdfDoc.open_path(book.file_path)?) } catch { _ => .None }
+            match move opened {
+                .Some(doc) => {
+                    defer doc.close()
+                    let pg: Option<hoofy.doc.RenderedPage> = try { .Some(doc.render_page(0u32, COVER_W, false)?) } catch { _ => .None }
+                    match move pg {
+                        .Some(r) => {
+                            let src = image.Image { w: r.width, h: r.height, pixels: move r.rgba }
+                            .Some(fit_image_rgba(move src, COVER_W, COVER_H))
+                        }
+                        .None => .None
+                    }
+                }
+                .None => .None
+            }
+        }
+        .Manga => {
+            let opened: Option<hoofy.doc.manga.MangaDoc> = try { .Some(hoofy.doc.manga.MangaDoc.open_path(book.file_path)?) } catch { _ => .None }
+            match move opened {
+                .Some(doc) => {
+                    let pg: Option<hoofy.doc.RenderedPage> = try { .Some(doc.render_page(0u32, COVER_H)?) } catch { _ => .None }
+                    match move pg {
+                        .Some(r) => {
+                            let src = image.Image { w: r.width, h: r.height, pixels: move r.rgba }
+                            .Some(fit_image_rgba(move src, COVER_W, COVER_H))
+                        }
+                        .None => .None
+                    }
+                }
+                .None => .None
+            }
+        }
+        .Mobi => {
+            let opened: Option<hoofy.doc.mobi.MobiDoc> = try { .Some(hoofy.doc.mobi.MobiDoc.open_path(book.file_path)?) } catch { _ => .None }
+            match move opened {
+                .Some(doc) => {
+                    let raw = doc.cover_bytes?
+                    let decoded: Option<image.Image> = try { .Some(image.decode(raw.view_of(), image.Caps.default())?) } catch { _ => .None }
+                    match move decoded {
+                        .Some(img) => .Some(fit_image_rgba(move img, COVER_W, COVER_H))
+                        .None => .None
+                    }
+                }
+                .None => .None
+            }
+        }
+    }
+}
+
+/// Load a book's cover image from disk cache (`<cache_dir>/covers/<id>.png`) or extract & cache it.
+pub fn ensure_book_cover_image(
+    book: hoofy.core.Book,
+    cache_dir: str,
+) -> image.Image needs { std.sys.Fs, hoofy.doc.pdf.PdfiumC } {
+    let covers_dir = std.path.join(cache_dir, "covers")
+    let _ = try { std.sys.Fs.make_dir_all(covers_dir)?; true } catch { std.sys.IoError { .. } => false }
+    let png_path = std.path.join(covers_dir, "${book.id}.png")
+
+    // Fast path: cached cover thumbnail on disk
+    if std.sys.Fs.exists(png_path) ?? false {
+        let raw_opt: Option<Vec<u8>> = try { .Some(std.sys.Fs.read(png_path)?) } catch { std.sys.IoError { .. } => .None }
+        if raw_opt is .Some(raw) {
+            let dec: Option<image.Image> = try { .Some(image.decode(raw.view_of(), image.Caps.default())?) } catch { _ => .None }
+            if dec is .Some(img) {
+                return move img
+            }
+        }
+    }
+
+    // Extract real cover from the document, falling back to procedural Atelier book cover
+    let img = match extract_raw_cover_image(book) {
+        .Some(real) => move real
+        .None => make_fallback_cover(book.format)
+    }
+
+    // Persist thumbnail to disk cache so future launches are instant
+    let encoded: Option<Vec<u8>> = try { .Some(image.png_encode(img)?) } catch { _ => .None }
+    if encoded is .Some(png_bytes) {
+        let _ = try { std.sys.Fs.write(png_path, png_bytes)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    move img
+}
+
+/// Decode an embedded EPUB chapter image (cover or diagram) fit cleanly to `max_w x max_h`.
+pub fn decode_inline_image(raw: [u8], max_w: u32, max_h: u32) -> Option<image.Image> {
+    let decoded: Option<image.Image> = try { .Some(image.decode(raw, image.Caps.default())?) } catch { _ => .None }
+    match move decoded {
+        .Some(img) => .Some(fit_image_rgba(move img, max_w, max_h))
+        .None => .None
+    }
+}

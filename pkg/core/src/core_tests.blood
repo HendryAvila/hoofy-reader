@@ -1,0 +1,67 @@
+namespace hoofy.core
+
+test "format detection covers pdf, epub, mobi and manga" {
+    assert Format.detect_from_path("/books/ddia.PDF") == .Some(.Pdf)
+    assert Format.detect_from_path("/books/Ficciones.epub") == .Some(.Epub)
+    assert Format.detect_from_path("/books/Dune.mobi") == .Some(.Mobi)
+    assert Format.detect_from_path("/manga/Vagabond_14.cbz") == .Some(.Manga)
+    assert Format.detect_from_path("/manga/ch01.zip") == .Some(.Manga)
+    assert Format.detect_from_path("/notes/readme.txt") == .None
+}
+
+test "anchor JSON roundtrip preserves reflow and pdf coordinates" {
+    let a1 = Anchor.ReflowRange { spine_index: 3u32, block_index: 12u32, start_byte: 44u32, end_byte: 120u32 }
+    let encoded = a1.to_json()
+    let decoded = Anchor.from_json(encoded)?
+    assert decoded == a1
+    assert decoded.code() == "reflow:s3:b12:44..120"
+
+    let q = NormRect { x: 0.12, y: 0.34, w: 0.50, h: 0.04 }
+    let a2 = Anchor.PdfText { page: 41u32, start_char: 10u32, end_char: 88u32, quads: [q] }
+    let d2 = Anchor.from_json(a2.to_json())?
+    assert d2 == a2
+    assert d2.page_index() == 41u32
+    assert d2.code() == "pdf:p42:10-88"
+}
+
+test "norm rect clamps out-of-bounds values cleanly" {
+    let r = NormRect { x: -0.2, y: 0.8, w: 1.5, h: 0.5 }.clamped()
+    assert r.x == 0.0
+    assert r.y == 0.8
+    assert r.w == 1.0
+    assert r.h >= 0.19 && r.h <= 0.21
+    assert r.contains(0.5, 0.9)
+    assert !r.contains(0.5, 0.1)
+}
+
+test "blake3 book fingerprint is stable and sensitive to size and content" {
+    let head = std.bytes.of_str("%PDF-1.7 sample header")
+    let tail = std.bytes.of_str("%%EOF")
+    let fp1 = fingerprint_book(4096u64, head, tail)
+    let fp2 = fingerprint_book(4096u64, head, tail)
+    let fp3 = fingerprint_book(8192u64, head, tail)
+    assert fp1.len() == 64u64
+    assert fp1 == fp2
+    assert fp1 != fp3
+}
+
+test "default profiles adapt per format" {
+    let manga = default_profile_for(.Manga)
+    assert manga.direction == .Rtl
+    assert manga.layout_mode == .Spread
+    assert manga.prefer_dark_canvas
+
+    let epub = default_profile_for(.Epub)
+    assert epub.direction == .Ltr
+    assert epub.show_marginalia
+    assert !epub.prefer_dark_canvas
+}
+
+test "tags csv roundtrip trims blanks" {
+    let csv = join_tags_csv([" #arquitectura ", "", " #sqlite "])
+    assert csv == "#arquitectura,#sqlite"
+    let back = split_tags_csv(csv)
+    assert back.len() == 2u64
+    assert back[0] == "#arquitectura"
+    assert back[1] == "#sqlite"
+}

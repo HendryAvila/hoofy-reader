@@ -1,0 +1,90 @@
+namespace hoofy.doc.mobi
+
+priv fn build_test_mobi(title: str, author: str, html: str) -> Vec<u8> {
+    let html_bytes = std.bytes.of_str(html)
+    let compressed = palmdoc_compress(html_bytes.view_of())
+
+    // Build Record 0: 16-byte PalmDOC + 116-byte MOBI header + EXTH block + full title
+    let rec0 = std.bytes.Bytes.new()
+    rec0.push_u16_be(2u16)                              // compression = PalmDOC LZ77
+    rec0.push_u16_be(0u16)                              // unused
+    rec0.push_u32_be(html_bytes.len().to_u32())         // uncompressed text length
+    rec0.push_u16_be(1u16)                              // 1 text record
+    rec0.push_u16_be(4096u16)                           // record size
+    rec0.push_u16_be(0u16)                              // encryption = none
+    rec0.push_u16_be(0u16)                              // unknown
+
+    // MOBI header (116 bytes starting at offset 16 -> ends at 132)
+    rec0.push_str("MOBI")                               // 16..20
+    rec0.push_u32_be(116u32)                            // 20..24 mobi_hdr_len
+    rec0.push_u32_be(2u32)                              // 24..28 mobi_type = book
+    rec0.push_u32_be(65001u32)                          // 28..32 UTF-8 encoding
+    for _z in 32..84 { rec0.push_byte(0u8) }            // 32..84 reserved
+
+    let author_bytes = std.bytes.of_str(author)
+    let exth_len: u32 = 12u32 + 8u32 + author_bytes.len().to_u32()
+    let title_off: u32 = 132u32 + exth_len
+    let title_bytes = std.bytes.of_str(title)
+
+    rec0.push_u32_be(title_off)                         // 84..88 full_name_off
+    rec0.push_u32_be(title_bytes.len().to_u32())        // 88..92 full_name_len
+    for _z in 92..128 { rec0.push_byte(0u8) }           // 92..128 reserved
+    rec0.push_u32_be(0x40u32)                           // 128..132 exth_flags (has EXTH)
+
+    // EXTH block at offset 132
+    rec0.push_str("EXTH")
+    rec0.push_u32_be(exth_len)
+    rec0.push_u32_be(1u32)                              // 1 EXTH record
+    rec0.push_u32_be(100u32)                            // type 100 = Author
+    rec0.push_u32_be(8u32 + author_bytes.len().to_u32())
+    rec0.push_bytes(author_bytes.view_of())
+
+    // Full title at title_off
+    rec0.push_bytes(title_bytes.view_of())
+
+    let rec0_vec = std.bytes.Bytes.into_vec(move rec0)
+
+    // Assemble PalmDB file (78-byte header + 2*8-byte record list + rec0 + rec1)
+    let out = std.bytes.Bytes.new()
+    // 32-byte PDB name
+    let name_bytes = std.bytes.of_str("Dune")
+    for k in 0..32u64 {
+        out.push_byte(if k < name_bytes.len() { name_bytes[k] } else { 0u8 })
+    }
+    for _z in 32..76 { out.push_byte(0u8) }
+    out.push_u16_be(2u16)                               // num_records = 2
+
+    let rec0_pos: u32 = 78u32 + 16u32
+    let rec1_pos: u32 = rec0_pos + rec0_vec.len().to_u32()
+    out.push_u32_be(rec0_pos)
+    out.push_u32_be(0u32)
+    out.push_u32_be(rec1_pos)
+    out.push_u32_be(1u32)
+
+    out.push_bytes(rec0_vec.view_of())
+    out.push_bytes(compressed.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "palmdoc lz77 roundtrips Spanish UTF-8 HTML cleanly" {
+    let sample = "<h1>Dune</h1><p>El miedo es el asesino de la mente. En Arrakis el desierto enseña disciplina.</p>"
+    let raw = std.bytes.of_str(sample)
+    let comp = palmdoc_compress(raw.view_of())
+    let back: Vec<u8> = []
+    palmdoc_decompress_into(comp.view_of(), mut back)
+    let decoded = std.text.from_utf8(back)?
+    assert decoded == sample
+}
+
+test "mobi binary parser extracts EXTH author, full title, and multi-chapter reflow blocks" {
+    let html = "<h1>Libro I: Dune</h1><p>No debo temer. El miedo es el asesino de la mente.</p><mbp:pagebreak/><h1>Libro II: Muad'Dib</h1><p>En Arrakis el agua es sagrada.</p>"
+    let wire = build_test_mobi("Dune (Edición Especial)", "Frank Herbert", html)
+    let doc = MobiDoc.open_bytes("fallback", wire.view_of())?
+    assert doc.title == "Dune (Edición Especial)"
+    assert doc.author == "Frank Herbert"
+    assert doc.chapters.len() == 2u64
+    assert doc.chapters[0u64].title == "Libro I: Dune"
+    assert doc.chapters[0u64].blocks[1u64].text.contains("asesino de la mente")
+    assert doc.chapters[1u64].title == "Libro II: Muad'Dib"
+    assert doc.chapters[1u64].blocks[1u64].text.contains("agua es sagrada")
+}

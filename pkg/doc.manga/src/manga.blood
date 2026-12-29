@@ -1,0 +1,213 @@
+/// Manga engine: CBZ/ZIP archives and image folders decoded natively in pure Blood.
+namespace hoofy.doc.manga
+
+priv struct MangaEntry {
+    name: str
+    zip_index: u64
+    disk_path: str
+}
+
+priv enum MangaBacking {
+    Archive { archive: zip.Archive, entries: Vec<MangaEntry> },
+    Folder { entries: Vec<MangaEntry> },
+}
+
+/// An opened Manga volume (CBZ/ZIP or folder of images) with natural page ordering.
+pub struct MangaDoc {
+    pub title: str
+    priv backing: MangaBacking
+}
+
+/// Returns true if a filename has a supported raster image extension (ignoring macOS resource forks).
+pub fn is_manga_image_name(path: str) -> bool {
+    let lower = hoofy.core.to_ascii_lower(path.trim())
+    if lower.contains("__macosx/") || lower.starts_with(".") || lower.contains("/.") {
+        return false
+    }
+    lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".gif")
+        || lower.ends_with(".bmp")
+        || lower.ends_with(".qoi")
+}
+
+/// Open a CBZ/ZIP manga archive from raw bytes in memory.
+pub fn MangaDoc.open_bytes(title: str, raw: [u8]) -> MangaDoc fails { hoofy.doc.DocError } {
+    let opts = zip.Options.default()
+    let archive = try { zip.Archive.from_bytes_with(raw, opts)? } catch {
+        e => fail hoofy.doc.DocError.Malformed { msg: "CBZ inválido: $e" }
+    }
+    let entries: Vec<MangaEntry> = []
+    let raw_entries = archive.entries()
+    for i in 0..raw_entries.len() {
+        let p = raw_entries[i].path.clone()
+        if is_manga_image_name(p) {
+            entries.push(MangaEntry { name: p, zip_index: i, disk_path: "" })
+        }
+    }
+    if entries.is_empty() {
+        fail hoofy.doc.DocError.Malformed { msg: "El archivo CBZ/ZIP no contiene imágenes compatibles" }
+    }
+    entries.sort_by { (a: MangaEntry, b: MangaEntry) -> std.Ordering => hoofy.doc.natural_cmp(a.name, b.name) }
+    MangaDoc {
+        title: if title.trim().is_empty() { "Manga" } else { title.trim() }
+        backing: .Archive { archive: move archive, entries: move entries }
+    }
+}
+
+/// Open a Manga `.cbz`/`.zip` file OR a folder containing image pages from disk.
+pub fn MangaDoc.open_path(path: str) -> MangaDoc needs { std.sys.Fs } fails { hoofy.doc.DocError } {
+    let title = hoofy.doc.title_from_path(path)
+    let lower = hoofy.core.to_ascii_lower(path.trim())
+    if lower.ends_with(".cbz") || lower.ends_with(".zip") {
+        let bytes = try { std.sys.Fs.read(path)? } catch {
+            std.sys.IoError { .. } => fail hoofy.doc.DocError.Io { msg: "No se pudo leer $path" }
+        }
+        return MangaDoc.open_bytes(title, bytes.view_of())?
+    }
+
+    // Treat as folder of images
+    let dir_entries = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { .. } => fail hoofy.doc.DocError.Io { msg: "No se pudo listar la carpeta $path" }
+    }
+    let entries: Vec<MangaEntry> = []
+    for de in dir_entries {
+        if is_manga_image_name(de.name) {
+            entries.push(MangaEntry {
+                name: de.name.clone()
+                zip_index: 0u64
+                disk_path: std.path.join(path, de.name)
+            })
+        }
+    }
+    if entries.is_empty() {
+        fail hoofy.doc.DocError.Malformed { msg: "No se encontraron páginas de imagen en $path" }
+    }
+    entries.sort_by { (a: MangaEntry, b: MangaEntry) -> std.Ordering => hoofy.doc.natural_cmp(a.name, b.name) }
+    MangaDoc {
+        title
+        backing: .Folder { entries: move entries }
+    }
+}
+
+pub fn MangaDoc.page_count(doc: MangaDoc) -> u32 {
+    match doc.backing {
+        .Archive { entries, .. } => entries.len().to_u32()
+        .Folder { entries } => entries.len().to_u32()
+    }
+}
+
+pub fn MangaDoc.page_name(doc: MangaDoc, page_index: u32) -> Option<str> {
+    let idx = page_index.to_u64()
+    match doc.backing {
+        .Archive { entries, .. } => {
+            if idx < entries.len() { .Some(entries[idx].name.clone()) } else { .None }
+        }
+        .Folder { entries } => {
+            if idx < entries.len() { .Some(entries[idx].name.clone()) } else { .None }
+        }
+    }
+}
+
+pub fn MangaDoc.meta(doc: MangaDoc) -> hoofy.doc.DocumentMeta {
+    let total = doc.page_count()
+    let toc: Vec<hoofy.doc.TocEntry> = []
+    // Build lightweight chapter/milestone markers every 20 pages (plus page 1)
+    let p: u32 = 0u32
+    while p < total {
+        toc.push(hoofy.doc.TocEntry {
+            title: "Página ${p + 1u32}"
+            page_index: p
+            level: 0u8
+            location_label: "Pág. ${p + 1u32}"
+        })
+        p += 20u32
+    }
+    hoofy.doc.DocumentMeta {
+        title: doc.title.clone()
+        author: "Manga"
+        format: .Manga
+        total_units: total
+        toc: move toc
+    }
+}
+
+/// Decode a manga page into RGBA8 pixels, optionally downscaling its longest edge to `max_edge`.
+pub fn MangaDoc.render_page(
+    doc: MangaDoc,
+    page_index: u32,
+    max_edge: u32,
+) -> hoofy.doc.RenderedPage needs { std.sys.Fs } fails { hoofy.doc.DocError } {
+    let total = doc.page_count()
+    if page_index >= total {
+        fail hoofy.doc.DocError.PageOutOfBounds { page: page_index, total }
+    }
+    let idx = page_index.to_u64()
+    let encoded: Vec<u8> = match doc.backing {
+        .Archive { archive, entries } => {
+            let zidx = entries[idx].zip_index
+            try { archive.bytes_at(zidx, zip.Options.default())? } catch {
+                e => fail hoofy.doc.DocError.Malformed { msg: "Error extrayendo página CBZ: $e" }
+            }
+        }
+        .Folder { entries } => {
+            let p = entries[idx].disk_path.clone()
+            try { std.sys.Fs.read(p)? } catch {
+                std.sys.IoError { .. } => fail hoofy.doc.DocError.Io { msg: "Error leyendo imagen $p" }
+            }
+        }
+    }
+    decode_and_fit(page_index, encoded.view_of(), max_edge)?
+}
+
+/// Pure in-memory decode helper (works without filesystem access for archive-backed tests).
+pub fn MangaDoc.render_page_archive(
+    doc: MangaDoc,
+    page_index: u32,
+    max_edge: u32,
+) -> hoofy.doc.RenderedPage fails { hoofy.doc.DocError } {
+    let total = doc.page_count()
+    if page_index >= total {
+        fail hoofy.doc.DocError.PageOutOfBounds { page: page_index, total }
+    }
+    let idx = page_index.to_u64()
+    match doc.backing {
+        .Archive { archive, entries } => {
+            let zidx = entries[idx].zip_index
+            let encoded = try { archive.bytes_at(zidx, zip.Options.default())? } catch {
+                e => fail hoofy.doc.DocError.Malformed { msg: "Error extrayendo página CBZ: $e" }
+            }
+            decode_and_fit(page_index, encoded.view_of(), max_edge)?
+        }
+        .Folder { .. } => fail hoofy.doc.DocError.Unsupported { msg: "Carpeta requiere render_page con Fs" }
+    }
+}
+
+priv fn decode_and_fit(page_index: u32, encoded: [u8], max_edge: u32) -> hoofy.doc.RenderedPage fails { hoofy.doc.DocError } {
+    let img = try { image.decode(encoded, image.Caps.default())? } catch {
+        e => fail hoofy.doc.DocError.Malformed { msg: "Error decodificando imagen de manga: $e" }
+    }
+    let final_img = if max_edge > 0u32 && (img.w > max_edge || img.h > max_edge) {
+        let (tw, th): (u32, u32) = if img.w >= img.h {
+            let nh = std.num.max<u32>(1u32, ((img.h.to_u64() * max_edge.to_u64()) / img.w.to_u64()).to_u32())
+            (max_edge, nh)
+        } else {
+            let nw = std.num.max<u32>(1u32, ((img.w.to_u64() * max_edge.to_u64()) / img.h.to_u64()).to_u32())
+            (nw, max_edge)
+        }
+        try { image.resample(img, tw, th, .Bilinear)? } catch {
+            e => fail hoofy.doc.DocError.Malformed { msg: "Error escalando página: $e" }
+        }
+    } else {
+        move img
+    }
+    hoofy.doc.RenderedPage {
+        page_index
+        width: final_img.w
+        height: final_img.h
+        rgba: final_img.pixels
+        text_quads: []
+    }
+}

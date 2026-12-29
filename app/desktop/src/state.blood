@@ -1,0 +1,457 @@
+/// Application state and message vocabulary for Hoofy Reader (01 · Atelier Editorial).
+namespace hoofy.desktop
+
+/// Custom editorial serif font face slots registered on the native `ui.Window` (`>= ui.FACE_USER`).
+pub const FACE_SERIF: u8 = 16u8
+pub const FACE_SERIF_BOLD: u8 = 17u8
+pub const FACE_SERIF_ITALIC: u8 = 18u8
+pub const FACE_DISPLAY: u8 = 19u8
+
+/// Maximum reflow blocks rendered continuously in one vertical scroll window before offering continuation.
+pub const MAX_STREAM_BLOCKS: u64 = 900u64
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ViewMode {
+    Library,
+    Reader,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub enum ModalKind {
+    None,
+    Appearance,
+    Export,
+    OpenPath,
+    CommandPalette,
+}
+
+/// Every user interaction dispatched through `pkg/ui`.
+pub enum AppMsg {
+    // Navigation & library
+    ShowLibrary,
+    ShowReader,
+    OpenBookById { id: str },
+    OpenFileDialog,
+    OpenPathModal,
+    SetPathInput { value: str },
+    SubmitOpenPath,
+    SetLibFilter { format: Option<hoofy.core.Format> },
+    SetLibSearch { query: str },
+
+    // Reading & layout
+    PrevPage,
+    NextPage,
+    GoToPage { page: u32 },
+    ToggleLeftToc,
+    ToggleRightNotes,
+    ToggleZen,
+    SetLayoutMode { mode: hoofy.core.LayoutMode },
+    ToggleDirection,
+    ZoomIn,
+    ZoomOut,
+    TogglePdfDarkInk,
+    StepFontSize { delta: f32 },
+    StepColWidth { delta: f32 },
+    SetFontFamily { family: hoofy.core.ReadingFontFamily },
+
+    // Themes & Omarchy sync
+    ToggleAppearance,
+    SelectTheme { id: str },
+    ToggleMangaAutoDark,
+    SyncOmarchyNow,
+
+    // Highlighting & anchored notes
+    SelectReflowBlock { spine_index: u32, block_index: u32, quote: str },
+    DragSelectReflow {
+        spine_index: u32
+        block_index: u32
+        text: str
+        start_x: f32
+        start_y: f32
+        end_x: f32
+        end_y: f32
+        rect_x: f32
+        rect_y: f32
+        rect_w: f32
+        rect_h: f32
+        finished: bool
+    },
+    ExpandSelectionToParagraph,
+    SelectPdfQuad { quad_index: u32 },
+    PinVisualRegion { x: f32, y: f32, slot: u8 },
+    ApplyHighlight { color: hoofy.core.HighlightColor, attach_note: bool },
+    RemovePendingHighlight,
+    StartSideNote { color: Option<hoofy.core.HighlightColor> },
+    CancelSideNote,
+    SaveSideNote,
+    BeginEditNote { id: str },
+    SetEditDraft { value: str },
+    SetEditColor { color: hoofy.core.HighlightColor },
+    SaveEditNote,
+    CancelEditNote,
+    DismissSelection,
+    SetNoteDraft { value: str },
+    SetNewNoteColor { color: hoofy.core.HighlightColor },
+    SaveQuickNote,
+    DeleteNote { id: str },
+    JumpToNote { id: str },
+    FilterNoteColor { color: Option<hoofy.core.HighlightColor> },
+    ToggleBookmark,
+
+    // Export & command palette
+    OpenExportModal,
+    SetExportFormat { format: hoofy.export.ExportFormat },
+    DoExportFile,
+    OpenCommandPalette,
+    SetCmdQuery { query: str },
+    CloseModal,
+    Quit,
+}
+
+/// Complete reactive state rendered by `draw_app`.
+pub struct AppState {
+    // Workspace & theme
+    pub view: ViewMode = .Reader
+    pub modal: ModalKind = .None
+    pub selected_theme_id: str = "atelier-paper"
+    pub theme: hoofy.theme.AtelierTheme = hoofy.theme.atelier_paper()
+    pub omarchy: Option<hoofy.theme.OmarchySnapshot> = .None
+    pub user_themes: Vec<hoofy.theme.AtelierTheme> = []
+    pub manga_auto_dark: bool = true
+
+    // Library
+    pub books: Vec<hoofy.core.Book> = []
+    pub cover_images: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+    pub cover_sizes: Map<str, (f32, f32)> = Map.new<str, (f32, f32)>()
+    pub covers_dirty: bool = true
+    pub lib_filter: Option<hoofy.core.Format> = .None
+    pub lib_search: str = ""
+
+    // Active book
+    pub active_book: Option<hoofy.core.Book> = .None
+    pub toc: Vec<hoofy.doc.TocEntry> = []
+    pub current_page: u32 = 0u32
+    pub total_pages: u32 = 1u32
+
+    // Reflowable chapters (EPUB / MOBI / sample) + embedded chapter GPU images
+    pub chapters: Vec<hoofy.doc.ReflowChapter> = []
+    pub chapter_images: Map<str, ui.ImageId> = Map.new<str, ui.ImageId>()
+    pub chapter_img_sizes: Map<str, (f32, f32)> = Map.new<str, (f32, f32)>()
+
+    // Fixed rasterized page GPU images (PDF / Manga)
+    pub page_img_left: ui.ImageId = ui.ImageId.none()
+    pub page_img_left_w: f32 = 0.0
+    pub page_img_left_h: f32 = 0.0
+    pub page_img_right: ui.ImageId = ui.ImageId.none()
+    pub page_img_right_w: f32 = 0.0
+    pub page_img_right_h: f32 = 0.0
+    pub page_text_quads: Vec<hoofy.doc.TextQuad> = []
+    pub render_dirty: bool = false
+
+    // Adaptive profile & layout chrome (sidebars collapsed by default to maximize reading space)
+    pub left_open: bool = false
+    pub right_open: bool = false
+    pub zen_mode: bool = false
+    pub layout_mode: hoofy.core.LayoutMode = .Scroll
+    pub direction: hoofy.core.ReadingDirection = .Ltr
+    pub zoom: f32 = 1.0
+    pub typography: hoofy.core.TypographyPrefs = hoofy.core.TypographyPrefs {}
+
+    // Selection & anchored annotations
+    pub pending_quote: Option<str> = .None
+    pub pending_full_block: Option<str> = .None
+    pub pending_anchor: Option<hoofy.core.Anchor> = .None
+    pub pending_loc: str = ""
+    pub dragging_sel: bool = false
+    pub composing_side_note: bool = false
+    pub editing_note_id: Option<str> = .None
+    pub edit_draft: str = ""
+    pub edit_color: hoofy.core.HighlightColor = .Yellow
+    pub highlights: Vec<hoofy.core.Highlight> = []
+    pub notes: Vec<hoofy.core.Note> = []
+    pub bookmarks: Vec<hoofy.core.Bookmark> = []
+    pub note_draft: str = ""
+    pub new_note_color: hoofy.core.HighlightColor = .Yellow
+    pub filter_color: Option<hoofy.core.HighlightColor> = .None
+    pub focused_note_id: Option<str> = .None
+    pub next_seq: u64 = 1u64
+
+    // Modals & status feedback
+    pub export_format: hoofy.export.ExportFormat = .Obsidian
+    pub export_preview: str = ""
+    pub path_input: str = ""
+    pub cmd_query: str = ""
+    pub status_msg: str = "Listo · 01 Atelier Editorial"
+}
+
+/// Human-readable location string for a specific reflow chapter index.
+pub fn location_label_for_spine(s: AppState, spine_index: u32) -> str {
+    let idx = spine_index.to_u64()
+    let ch_title = if idx < s.chapters.len() { s.chapters[idx].title.clone() } else { "" }
+    let bp: u16 = if s.total_pages <= 1u32 {
+        10000u16
+    } else {
+        let num = (spine_index.to_u64() + 1u64) * 10000u64
+        std.num.clamp<u64>(num / s.total_pages.to_u64(), 0u64, 10000u64).to_u16()
+    }
+    hoofy.core.format_reflow_location(ch_title, spine_index, bp)
+}
+
+/// Exclusive end chapter index rendered in the continuous multi-chapter vertical stream.
+pub fn stream_end_chapter(s: AppState) -> u64 {
+    let total = s.chapters.len()
+    let start = s.current_page.to_u64()
+    if start >= total { return total }
+    let blocks: u64 = 0u64
+    let ch = start
+    while ch < total {
+        let n = s.chapters[ch].blocks.len()
+        if ch > start && blocks + n > MAX_STREAM_BLOCKS {
+            break
+        }
+        blocks += n
+        ch += 1u64
+    }
+    ch
+}
+
+/// Human-readable location string for the currently visible page/chapter.
+pub fn current_location_label(s: AppState) -> str {
+    let book = match s.active_book {
+        .Some(b) => b
+        .None => return "Biblioteca"
+    }
+    match book.format {
+        .Pdf | .Manga => hoofy.core.format_page_location(s.current_page, s.total_pages)
+        .Epub | .Mobi => location_label_for_spine(s, s.current_page)
+    }
+}
+
+pub fn current_progress_bp(s: AppState) -> u16 {
+    if s.total_pages <= 1u32 { return 10000u16 }
+    let num = (s.current_page.to_u64() + 1u64) * 10000u64
+    let den = s.total_pages.to_u64()
+    std.num.clamp<u64>(num / den, 0u64, 10000u64).to_u16()
+}
+
+/// Recompute the active `AtelierTheme` whenever theme choice, format, or Omarchy snapshot changes.
+pub fn refresh_effective_theme(mut s: AppState) {
+    let fmt = match s.active_book {
+        .Some(b) => b.format
+        .None => hoofy.core.Format.Epub
+    }
+    s.theme = hoofy.theme.resolve_effective_theme(
+        s.selected_theme_id,
+        fmt,
+        s.manga_auto_dark,
+        s.omarchy.clone(),
+        s.user_themes.view_of(),
+    )
+}
+
+/// Rebuild the live export preview text for the active book.
+pub fn refresh_export_preview(mut s: AppState) {
+    if s.active_book.clone() is .Some(book) {
+        let opts = hoofy.export.ExportOptions {
+            format: s.export_format
+            include_anchor_codes: true
+            include_standalone_highlights: true
+            color_filter: s.filter_color
+            exported_at_iso: ""
+        }
+        s.export_preview = hoofy.export.export_book_notes(book, s.notes.view_of(), s.highlights.view_of(), opts)
+    } else {
+        s.export_preview = ""
+    }
+}
+
+/// Apply an active book's metadata + chapters + saved notes/highlights into `AppState`.
+pub fn load_session_into_state(
+    mut s: AppState,
+    book: hoofy.core.Book,
+    meta: hoofy.doc.DocumentMeta,
+    move chapters: Vec<hoofy.doc.ReflowChapter>,
+    move highlights: Vec<hoofy.core.Highlight>,
+    move notes: Vec<hoofy.core.Note>,
+    move bookmarks: Vec<hoofy.core.Bookmark>,
+    move saved_state: Option<hoofy.core.ReadingState>,
+) {
+    let prof = hoofy.core.default_profile_for(book.format)
+    s.active_book = .Some(book.clone())
+    s.toc = meta.toc.clone()
+    s.total_pages = std.num.max<u32>(1u32, meta.total_units)
+    s.chapters = move chapters
+    s.highlights = move highlights
+    s.notes = move notes
+    s.bookmarks = move bookmarks
+    s.pending_quote = .None
+    s.pending_full_block = .None
+    s.pending_anchor = .None
+    s.pending_loc = ""
+    s.dragging_sel = false
+    s.composing_side_note = false
+    s.editing_note_id = .None
+    s.edit_draft = ""
+    s.focused_note_id = .None
+    s.page_text_quads = []
+
+    match saved_state {
+        .Some(rs) => {
+            let p = rs.anchor.page_index()
+            s.current_page = if p < s.total_pages { p } else { 0u32 }
+            s.layout_mode = rs.layout_mode
+            s.direction = rs.direction
+            s.zoom = std.num.clamp<f32>(rs.zoom, 0.5, 2.5)
+        }
+        .None => {
+            s.current_page = 0u32
+            s.layout_mode = prof.layout_mode
+            s.direction = prof.direction
+            s.zoom = 1.0
+        }
+    }
+
+    s.render_dirty = true
+    s.covers_dirty = true
+    s.view = .Reader
+    refresh_effective_theme(mut s)
+    refresh_export_preview(mut s)
+    s.status_msg = "Abierto: ${book.title} (${book.format.display_label()})"
+}
+
+priv fn is_ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn count_utf8_chars(s: str, lo: u64, hi: u64) -> u64 {
+    let cnt: u64 = 0u64
+    let i = lo
+    while i < hi && i < s.len() {
+        if (s.byte(i) & 0xC0u8) != 0x80u8 { cnt += 1u64 }
+        i += 1u64
+    }
+    cnt
+}
+
+/// Greedy word-wrap of `text` into visual line `(start_byte, end_byte)` slices for drag hit-testing.
+priv fn approx_wrap_lines(text: str, inner_w: f32, font_size: f32) -> Vec<(u64, u64)> {
+    let lines: Vec<(u64, u64)> = []
+    let n = text.len()
+    if n == 0u64 { return lines }
+    let avg_ch = std.num.max<f32>(5.0, font_size * 0.495)
+    let max_cols = std.num.max<u64>(12u64, (std.num.max<f32>(80.0, inner_w) / avg_ch).to_u64())
+
+    let line_start: u64 = 0u64
+    let line_cols: u64 = 0u64
+    let pos: u64 = 0u64
+    while pos < n {
+        // Consume leading whitespace within line
+        let ws_start = pos
+        while pos < n && is_ascii_ws(text.byte(pos)) {
+            if text.byte(pos) == 10u8 {
+                lines.push((line_start, ws_start))
+                pos += 1u64
+                line_start = pos
+                line_cols = 0u64
+                ws_start = pos
+                continue
+            }
+            pos += 1u64
+        }
+        let word_start = pos
+        while pos < n && !is_ascii_ws(text.byte(pos)) {
+            pos += 1u64
+        }
+        let word_end = pos
+        let word_cols = count_utf8_chars(text, word_start, word_end)
+        let sep_cols = word_start - ws_start
+        if line_cols > 0u64 && line_cols + sep_cols + word_cols > max_cols {
+            lines.push((line_start, ws_start))
+            line_start = word_start
+            line_cols = word_cols
+        } else {
+            line_cols += sep_cols + word_cols
+        }
+    }
+    if line_start < n || lines.is_empty() {
+        lines.push((line_start, n))
+    }
+    lines
+}
+
+priv fn point_to_byte_offset(
+    text: str,
+    lines: Vec<(u64, u64)>,
+    rect_x: f32,
+    rect_y: f32,
+    rect_w: f32,
+    rect_h: f32,
+    font_size: f32,
+    px: f32,
+    py: f32,
+) -> u64 {
+    if lines.is_empty() || text.is_empty() { return 0u64 }
+    let rel_y = std.num.clamp<f32>((py - rect_y) / std.num.max<f32>(1.0, rect_h), 0.0, 0.9999)
+    let raw_li = (rel_y * lines.len().to_f32()).to_u64()
+    let li = std.num.min<u64>(raw_li, lines.len() - 1u64)
+    let (l_lo, l_hi) = lines[li]
+    let line_chars = std.num.max<u64>(1u64, count_utf8_chars(text, l_lo, l_hi))
+    let avg_ch = std.num.max<f32>(5.0, font_size * 0.495)
+    let est_line_w = std.num.min<f32>(std.num.max<f32>(20.0, rect_w - 12.0), line_chars.to_f32() * avg_ch)
+    let rel_x = std.num.clamp<f32>((px - (rect_x + 6.0)) / std.num.max<f32>(16.0, est_line_w), 0.0, 1.0)
+    let target_col = (rel_x * line_chars.to_f32()).to_u64()
+
+    let cur = l_lo
+    let col: u64 = 0u64
+    while cur < l_hi && col < target_col {
+        cur += 1u64
+        while cur < l_hi && (text.byte(cur) & 0xC0u8) == 0x80u8 {
+            cur += 1u64
+        }
+        col += 1u64
+    }
+    text.floor_char_boundary(std.num.min<u64>(cur, text.len()))
+}
+
+/// Map a pointer drag across a reflow paragraph into a clean word-snapped `(start_byte, end_byte, quote)`.
+pub fn extract_drag_selection(
+    text: str,
+    font_size: f32,
+    rect_x: f32,
+    rect_y: f32,
+    rect_w: f32,
+    rect_h: f32,
+    start_x: f32,
+    start_y: f32,
+    end_x: f32,
+    end_y: f32,
+) -> (u32, u32, str) {
+    let n = text.len()
+    if n == 0u64 { return (0u32, 0u32, "") }
+    let lines = approx_wrap_lines(text, rect_w - 12.0, font_size)
+    let p1 = point_to_byte_offset(text, lines, rect_x, rect_y, rect_w, rect_h, font_size, start_x, start_y)
+    let p2 = point_to_byte_offset(text, lines, rect_x, rect_y, rect_w, rect_h, font_size, end_x, end_y)
+
+    let lo = std.num.min<u64>(p1, p2)
+    let hi = std.num.max<u64>(p1, p2)
+
+    // Snap cleanly to whole UTF-8 words (ASCII whitespace < 0x80 is always a valid UTF-8 boundary)
+    while lo > 0u64 && !is_ascii_ws(text.byte(lo - 1u64)) {
+        lo -= 1u64
+    }
+    while hi < n && !is_ascii_ws(text.byte(hi)) {
+        hi += 1u64
+    }
+    while lo < hi && is_ascii_ws(text.byte(lo)) {
+        lo += 1u64
+    }
+    while hi > lo && is_ascii_ws(text.byte(hi - 1u64)) {
+        hi -= 1u64
+    }
+
+    if hi <= lo {
+        return (0u32, n.to_u32(), text.clone())
+    }
+    let slice = text[lo..hi].clone()
+    (lo.to_u32(), hi.to_u32(), slice)
+}

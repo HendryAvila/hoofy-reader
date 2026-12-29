@@ -1,0 +1,547 @@
+/// Atelier Editorial theme tokens, 5 curated themes, user TOML loader, and Omarchy sync.
+namespace hoofy.theme
+
+/// sRGB 8-bit color value (portable across pkg/ui, TOML, and Omarchy colors.toml).
+@derive(Copy, Eq, Hash, Show)
+pub struct Rgb8 {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+}
+
+pub fn Rgb8.new(r: u8, g: u8, b: u8) -> Rgb8 {
+    Rgb8 { r, g, b }
+}
+
+/// Convert sRGB bytes to linear [f32; 3] via Blood's `color` package.
+pub fn Rgb8.to_linear(c: Rgb8) -> color.Rgb {
+    color.Rgb.from_srgb_u8(c.r, c.g, c.b)
+}
+
+/// Perceptual relative luminance (Rec.709 / WCAG) in [0.0..1.0].
+pub fn Rgb8.luminance(c: Rgb8) -> f32 {
+    let lin = c.to_linear()
+    0.2126 * lin.r + 0.7152 * lin.g + 0.0722 * lin.b
+}
+
+/// Linearly interpolate two sRGB colors by `t` in [0.0..1.0].
+pub fn Rgb8.mix(a: Rgb8, b: Rgb8, t: f32) -> Rgb8 {
+    let k = std.num.clamp<f32>(t, 0.0, 1.0)
+    let inv = 1.0 - k
+    let rr = std.num.clamp<f32>(a.r.to_f32() * inv + b.r.to_f32() * k + 0.5, 0.0, 255.0).to_u8()
+    let gg = std.num.clamp<f32>(a.g.to_f32() * inv + b.g.to_f32() * k + 0.5, 0.0, 255.0).to_u8()
+    let bb = std.num.clamp<f32>(a.b.to_f32() * inv + b.b.to_f32() * k + 0.5, 0.0, 255.0).to_u8()
+    Rgb8 { r: rr, g: gg, b: bb }
+}
+
+/// Choose crisp high-contrast foreground text (dark ink or warm white) over `bg`.
+pub fn contrast_fg(bg: Rgb8) -> Rgb8 {
+    if bg.luminance() > 0.34 {
+        Rgb8.new(20u8, 18u8, 15u8)
+    } else {
+        Rgb8.new(250u8, 248u8, 244u8)
+    }
+}
+
+/// Format as `#RRGGBB` lowercase hex string.
+pub fn Rgb8.to_hex(c: Rgb8) -> str {
+    let hex = hoofy.core.bytes_to_hex([c.r, c.g, c.b])
+    "#${hex}"
+}
+
+priv fn hex_nibble(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    .None
+}
+
+/// Parse `#RRGGBB`, `RRGGBB`, or `#RGB` (tolerant of surrounding whitespace/quotes).
+pub fn parse_hex_rgb(raw: str) -> Option<Rgb8> {
+    let trimmed = raw.trim()
+    let s = strip_quotes(trimmed)
+    let start: u64 = if s.starts_with("#") { 1u64 } else { 0u64 }
+    let rem = s.len() - start
+    if rem == 6u64 {
+        let r1 = hex_nibble(s.byte(start))?
+        let r2 = hex_nibble(s.byte(start + 1u64))?
+        let g1 = hex_nibble(s.byte(start + 2u64))?
+        let g2 = hex_nibble(s.byte(start + 3u64))?
+        let b1 = hex_nibble(s.byte(start + 4u64))?
+        let b2 = hex_nibble(s.byte(start + 5u64))?
+        return .Some(Rgb8 { r: (r1 << 4u8) | r2, g: (g1 << 4u8) | g2, b: (b1 << 4u8) | b2 })
+    }
+    if rem == 3u64 {
+        let r = hex_nibble(s.byte(start))?
+        let g = hex_nibble(s.byte(start + 1u64))?
+        let b = hex_nibble(s.byte(start + 2u64))?
+        return .Some(Rgb8 { r: (r << 4u8) | r, g: (g << 4u8) | g, b: (b << 4u8) | b })
+    }
+    .None
+}
+
+priv fn strip_quotes(s: str) -> str {
+    if s.len() >= 2u64 {
+        let first = s.byte(0u64)
+        let last = s.byte(s.len() - 1u64)
+        if (first == 34u8 && last == 34u8) || (first == 39u8 && last == 39u8) {
+            return s[1u64..(s.len() - 1u64)].clone()
+        }
+    }
+    s.clone()
+}
+
+/// Origin of an active Atelier Editorial theme.
+@derive(Copy, Eq, Hash, Show)
+pub enum ThemeSource {
+    BuiltIn,
+    UserToml,
+    OmarchySync,
+}
+
+/// Semantic visual tokens driving the entire `01 · Atelier Editorial` UI.
+@derive(Eq)
+pub struct AtelierTheme {
+    pub id: str
+    pub name: str
+    pub is_dark: bool
+    pub source: ThemeSource = .BuiltIn
+    pub bg: Rgb8
+    pub bg_elev: Rgb8
+    pub bg_subtle: Rgb8
+    pub bg_hover: Rgb8
+    pub sheet_bg: Rgb8
+    pub border: Rgb8
+    pub border_strong: Rgb8
+    pub text: Rgb8
+    pub text_muted: Rgb8
+    pub text_faint: Rgb8
+    pub accent: Rgb8
+    pub accent_fg: Rgb8
+    pub hl_yellow: Rgb8
+    pub hl_blue: Rgb8
+    pub hl_green: Rgb8
+    pub hl_rose: Rgb8
+    pub radius_sm: f32 = 5.0
+    pub radius_md: f32 = 10.0
+}
+
+pub fn AtelierTheme.highlight_rgb(t: AtelierTheme, c: hoofy.core.HighlightColor) -> Rgb8 {
+    match c {
+        .Yellow => t.hl_yellow
+        .Blue => t.hl_blue
+        .Green => t.hl_green
+        .Rose => t.hl_rose
+    }
+}
+
+/// 1. Default warm literary alabaster paper (Atelier Editorial signature).
+pub fn atelier_paper() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-paper"
+        name: "Atelier Paper"
+        is_dark: false
+        source: .BuiltIn
+        bg: Rgb8.new(246u8, 242u8, 233u8)
+        bg_elev: Rgb8.new(251u8, 249u8, 244u8)
+        bg_subtle: Rgb8.new(237u8, 231u8, 218u8)
+        bg_hover: Rgb8.new(229u8, 222u8, 203u8)
+        sheet_bg: Rgb8.new(252u8, 250u8, 245u8)
+        border: Rgb8.new(223u8, 214u8, 195u8)
+        border_strong: Rgb8.new(200u8, 188u8, 164u8)
+        text: Rgb8.new(31u8, 28u8, 24u8)
+        text_muted: Rgb8.new(108u8, 100u8, 87u8)
+        text_faint: Rgb8.new(152u8, 142u8, 126u8)
+        accent: Rgb8.new(184u8, 74u8, 39u8)
+        accent_fg: Rgb8.new(255u8, 255u8, 255u8)
+        hl_yellow: Rgb8.new(227u8, 178u8, 25u8)
+        hl_blue: Rgb8.new(61u8, 140u8, 224u8)
+        hl_green: Rgb8.new(62u8, 168u8, 104u8)
+        hl_rose: Rgb8.new(217u8, 82u8, 107u8)
+    }
+}
+
+/// 2. Archival warm parchment sepia.
+pub fn atelier_sepia() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-sepia"
+        name: "Atelier Sepia"
+        is_dark: false
+        source: .BuiltIn
+        bg: Rgb8.new(242u8, 232u8, 213u8)
+        bg_elev: Rgb8.new(248u8, 241u8, 227u8)
+        bg_subtle: Rgb8.new(232u8, 219u8, 196u8)
+        bg_hover: Rgb8.new(221u8, 205u8, 178u8)
+        sheet_bg: Rgb8.new(249u8, 243u8, 231u8)
+        border: Rgb8.new(213u8, 197u8, 169u8)
+        border_strong: Rgb8.new(183u8, 164u8, 134u8)
+        text: Rgb8.new(43u8, 33u8, 24u8)
+        text_muted: Rgb8.new(112u8, 94u8, 74u8)
+        text_faint: Rgb8.new(155u8, 136u8, 114u8)
+        accent: Rgb8.new(158u8, 71u8, 37u8)
+        accent_fg: Rgb8.new(255u8, 252u8, 247u8)
+        hl_yellow: Rgb8.new(214u8, 160u8, 28u8)
+        hl_blue: Rgb8.new(66u8, 125u8, 179u8)
+        hl_green: Rgb8.new(74u8, 148u8, 96u8)
+        hl_rose: Rgb8.new(196u8, 78u8, 94u8)
+    }
+}
+
+/// 3. Low-glare graphite ink dark theme for evening reading.
+pub fn atelier_ink() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-ink"
+        name: "Atelier Ink Dark"
+        is_dark: true
+        source: .BuiltIn
+        bg: Rgb8.new(22u8, 24u8, 28u8)
+        bg_elev: Rgb8.new(29u8, 32u8, 38u8)
+        bg_subtle: Rgb8.new(36u8, 40u8, 48u8)
+        bg_hover: Rgb8.new(46u8, 51u8, 62u8)
+        sheet_bg: Rgb8.new(26u8, 29u8, 34u8)
+        border: Rgb8.new(50u8, 55u8, 66u8)
+        border_strong: Rgb8.new(74u8, 82u8, 98u8)
+        text: Rgb8.new(236u8, 234u8, 228u8)
+        text_muted: Rgb8.new(156u8, 162u8, 174u8)
+        text_faint: Rgb8.new(104u8, 110u8, 124u8)
+        accent: Rgb8.new(217u8, 138u8, 67u8)
+        accent_fg: Rgb8.new(22u8, 18u8, 14u8)
+        hl_yellow: Rgb8.new(232u8, 188u8, 68u8)
+        hl_blue: Rgb8.new(100u8, 168u8, 238u8)
+        hl_green: Rgb8.new(96u8, 188u8, 132u8)
+        hl_rose: Rgb8.new(228u8, 108u8, 128u8)
+    }
+}
+
+/// 4. Deep OLED gallery dark canvas (ideal for Manga spreads & late-night reading).
+pub fn atelier_oled() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-oled"
+        name: "Atelier Midnight OLED"
+        is_dark: true
+        source: .BuiltIn
+        bg: Rgb8.new(9u8, 9u8, 10u8)
+        bg_elev: Rgb8.new(18u8, 18u8, 20u8)
+        bg_subtle: Rgb8.new(26u8, 26u8, 29u8)
+        bg_hover: Rgb8.new(38u8, 38u8, 42u8)
+        sheet_bg: Rgb8.new(14u8, 14u8, 16u8)
+        border: Rgb8.new(40u8, 40u8, 45u8)
+        border_strong: Rgb8.new(66u8, 66u8, 74u8)
+        text: Rgb8.new(240u8, 239u8, 234u8)
+        text_muted: Rgb8.new(158u8, 156u8, 148u8)
+        text_faint: Rgb8.new(102u8, 100u8, 94u8)
+        accent: Rgb8.new(217u8, 107u8, 67u8)
+        accent_fg: Rgb8.new(255u8, 255u8, 255u8)
+        hl_yellow: Rgb8.new(235u8, 192u8, 72u8)
+        hl_blue: Rgb8.new(104u8, 172u8, 240u8)
+        hl_green: Rgb8.new(102u8, 194u8, 138u8)
+        hl_rose: Rgb8.new(232u8, 112u8, 132u8)
+    }
+}
+
+/// 5. Warm candlelit walnut study with antique brass accent.
+pub fn atelier_walnut() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-walnut"
+        name: "Atelier Walnut"
+        is_dark: true
+        source: .BuiltIn
+        bg: Rgb8.new(23u8, 20u8, 18u8)
+        bg_elev: Rgb8.new(31u8, 27u8, 23u8)
+        bg_subtle: Rgb8.new(40u8, 34u8, 29u8)
+        bg_hover: Rgb8.new(52u8, 44u8, 37u8)
+        sheet_bg: Rgb8.new(28u8, 24u8, 21u8)
+        border: Rgb8.new(56u8, 47u8, 40u8)
+        border_strong: Rgb8.new(82u8, 69u8, 58u8)
+        text: Rgb8.new(233u8, 225u8, 213u8)
+        text_muted: Rgb8.new(165u8, 152u8, 135u8)
+        text_faint: Rgb8.new(111u8, 100u8, 87u8)
+        accent: Rgb8.new(212u8, 163u8, 89u8)
+        accent_fg: Rgb8.new(23u8, 19u8, 14u8)
+        hl_yellow: Rgb8.new(224u8, 179u8, 72u8)
+        hl_blue: Rgb8.new(112u8, 164u8, 212u8)
+        hl_green: Rgb8.new(127u8, 166u8, 138u8)
+        hl_rose: Rgb8.new(214u8, 114u8, 124u8)
+    }
+}
+
+/// All 5 built-in Atelier Editorial themes in display order.
+pub fn builtin_themes() -> Vec<AtelierTheme> {
+    [atelier_paper(), atelier_sepia(), atelier_ink(), atelier_oled(), atelier_walnut()]
+}
+
+pub fn find_builtin_theme(id: str) -> Option<AtelierTheme> {
+    let key = hoofy.core.to_ascii_lower(id.trim())
+    if key == "atelier-paper" || key == "paper" { return .Some(atelier_paper()) }
+    if key == "atelier-sepia" || key == "sepia" { return .Some(atelier_sepia()) }
+    if key == "atelier-ink" || key == "ink" || key == "dark" { return .Some(atelier_ink()) }
+    if key == "atelier-oled" || key == "oled" || key == "midnight" { return .Some(atelier_oled()) }
+    if key == "atelier-walnut" || key == "walnut" || key == "nocturne" { return .Some(atelier_walnut()) }
+    .None
+}
+
+/// Helper: look up a color key in a parsed TOML document (`doc.get_str(key)`).
+priv fn toml_rgb(doc: toml.Value, key: str) -> Option<Rgb8> {
+    let raw = doc.get_str(key)?
+    parse_hex_rgb(raw)
+}
+
+/// Parse a user-defined Hoofy theme TOML file (`~/.config/hoofy-reader/themes/<id>.toml`).
+pub fn parse_user_theme_toml(id: str, text: str) -> AtelierTheme fails { toml.Error } {
+    let doc = toml.parse(text)?
+    let mode = doc.get_str("mode") ?? "light"
+    let is_dark = hoofy.core.to_ascii_lower(mode.trim()) == "dark"
+    let base = if is_dark { atelier_ink() } else { atelier_paper() }
+
+    let name = doc.get_str("name") ?? id.clone()
+    let bg = toml_rgb(doc, "bg") ?? (toml_rgb(doc, "background") ?? base.bg)
+    let text_col = toml_rgb(doc, "text") ?? (toml_rgb(doc, "foreground") ?? base.text)
+    let accent = toml_rgb(doc, "accent") ?? base.accent
+    let sheet_bg = toml_rgb(doc, "sheet_bg") ?? (if is_dark { Rgb8.mix(bg, text_col, 0.03) } else { Rgb8.mix(bg, Rgb8.new(255u8, 255u8, 255u8), 0.45) })
+    let bg_elev = toml_rgb(doc, "bg_elev") ?? Rgb8.mix(bg, text_col, if is_dark { 0.05 } else { 0.02 })
+    let bg_subtle = toml_rgb(doc, "bg_subtle") ?? Rgb8.mix(bg, text_col, 0.08)
+    let bg_hover = toml_rgb(doc, "bg_hover") ?? Rgb8.mix(bg, text_col, 0.13)
+    let border = toml_rgb(doc, "border") ?? Rgb8.mix(bg, text_col, 0.15)
+    let border_strong = toml_rgb(doc, "border_strong") ?? Rgb8.mix(bg, text_col, 0.28)
+    let text_muted = toml_rgb(doc, "text_muted") ?? Rgb8.mix(text_col, bg, 0.34)
+    let text_faint = toml_rgb(doc, "text_faint") ?? Rgb8.mix(text_col, bg, 0.54)
+    let accent_fg = toml_rgb(doc, "accent_fg") ?? contrast_fg(accent)
+
+    AtelierTheme {
+        id: id.clone()
+        name
+        is_dark
+        source: .UserToml
+        bg
+        bg_elev
+        bg_subtle
+        bg_hover
+        sheet_bg
+        border
+        border_strong
+        text: text_col
+        text_muted
+        text_faint
+        accent
+        accent_fg
+        hl_yellow: toml_rgb(doc, "hl_yellow") ?? base.hl_yellow
+        hl_blue: toml_rgb(doc, "hl_blue") ?? base.hl_blue
+        hl_green: toml_rgb(doc, "hl_green") ?? base.hl_green
+        hl_rose: toml_rgb(doc, "hl_rose") ?? base.hl_rose
+        radius_sm: base.radius_sm
+        radius_md: base.radius_md
+    }
+}
+
+/// Extract simple `key = value` pairs tolerantly (Omarchy themes can have bare values or trailing comments).
+priv fn parse_omarchy_kv_fallback(text: str) -> Map<str, str> {
+    let map = Map.new<str, str>()
+    for line in text.lines() {
+        let trimmed = line.trim()
+        if trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with("[") {
+            continue
+        }
+        let eq = try { trimmed.find("=")? } catch { NotFound {} => continue }
+        let k = trimmed[0u64..eq].trim()
+        let raw_v = trimmed[(eq + 1u64)..trimmed.len()].trim()
+        // Strip inline comments outside quotes
+        let v = strip_inline_comment(raw_v)
+        if !k.is_empty() && !v.is_empty() {
+            map.insert(k, v)
+        }
+    }
+    map
+}
+
+priv fn strip_inline_comment(s: str) -> str {
+    let in_double = false
+    let in_single = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 && !in_single { in_double = !in_double }
+        else if b == 39u8 && !in_double { in_single = !in_single }
+        else if b == 35u8 && !in_double && !in_single {
+            // '#' starts a comment unless it is the very first char of a bare hex color like #020202
+            if i > 0u64 {
+                return strip_quotes(s[0u64..i].trim())
+            }
+        }
+    }
+    strip_quotes(s.trim())
+}
+
+priv fn lookup_kv_rgb(kv: Map<str, str>, key: str) -> Option<Rgb8> {
+    let raw = kv.lookup(key)?
+    parse_hex_rgb(raw)
+}
+
+/// Map an Omarchy `colors.toml` palette cleanly into an Atelier Editorial theme.
+pub fn from_omarchy_colors_toml(theme_name: str, text: str) -> AtelierTheme {
+    let kv = Map.new<str, str>()
+    // Prefer strict TOML parser first, falling back to tolerant line parser if needed.
+    let parsed_ok = try {
+        let doc = toml.parse(text)?
+        let keys = [
+            "mode", "background", "dark_background", "darker_background", "lighter_background",
+            "foreground", "dark_foreground", "light_foreground", "bright_foreground", "muted",
+            "accent", "selection", "selection_foreground",
+            "red", "green", "yellow", "blue", "magenta", "cyan", "orange",
+            "color00", "color01", "color02", "color03", "color04", "color05", "color07", "color08"
+        ]
+        for k in keys {
+            if doc.get_str(k) is .Some(val) {
+                kv.insert(k.clone(), val)
+            }
+        }
+        true
+    } catch { toml.Error { .. } => false }
+
+    if !parsed_ok {
+        let fb = parse_omarchy_kv_fallback(text)
+        fb.for_each { k, v => kv.insert(k.clone(), v.clone()) }
+    }
+
+    let bg = lookup_kv_rgb(kv, "background") ?? (lookup_kv_rgb(kv, "color00") ?? Rgb8.new(18u8, 20u8, 24u8))
+    let fg = lookup_kv_rgb(kv, "foreground") ?? (lookup_kv_rgb(kv, "color07") ?? contrast_fg(bg))
+    let is_dark = match kv.lookup("mode") {
+        .Some(m) => hoofy.core.to_ascii_lower(m) != "light"
+        .None => bg.luminance() < 0.35
+    }
+    let base = if is_dark { atelier_ink() } else { atelier_paper() }
+
+    let lighter_bg = lookup_kv_rgb(kv, "lighter_background") ?? Rgb8.mix(bg, fg, if is_dark { 0.06 } else { 0.03 })
+    let sheet_bg = if is_dark {
+        Rgb8.mix(bg, lighter_bg, 0.55)
+    } else {
+        Rgb8.mix(bg, Rgb8.new(255u8, 255u8, 255u8), 0.55)
+    }
+    let bg_elev = lighter_bg
+    let bg_subtle = lookup_kv_rgb(kv, "selection") ?? Rgb8.mix(bg, fg, 0.10)
+    let bg_hover = Rgb8.mix(bg_elev, fg, 0.10)
+    let border = Rgb8.mix(bg, fg, if is_dark { 0.18 } else { 0.15 })
+    let border_strong = Rgb8.mix(bg, fg, if is_dark { 0.32 } else { 0.28 })
+
+    let muted = lookup_kv_rgb(kv, "muted") ?? (lookup_kv_rgb(kv, "color08") ?? Rgb8.mix(fg, bg, 0.35))
+    let faint = Rgb8.mix(muted, bg, 0.35)
+    let accent = lookup_kv_rgb(kv, "accent") ?? base.accent
+    let accent_fg = contrast_fg(accent)
+
+    let hl_yellow = lookup_kv_rgb(kv, "yellow") ?? (lookup_kv_rgb(kv, "orange") ?? base.hl_yellow)
+    let hl_blue = lookup_kv_rgb(kv, "blue") ?? (lookup_kv_rgb(kv, "cyan") ?? base.hl_blue)
+    let hl_green = lookup_kv_rgb(kv, "green") ?? base.hl_green
+    let hl_rose = lookup_kv_rgb(kv, "magenta") ?? (lookup_kv_rgb(kv, "red") ?? base.hl_rose)
+
+    let clean_name = theme_name.trim()
+    let display = if clean_name.is_empty() { "Omarchy Sync" } else { "Omarchy (${clean_name})" }
+
+    AtelierTheme {
+        id: "omarchy"
+        name: display
+        is_dark
+        source: .OmarchySync
+        bg
+        bg_elev
+        bg_subtle
+        bg_hover
+        sheet_bg
+        border
+        border_strong
+        text: fg
+        text_muted: muted
+        text_faint: faint
+        accent
+        accent_fg
+        hl_yellow
+        hl_blue
+        hl_green
+        hl_rose
+        radius_sm: base.radius_sm
+        radius_md: base.radius_md
+    }
+}
+
+/// Resolved Omarchy theme directory and generation token for event-driven reload.
+@derive(Eq)
+pub struct OmarchySnapshot {
+    pub theme_dir: str
+    pub theme_name: str
+    pub generation: str
+    pub theme: AtelierTheme
+}
+
+/// Locate the active Omarchy state directory (`~/.local/state/omarchy/current` or legacy `~/.config/omarchy/current`).
+pub fn resolve_omarchy_current_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(xdg) {
+        if !xdg.trim().is_empty() {
+            let p = std.path.join(xdg, "omarchy/current")
+            if std.sys.Fs.exists(std.path.join(p, "theme/colors.toml")) ?? false {
+                return .Some(p)
+            }
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let state_p = std.path.join(home, ".local/state/omarchy/current")
+        if std.sys.Fs.exists(std.path.join(state_p, "theme/colors.toml")) ?? false {
+            return .Some(state_p)
+        }
+        let cfg_p = std.path.join(home, ".config/omarchy/current")
+        if std.sys.Fs.exists(std.path.join(cfg_p, "theme/colors.toml")) ?? false {
+            return .Some(cfg_p)
+        }
+    }
+    .None
+}
+
+/// Load the currently active Omarchy desktop theme snapshot, if Omarchy is present.
+pub fn load_omarchy_snapshot() -> Option<OmarchySnapshot> needs { std.sys.Env, std.sys.Fs } {
+    let dir = resolve_omarchy_current_dir()?
+    load_omarchy_snapshot_from_dir(dir)
+}
+
+/// Load an Omarchy snapshot from an explicit `current/` directory (cleanly testable with MemFs).
+pub fn load_omarchy_snapshot_from_dir(current_dir: str) -> Option<OmarchySnapshot> needs { std.sys.Fs } {
+    let colors_path = std.path.join(current_dir, "theme/colors.toml")
+    let colors_text = try { std.sys.Fs.read_text(colors_path)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => return .None
+    }
+    let theme_name = try { std.sys.Fs.read_text(std.path.join(current_dir, "theme.name"))? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => ""
+    }
+    let generation = try { std.sys.Fs.read_text(std.path.join(current_dir, "theme.generation"))? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => ""
+    }
+    let clean_name = theme_name.trim()
+    let theme = from_omarchy_colors_toml(clean_name, colors_text)
+    .Some(OmarchySnapshot {
+        theme_dir: current_dir.clone()
+        theme_name: clean_name
+        generation: generation.trim()
+        theme
+    })
+}
+
+/// Resolve the effective theme given user choice, active book format, and optional Omarchy snapshot.
+pub fn resolve_effective_theme(
+    selected_id: str,
+    format: hoofy.core.Format,
+    manga_auto_dark: bool,
+    omarchy: Option<OmarchySnapshot>,
+    user_themes: [AtelierTheme],
+) -> AtelierTheme {
+    let key = hoofy.core.to_ascii_lower(selected_id.trim())
+    if key == "omarchy" || key == "system" {
+        if omarchy is .Some(snap) {
+            return snap.theme.clone()
+        }
+        return if format == .Manga && manga_auto_dark { atelier_oled() } else { atelier_paper() }
+    }
+    if format == .Manga && manga_auto_dark && (key == "atelier-paper" || key == "atelier-sepia") {
+        return atelier_oled()
+    }
+    for ut in user_themes {
+        if hoofy.core.to_ascii_lower(ut.id) == key {
+            return ut.clone()
+        }
+    }
+    find_builtin_theme(key) ?? atelier_paper()
+}

@@ -1,0 +1,415 @@
+/// MOBI / PalmDOC reader: PalmDB binary header, PalmDOC LZ77 decompressor, MOBI/EXTH metadata.
+namespace hoofy.doc.mobi
+
+pub struct MobiDoc {
+    pub title: str
+    pub author: str
+    pub cover_bytes: Option<Vec<u8>> = .None
+    pub toc: Vec<hoofy.doc.TocEntry>
+    pub chapters: Vec<hoofy.doc.ReflowChapter>
+}
+
+priv fn read_u16_be(b: [u8], off: u64) -> u16 {
+    ((b[off].to_u16()) << 8u16) | b[off + 1u64].to_u16()
+}
+
+priv fn read_u32_be(b: [u8], off: u64) -> u32 {
+    ((b[off].to_u32()) << 24u32)
+        | ((b[off + 1u64].to_u32()) << 16u32)
+        | ((b[off + 2u64].to_u32()) << 8u32)
+        | b[off + 3u64].to_u32()
+}
+
+/// Decompress a single PalmDOC LZ77-encoded record into `out`.
+pub fn palmdoc_decompress_into(src: [u8], mut out: Vec<u8>) {
+    let i: u64 = 0u64
+    let n = src.len()
+    while i < n {
+        let c = src[i]
+        i += 1u64
+        if c == 0u8 || (c >= 9u8 && c <= 0x7Fu8) {
+            out.push(c)
+        } else if c >= 1u8 && c <= 8u8 {
+            // Literal byte run of length `c`
+            let count = c.to_u64()
+            for _k in 0..count {
+                if i < n {
+                    out.push(src[i])
+                    i += 1u64
+                }
+            }
+        } else if c >= 0x80u8 && c <= 0xBFu8 {
+            // 2-byte LZ77 back-reference: 11-bit distance, 3-bit length (+3)
+            if i >= n { break }
+            let next = src[i]
+            i += 1u64
+            let pair: u16 = ((c.to_u16()) << 8u16) | next.to_u16()
+            let dist: u64 = ((pair >> 3u16) & 0x07FFu16).to_u64()
+            let length: u64 = ((pair & 0x0007u16) + 3u16).to_u64()
+            if dist > 0u64 && dist <= out.len() {
+                for _k in 0..length {
+                    let src_idx = out.len() - dist
+                    let byte = out[src_idx]
+                    out.push(byte)
+                }
+            }
+        } else {
+            // 0xC0..0xFF: space followed by (c ^ 0x80)
+            out.push(32u8)
+            out.push(c ^ 0x80u8)
+        }
+    }
+}
+
+/// Minimal PalmDOC LZ77 encoder (handles space+char compression and literal runs).
+pub fn palmdoc_compress(plain: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(plain.len())
+    let i: u64 = 0u64
+    let n = plain.len()
+    while i < n {
+        let b = plain[i]
+        // Space followed by printable ASCII 0x40..0x7F -> single byte (next | 0x80)
+        if b == 32u8 && i + 1u64 < n {
+            let nxt = plain[i + 1u64]
+            if nxt >= 0x40u8 && nxt <= 0x7Fu8 {
+                out.push(nxt | 0x80u8)
+                i += 2u64
+                continue
+            }
+        }
+        if b == 0u8 || (b >= 9u8 && b <= 0x7Fu8) {
+            out.push(b)
+            i += 1u64
+        } else {
+            // Emit raw literal run up to 8 non-plain bytes
+            let run_start = i
+            let run_len: u64 = 0u64
+            while i < n && run_len < 8u64 {
+                let c = plain[i]
+                if c == 0u8 || (c >= 9u8 && c <= 0x7Fu8) { break }
+                i += 1u64
+                run_len += 1u64
+            }
+            out.push(run_len.to_u8())
+            for k in 0..run_len {
+                out.push(plain[run_start + k])
+            }
+        }
+    }
+    out
+}
+
+/// Convert UTF-8 or Windows-1252 bytes cleanly into a valid UTF-8 Blood string.
+priv fn decode_mobi_bytes(raw: [u8], is_utf8: bool) -> str {
+    if is_utf8 {
+        let s = try { std.text.from_utf8_slice(raw)? } catch { std.Malformed { .. } => "" }
+        if !s.is_empty() || raw.is_empty() { return s }
+    }
+    // Fallback Windows-1252 -> UTF-8 conversion
+    let out = std.bytes.Bytes.with_capacity(raw.len() + raw.len() / 8u64)
+    for b in raw {
+        if b < 0x80u8 {
+            out.push_byte(b)
+        } else {
+            let cp: u32 = cp1252_to_unicode(b)
+            push_cp(mut out, cp)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn cp1252_to_unicode(b: u8) -> u32 {
+    if b == 0x80u8 { return 0x20ACu32 }
+    if b == 0x85u8 { return 0x2026u32 }
+    if b == 0x91u8 { return 0x2018u32 }
+    if b == 0x92u8 { return 0x2019u32 }
+    if b == 0x93u8 { return 0x201Cu32 }
+    if b == 0x94u8 { return 0x201Du32 }
+    if b == 0x96u8 { return 0x2013u32 }
+    if b == 0x97u8 { return 0x2014u32 }
+    b.to_u32()
+}
+
+priv fn push_cp(mut out: std.bytes.Bytes, cp: u32) {
+    if cp <= 0x7Fu32 {
+        out.push_byte(cp.to_u8())
+    } else if cp <= 0x7FFu32 {
+        out.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        out.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        out.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        out.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+}
+
+priv fn strip_nul_ascii(slice: [u8]) -> str {
+    let end: u64 = 0u64
+    while end < slice.len() && slice[end] != 0u8 { end += 1u64 }
+    decode_mobi_bytes(slice[0u64..end], true).trim()
+}
+
+/// Strip MOBI trailing record extra bytes (multibyte/trailing flags in extra_data_flags).
+priv fn trim_trailing_bytes(rec: [u8], extra_flags: u32) -> [u8] {
+    let end = rec.len()
+    if extra_flags == 0u32 || end == 0u64 { return rec }
+    // Bits 1..15: variable-length backward-encoded trailing entries
+    let flags = extra_flags >> 1u32
+    while flags != 0u32 && end > 0u64 {
+        if (flags & 1u32) != 0u32 {
+            // Read backward varint
+            let size: u64 = 0u64
+            let shift: u64 = 0u64
+            let pos = end
+            while pos > 0u64 && shift < 28u64 {
+                pos -= 1u64
+                let b = rec[pos]
+                size = size | (((b & 0x7Fu8).to_u64()) << shift)
+                shift += 7u64
+                if (b & 0x80u8) != 0u8 { break }
+            }
+            if size <= end { end -= size } else { break }
+        }
+        flags = flags >> 1u32
+    }
+    // Bit 0: multibyte UTF-8 overlap count (low 2 bits + 1)
+    if (extra_flags & 1u32) != 0u32 && end > 0u64 {
+        let overlap = ((rec[end - 1u64] & 0x03u8).to_u64()) + 1u64
+        if overlap <= end { end -= overlap }
+    }
+    rec[0u64..end]
+}
+
+/// Split decompressed MOBI HTML into chapters by `<mbp:pagebreak` or top-level headings.
+priv fn split_mobi_chapters(html: str, book_title: str) -> Vec<hoofy.doc.ReflowChapter> {
+    let lower = hoofy.core.to_ascii_lower(html)
+    let segments: Vec<str> = []
+    let pos: u64 = 0u64
+    let n = html.len()
+
+    while pos < n {
+        let hit = try { lower.find_from("<mbp:pagebreak", pos)? } catch { NotFound {} => n }
+        if hit > pos {
+            segments.push(html[pos..hit].clone())
+        }
+        if hit >= n { break }
+        let gt = try { lower.find_from(">", hit + 14u64)? } catch { NotFound {} => n }
+        pos = if gt < n { gt + 1u64 } else { n }
+    }
+    if segments.is_empty() {
+        segments.push(html.clone())
+    }
+
+    let chapters: Vec<hoofy.doc.ReflowChapter> = []
+    for seg in segments {
+        let blocks = hoofy.doc.html_to_reflow_blocks(seg)
+        if blocks.is_empty() { continue }
+        let idx = chapters.len().to_u32()
+        let ch_title = find_first_heading(blocks.view_of(), idx, book_title)
+        chapters.push(hoofy.doc.ReflowChapter {
+            spine_index: idx
+            title: ch_title
+            blocks: move blocks
+        })
+    }
+
+    // If the entire book came as 1 chapter with multiple H1/H2 headings, split cleanly at headings
+    if chapters.len() == 1u64 && chapters[0u64].blocks.len() > 4u64 {
+        let split = split_single_chapter_on_headings(chapters[0u64].blocks.view_of(), book_title)
+        if split.len() > 1u64 { return split }
+    }
+    chapters
+}
+
+priv fn find_first_heading(blocks: [hoofy.doc.ReflowBlock], idx: u32, fallback: str) -> str {
+    for b in blocks {
+        if b.kind is .Heading { .. } {
+            if !b.text.is_empty() { return b.text.clone() }
+        }
+    }
+    if idx == 0u32 && !fallback.is_empty() { fallback.clone() } else { "Sección ${idx + 1u32}" }
+}
+
+priv fn split_single_chapter_on_headings(blocks: [hoofy.doc.ReflowBlock], fallback: str) -> Vec<hoofy.doc.ReflowChapter> {
+    let out: Vec<hoofy.doc.ReflowChapter> = []
+    let cur: Vec<hoofy.doc.ReflowBlock> = []
+    let cur_title = fallback.clone()
+    for b in blocks {
+        let is_major = match b.kind {
+            .Heading { level } => level <= 2u8
+            _ => false
+        }
+        if is_major && !cur.is_empty() {
+            let idx = out.len().to_u32()
+            out.push(hoofy.doc.ReflowChapter { spine_index: idx, title: cur_title.clone(), blocks: move cur })
+            cur = []
+            cur_title = b.text.clone()
+        } else if is_major && cur.is_empty() {
+            cur_title = b.text.clone()
+        }
+        let bidx = cur.len().to_u32()
+        cur.push(hoofy.doc.ReflowBlock { block_index: bidx, kind: b.kind, text: b.text.clone() })
+    }
+    if !cur.is_empty() {
+        let idx = out.len().to_u32()
+        out.push(hoofy.doc.ReflowChapter { spine_index: idx, title: cur_title, blocks: move cur })
+    }
+    out
+}
+
+/// Open a binary MOBI / PalmDOC file from memory bytes.
+pub fn MobiDoc.open_bytes(fallback_title: str, data: [u8]) -> MobiDoc fails { hoofy.doc.DocError } {
+    if data.len() < 86u64 {
+        fail hoofy.doc.DocError.Malformed { msg: "Archivo MOBI demasiado pequeño" }
+    }
+    let pdb_name = strip_nul_ascii(data[0u64..32u64])
+    let num_records = read_u16_be(data, 76u64).to_u64()
+    if num_records < 2u64 || 78u64 + num_records * 8u64 > data.len() {
+        fail hoofy.doc.DocError.Malformed { msg: "Tabla de registros PalmDB inválida" }
+    }
+
+    let offsets: Vec<u64> = Vec.with_capacity(num_records)
+    for r in 0..num_records {
+        let off = read_u32_be(data, 78u64 + r * 8u64).to_u64()
+        if off > data.len() {
+            fail hoofy.doc.DocError.Malformed { msg: "Offset de registro PalmDB fuera de rango" }
+        }
+        offsets.push(off)
+    }
+
+    let rec0_start = offsets[0u64]
+    let rec0_end = offsets[1u64]
+    if rec0_end <= rec0_start || rec0_end - rec0_start < 16u64 {
+        fail hoofy.doc.DocError.Malformed { msg: "Registro 0 PalmDOC incompleto" }
+    }
+    let rec0 = data[rec0_start..rec0_end]
+    let compression = read_u16_be(rec0, 0u64)
+    let text_record_count = read_u16_be(rec0, 8u64).to_u64()
+    let encryption = read_u16_be(rec0, 12u64)
+
+    if encryption != 0u16 {
+        fail hoofy.doc.DocError.Unsupported { msg: "MOBI con DRM/cifrado no soportado" }
+    }
+    if compression != 1u16 && compression != 2u16 {
+        fail hoofy.doc.DocError.Unsupported { msg: "Compresión MOBI no soportada (código ${compression}; Huff/CDIC en v0.2)" }
+    }
+
+    let title = if !pdb_name.is_empty() { pdb_name } else if !fallback_title.trim().is_empty() { fallback_title.trim() } else { "Sin título" }
+    let author = "Autor desconocido"
+    let is_utf8 = true
+    let extra_flags: u32 = 0u32
+    let first_img_idx: u32 = 0xFFFFFFFFu32
+    let cover_offset: Option<u32> = .None
+
+    // Parse optional MOBI header starting at byte 16 of Record 0
+    if rec0.len() >= 132u64
+        && rec0[16u64] == 77u8 && rec0[17u64] == 79u8 && rec0[18u64] == 66u8 && rec0[19u64] == 73u8
+    {
+        let mobi_hdr_len = read_u32_be(rec0, 20u64).to_u64()
+        let enc_code = read_u32_be(rec0, 28u64)
+        is_utf8 = enc_code == 65001u32
+        first_img_idx = read_u32_be(rec0, 108u64)
+        let full_name_off = read_u32_be(rec0, 84u64).to_u64()
+        let full_name_len = read_u32_be(rec0, 88u64).to_u64()
+        if full_name_len > 0u64 && full_name_off + full_name_len <= rec0.len() {
+            let fn_title = decode_mobi_bytes(rec0[full_name_off..(full_name_off + full_name_len)], is_utf8).trim()
+            if !fn_title.is_empty() { title = fn_title }
+        }
+        let exth_flags = read_u32_be(rec0, 128u64)
+        if mobi_hdr_len >= 228u64 && 16u64 + 228u64 <= rec0.len() {
+            extra_flags = read_u32_be(rec0, 240u64)
+        }
+        // Parse optional EXTH header immediately after MOBI header
+        let exth_off = 16u64 + mobi_hdr_len
+        if (exth_flags & 0x40u32) != 0u32 && exth_off + 12u64 <= rec0.len()
+            && rec0[exth_off] == 69u8 && rec0[exth_off + 1u64] == 88u8
+            && rec0[exth_off + 2u64] == 84u8 && rec0[exth_off + 3u64] == 72u8
+        {
+            let exth_count = read_u32_be(rec0, exth_off + 8u64).to_u64()
+            let cur = exth_off + 12u64
+            for _e in 0..exth_count {
+                if cur + 8u64 > rec0.len() { break }
+                let rtype = read_u32_be(rec0, cur)
+                let rlen = read_u32_be(rec0, cur + 4u64).to_u64()
+                if rlen < 8u64 || cur + rlen > rec0.len() { break }
+                let payload = rec0[(cur + 8u64)..(cur + rlen)]
+                if rtype == 100u32 {
+                    let a = decode_mobi_bytes(payload, is_utf8).trim()
+                    if !a.is_empty() { author = a }
+                } else if rtype == 503u32 {
+                    let t = decode_mobi_bytes(payload, is_utf8).trim()
+                    if !t.is_empty() { title = t }
+                } else if rtype == 201u32 && payload.len() >= 4u64 {
+                    cover_offset = .Some(read_u32_be(payload, 0u64))
+                }
+                cur += rlen
+            }
+        }
+    }
+
+    // Extract embedded cover image record if present
+    let cover_bytes: Option<Vec<u8>> = .None
+    if first_img_idx != 0xFFFFFFFFu32 {
+        let img_rec = first_img_idx.to_u64() + (cover_offset ?? 0u32).to_u64()
+        if img_rec > 0u64 && img_rec < num_records {
+            let cs = offsets[img_rec]
+            let ce = if img_rec + 1u64 < num_records { offsets[img_rec + 1u64] } else { data.len() }
+            if ce > cs && ce <= data.len() {
+                let cv: Vec<u8> = Vec.with_capacity(ce - cs)
+                for b in data[cs..ce] { cv.push(b) }
+                cover_bytes = .Some(move cv)
+            }
+        }
+    }
+
+    // Decompress text records 1..=text_record_count
+    let max_rec = std.num.min<u64>(text_record_count, num_records - 1u64)
+    let text_bytes: Vec<u8> = Vec.with_capacity(max_rec * 4096u64)
+    for r in 1..=max_rec {
+        let start = offsets[r]
+        let end = if r + 1u64 < num_records { offsets[r + 1u64] } else { data.len() }
+        if end <= start || end > data.len() { continue }
+        let rec_slice = trim_trailing_bytes(data[start..end], extra_flags)
+        if compression == 1u16 {
+            for b in rec_slice { text_bytes.push(b) }
+        } else {
+            palmdoc_decompress_into(rec_slice, mut text_bytes)
+        }
+    }
+
+    let html = decode_mobi_bytes(text_bytes.view_of(), is_utf8)
+    let chapters = split_mobi_chapters(html, title)
+    if chapters.is_empty() {
+        fail hoofy.doc.DocError.Malformed { msg: "No se pudo extraer texto legible del archivo MOBI" }
+    }
+
+    let toc: Vec<hoofy.doc.TocEntry> = []
+    for ch in chapters {
+        toc.push(hoofy.doc.TocEntry {
+            title: ch.title.clone()
+            page_index: ch.spine_index
+            level: 0u8
+            location_label: "Cap. ${ch.spine_index + 1u32}"
+        })
+    }
+
+    MobiDoc { title, author, cover_bytes: move cover_bytes, toc: move toc, chapters: move chapters }
+}
+
+/// Open a `.mobi`/`.prc`/`.azw` file from disk.
+pub fn MobiDoc.open_path(path: str) -> MobiDoc needs { std.sys.Fs } fails { hoofy.doc.DocError } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => fail hoofy.doc.DocError.Io { msg: "No se pudo leer MOBI $path" }
+    }
+    MobiDoc.open_bytes(hoofy.doc.title_from_path(path), bytes.view_of())?
+}
+
+pub fn MobiDoc.meta(doc: MobiDoc) -> hoofy.doc.DocumentMeta {
+    hoofy.doc.DocumentMeta {
+        title: doc.title.clone()
+        author: doc.author.clone()
+        format: .Mobi
+        total_units: doc.chapters.len().to_u32()
+        toc: doc.toc.clone()
+    }
+}

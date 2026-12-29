@@ -1,0 +1,10 @@
+/// Unified document abstractions and shared HTML-to-Reflow parser for Hoofy Reader.
+Package {
+    name: "hoofy.doc"
+    src: "src"
+    caps: []
+    test_caps: []
+    deps: [
+        Dep { name: "hoofy.core" }
+    ]
+}

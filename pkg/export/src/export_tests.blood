@@ -1,0 +1,102 @@
+namespace hoofy.export
+
+priv fn sample_book() -> hoofy.core.Book {
+    hoofy.core.Book {
+        id: "blake3-sample-01"
+        file_path: "/books/ficciones.epub"
+        title: "Ficciones"
+        author: "Jorge Luis Borges"
+        format: .Epub
+        total_units: 12u32
+    }
+}
+
+priv fn sample_notes() -> Vec<hoofy.core.Note> {
+    [
+        hoofy.core.Note {
+            id: "n1"
+            book_id: "blake3-sample-01"
+            highlight_id: .Some("h1")
+            anchor: hoofy.core.Anchor.ReflowRange { spine_index: 3u32, block_index: 2u32, start_byte: 0u32, end_byte: 96u32 }
+            location_label: "Cap. 3 · 38%"
+            quote: .Some("La Biblioteca es una esfera cuyo centro cabal es cualquier hexágono.")
+            color: .Green
+            title: "Metáfora central"
+            body_md: "Base conceptual para notas enlazadas no lineales."
+            tags: ["#borges", "#cita"]
+        }
+    ]
+}
+
+priv fn sample_highlights() -> Vec<hoofy.core.Highlight> {
+    [
+        hoofy.core.Highlight {
+            id: "h1"
+            book_id: "blake3-sample-01"
+            anchor: hoofy.core.Anchor.ReflowRange { spine_index: 3u32, block_index: 2u32, start_byte: 0u32, end_byte: 96u32 }
+            location_label: "Cap. 3 · 38%"
+            quote: "La Biblioteca es una esfera cuyo centro cabal es cualquier hexágono."
+            color: .Green
+        },
+        hoofy.core.Highlight {
+            id: "h2"
+            book_id: "blake3-sample-01"
+            anchor: hoofy.core.Anchor.ReflowRange { spine_index: 5u32, block_index: 1u32, start_byte: 10u32, end_byte: 62u32 }
+            location_label: "Cap. 5 · 64%"
+            quote: "Crea, así, diversos porvenires, diversos tiempos."
+            color: .Yellow
+        },
+    ]
+}
+
+test "markdown export includes page/chapter location, quotes, notes and standalone highlights" {
+    let md = export_book_notes(sample_book(), sample_notes().view_of(), sample_highlights().view_of(), ExportOptions { format: .Markdown })
+    assert md.contains("# Notas de lectura — Ficciones")
+    assert md.contains("Cap. 3 · 38%")
+    assert md.contains("reflow:s3:b2:0..96")
+    assert md.contains("> La Biblioteca es una esfera")
+    assert md.contains("Base conceptual para notas enlazadas")
+    // Standalone highlight h2 is included, while h1 is not duplicated
+    assert md.contains("Cap. 5 · 64%")
+}
+
+test "obsidian export emits YAML frontmatter and callout blocks" {
+    let obs = export_book_notes(
+        sample_book(),
+        sample_notes().view_of(),
+        sample_highlights().view_of(),
+        ExportOptions { format: .Obsidian, exported_at_iso: "2026-12-29" },
+    )
+    assert obs.starts_with("---\n")
+    assert obs.contains("title: \"Ficciones\"")
+    assert obs.contains("exported_at: \"2026-12-29\"")
+    assert obs.contains("> [!quote] Cap. 3 · 38% · Cita (`reflow:s3:b2:0..96`)")
+}
+
+test "json export roundtrips cleanly and respects color filter" {
+    let js = export_book_notes(
+        sample_book(),
+        sample_notes().view_of(),
+        sample_highlights().view_of(),
+        ExportOptions { format: .Json, color_filter: .Some(.Green) },
+    )
+    let decoded = std.json.decode<ExportBundle>(js)?
+    assert decoded.book.title == "Ficciones"
+    assert decoded.notes.len() == 1u64
+    assert decoded.notes[0].location == "Cap. 3 · 38%"
+}
+
+test "export_to_file writes output cleanly under MemFs" {
+    provide { std.sys.MemFs } {
+        let written = export_to_file(
+            "/exports/ficciones.md",
+            sample_book(),
+            sample_notes().view_of(),
+            sample_highlights().view_of(),
+            ExportOptions { format: .Obsidian },
+        )?
+        assert written > 100u64
+        let back = std.sys.Fs.read_text("/exports/ficciones.md")?
+        assert back.contains("# Ficciones")
+    }
+}

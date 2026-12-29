@@ -1,0 +1,40 @@
+namespace hoofy.doc.manga
+
+priv fn make_solid_png(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> fails { image.Error } {
+    let px: Vec<u8> = Vec.with_capacity((w * h * 4u32).to_u64())
+    for _i in 0..(w * h) {
+        px.push(r)
+        px.push(g)
+        px.push(b)
+        px.push(255u8)
+    }
+    let img = image.Image { w, h, pixels: move px }
+    image.png_encode(img)?
+}
+
+test "cbz manga archive sorts pages naturally and decodes RGBA pixels" {
+    let p1 = make_solid_png(16u32, 24u32, 240u8, 40u8, 30u8)?
+    let p2 = make_solid_png(16u32, 24u32, 30u8, 200u8, 60u8)?
+    let p10 = make_solid_png(16u32, 24u32, 40u8, 90u8, 230u8)?
+
+    let z = zip.Archive.new()
+    // Intentionally insert out of order to verify natural numeric sort
+    z.put("vol14/p10.png", p10.view_of(), .Stored)?
+    z.put("vol14/p2.png", p2.view_of(), .Stored)?
+    z.put("vol14/p1.png", p1.view_of(), .Stored)?
+    z.put("__MACOSX/._p1.png", [0u8, 1u8], .Stored)?
+    let wire = zip.Archive.to_bytes(z)
+
+    let doc = MangaDoc.open_bytes("Vagabond Vol 14", wire.view_of())?
+    assert doc.page_count() == 3u32
+    assert doc.page_name(0u32) == .Some("vol14/p1.png")
+    assert doc.page_name(1u32) == .Some("vol14/p2.png")
+    assert doc.page_name(2u32) == .Some("vol14/p10.png")
+
+    let rendered = doc.render_page_archive(1u32, 12u32)?
+    assert rendered.height == 12u32
+    assert rendered.width == 8u32
+    assert rendered.rgba.len() == (8u32 * 12u32 * 4u32).to_u64()
+    // Green channel dominates page 2
+    assert rendered.rgba[1u64] > 150u8
+}

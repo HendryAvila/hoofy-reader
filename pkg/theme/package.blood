@@ -1,0 +1,12 @@
+/// Atelier Editorial multi-theme engine, user TOML themes, and live Omarchy OS sync.
+Package {
+    name: "hoofy.theme"
+    src: "src"
+    caps: [.Env, .Fs]
+    test_caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "hoofy.core" }
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "color", source: .Blood }
+    ]
+}

@@ -1,0 +1,213 @@
+/// Unified document models for fixed-page (PDF/Manga) and reflowable (EPUB/MOBI) engines.
+namespace hoofy.doc
+
+@derive(Eq, Show)
+pub enum DocError {
+    Io { msg: str },
+    Unsupported { msg: str },
+    Malformed { msg: str },
+    PageOutOfBounds { page: u32, total: u32 },
+}
+
+/// Table of contents entry across PDF outlines, EPUB/MOBI chapters, or Manga folders.
+@derive(Eq, std.Json)
+pub struct TocEntry {
+    pub title: str
+    pub page_index: u32
+    pub level: u8 = 0u8
+    pub location_label: str = ""
+}
+
+/// Selectable text run on a fixed PDF page with normalized [0..1] highlight rectangle.
+@derive(Eq, std.Json)
+pub struct TextQuad {
+    pub start_char: u32
+    pub end_char: u32
+    pub rect: hoofy.core.NormRect
+    pub text: str
+}
+
+/// Rasterized RGBA8 page returned by PDF or Manga engines (ready for `Window.upload_image`).
+pub struct RenderedPage {
+    pub page_index: u32
+    pub width: u32
+    pub height: u32
+    pub rgba: Vec<u8>
+    pub text_quads: Vec<TextQuad> = []
+}
+
+/// Structural block kinds emitted by the shared EPUB/MOBI reflow engine.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum ReflowBlockKind {
+    Heading { level: u8 },
+    Paragraph,
+    Blockquote,
+    ListItem,
+    Code,
+    Separator,
+    Image,
+}
+
+/// One reflowable text block with a stable `block_index` used by `Anchor.ReflowRange`.
+@derive(Eq, std.Json)
+pub struct ReflowBlock {
+    pub block_index: u32
+    pub kind: ReflowBlockKind
+    pub text: str
+}
+
+/// One spine chapter in an EPUB or MOBI book.
+@derive(Eq, std.Json)
+pub struct ReflowChapter {
+    pub spine_index: u32
+    pub title: str
+    pub blocks: Vec<ReflowBlock>
+}
+
+/// Metadata summary returned immediately upon opening any document.
+@derive(Eq, std.Json)
+pub struct DocumentMeta {
+    pub title: str
+    pub author: str
+    pub format: hoofy.core.Format
+    pub total_units: u32
+    pub toc: Vec<TocEntry> = []
+}
+
+/// Which page indices are visible on the left and right slots in single or spread mode.
+@derive(Copy, Eq, Show)
+pub struct SpreadPair {
+    pub left: Option<u32>
+    pub right: Option<u32>
+}
+
+/// Compute visual left/right page slots respecting Single vs Spread, RTL vs LTR, and cover page.
+pub fn compute_spread_pair(
+    current: u32,
+    total: u32,
+    mode: hoofy.core.LayoutMode,
+    dir: hoofy.core.ReadingDirection,
+    cover_single: bool,
+) -> SpreadPair {
+    if total == 0u32 {
+        return SpreadPair { left: .None, right: .None }
+    }
+    let cur = if current >= total { total - 1u32 } else { current }
+    if mode != .Spread {
+        return SpreadPair { left: .Some(cur), right: .None }
+    }
+    if cover_single && cur == 0u32 {
+        return SpreadPair { left: .Some(0u32), right: .None }
+    }
+
+    // Align spread start index
+    let first = if cover_single {
+        if (cur & 1u32) == 1u32 { cur } else { cur - 1u32 }
+    } else {
+        if (cur & 1u32) == 0u32 { cur } else { cur - 1u32 }
+    }
+    let second_opt: Option<u32> = if first + 1u32 < total { .Some(first + 1u32) } else { .None }
+
+    match dir {
+        .Ltr => SpreadPair { left: .Some(first), right: second_opt }
+        .Rtl => {
+            match second_opt {
+                .Some(s) => SpreadPair { left: .Some(s), right: .Some(first) }
+                .None => SpreadPair { left: .Some(first), right: .None }
+            }
+        }
+    }
+}
+
+/// Natural alphanumeric string ordering (`p2.png` < `p10.png`), case-insensitive on ASCII letters.
+pub fn natural_cmp(a: str, b: str) -> std.Ordering {
+    let i: u64 = 0u64
+    let j: u64 = 0u64
+    let na = a.len()
+    let nb = b.len()
+
+    while i < na && j < nb {
+        let ca = a.byte(i)
+        let cb = b.byte(j)
+        if is_digit(ca) && is_digit(cb) {
+            // Skip leading zeros while tracking run lengths
+            let za = i
+            while i < na && a.byte(i) == 48u8 { i += 1u64 }
+            let zb = j
+            while j < nb && b.byte(j) == 48u8 { j += 1u64 }
+
+            let da_start = i
+            while i < na && is_digit(a.byte(i)) { i += 1u64 }
+            let db_start = j
+            while j < nb && is_digit(b.byte(j)) { j += 1u64 }
+
+            let len_a = i - da_start
+            let len_b = j - db_start
+            if len_a != len_b {
+                return if len_a < len_b { .Less } else { .Greater }
+            }
+            let k: u64 = 0u64
+            while k < len_a {
+                let va = a.byte(da_start + k)
+                let vb = b.byte(db_start + k)
+                if va != vb {
+                    return if va < vb { .Less } else { .Greater }
+                }
+                k += 1u64
+            }
+            // Tie-break on leading zero count
+            let lead_a = da_start - za
+            let lead_b = db_start - zb
+            if lead_a != lead_b {
+                return if lead_a < lead_b { .Less } else { .Greater }
+            }
+        } else {
+            let la = fold_ascii_lower(ca)
+            let lb = fold_ascii_lower(cb)
+            if la != lb {
+                return if la < lb { .Less } else { .Greater }
+            }
+            i += 1u64
+            j += 1u64
+        }
+    }
+    if i < na { .Greater } else if j < nb { .Less } else { .Equal }
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+priv fn fold_ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// Extract the filename stem from a path as a fallback document title.
+pub fn title_from_path(path: str) -> str {
+    let clean = path.trim()
+    let last_slash: u64 = 0u64
+    let found_slash = false
+    for i in 0..clean.len() {
+        let b = clean.byte(i)
+        if b == 47u8 || b == 92u8 {
+            last_slash = i
+            found_slash = true
+        }
+    }
+    let name = if found_slash && last_slash + 1u64 < clean.len() {
+        clean[(last_slash + 1u64)..clean.len()].clone()
+    } else {
+        clean.clone()
+    }
+    // Strip last extension dot
+    let dot: u64 = 0u64
+    let found_dot = false
+    for i in 0..name.len() {
+        if name.byte(i) == 46u8 {
+            dot = i
+            found_dot = true
+        }
+    }
+    let stem = if found_dot && dot > 0u64 { name[0u64..dot].clone() } else { name }
+    stem.replace("_", " ").replace("-", " ")
+}
