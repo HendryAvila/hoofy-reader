@@ -235,6 +235,13 @@ pub fn draw_app(s: AppState, mut v: ui.View<AppMsg>) {
         v.key(ui.KeyIn.Char { ch: 98u32 }, ui.Mods { cmd: true }, .ToggleBookmark)
         v.key(ui.KeyIn.Char { ch: 122u32 }, ui.Mods { cmd: true, shift: true }, .ToggleZen)
         let typing_field = s.composing_side_note || s.editing_note_id.is_some() || s.book_search_open
+        if s.modal == .None && !typing_field {
+            v.key(ui.KeyIn.Char { ch: 103u32 }, ui.Mods { cmd: true }, .OpenGoToPageModal)
+            if s.view == .Reader {
+                v.key(ui.KeyIn.Left, ui.Mods { opt: true }, .NavBack)
+                v.key(ui.KeyIn.Right, ui.Mods { opt: true }, .NavForward)
+            }
+        }
         if s.modal == .None && s.view == .Reader && !typing_field && is_fixed_format {
             v.key(ui.KeyIn.Left, ui.Mods {}, .PrevPage)
             v.key(ui.KeyIn.Right, ui.Mods {}, .NextPage)
@@ -405,15 +412,34 @@ priv fn draw_masthead(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<A
     let export_btn = make_accent_btn_style_s(mut v, s, t.clone())
     let fmt_badge = make_badge_style_s(mut v, s, t.clone(), true)
     let loc_badge = make_badge_style_s(mut v, s, t.clone(), false)
+    let ghost_tts = make_ghost_btn_style_s(mut v, s, t.clone(), s.tts_speaking)
+    let nav_lib = hoofy.core.tr(s.ui_lang, "nav.library")
+    let nav_open = hoofy.core.tr(s.ui_lang, "action.open_book")
+    let nav_toc = hoofy.core.tr(s.ui_lang, if s.ui_lang == .En { "Contents" } else { "Índice" })
+    let nav_settings = hoofy.core.tr(s.ui_lang, "nav.settings")
+    let nav_export = hoofy.core.tr(s.ui_lang, "nav.export")
+    let nav_notes = hoofy.core.tr(s.ui_lang, "nav.notes")
+    let nav_zen = hoofy.core.tr(s.ui_lang, "reader.zen_mode")
+    let nav_search = hoofy.core.tr(s.ui_lang, "nav.search")
+    let nav_global_search = hoofy.core.tr(s.ui_lang, "nav.global_search")
+    let nav_stats = hoofy.core.tr(s.ui_lang, "nav.statistics")
+    let nav_review = hoofy.core.tr(s.ui_lang, "nav.review")
+    let nav_sync = hoofy.core.tr(s.ui_lang, "nav.sync")
+    let nav_digest = hoofy.core.tr(s.ui_lang, "nav.digest")
+    let tts_lbl = if s.tts_speaking {
+        "⏹ ${hoofy.core.tr(s.ui_lang, if s.ui_lang == .En { "Stop" } else { "Detener" })}"
+    } else {
+        "🔊 ${hoofy.core.tr(s.ui_lang, if s.ui_lang == .En { "Read" } else { "Leer" })}"
+    }
 
     v.col("masthead_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.row("masthead", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0, style: bar_st }) { mut v =>
             v.row("left_nav", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
-                v.button_styled("btn_lib", "Biblioteca", ghost_lib, .ShowLibrary)
+                v.button_styled("btn_lib", nav_lib, ghost_lib, .ShowLibrary)
                 if s.view == .Reader {
-                    v.button_styled("btn_toc", "Índice", ghost_toc, .ToggleLeftToc)
+                    v.button_styled("btn_toc", nav_toc, ghost_toc, .ToggleLeftToc)
                 }
-                v.button_styled("btn_open", "+ Abrir", ghost_plain, .OpenFileDialog)
+                v.button_styled("btn_open", nav_open, ghost_plain, .OpenFileDialog)
             }
 
             v.row("center_title", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 9.0 }) { mut v =>
@@ -422,31 +448,38 @@ priv fn draw_masthead(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<A
                     v.text("lib_cnt", "${s.books.len()} libros", loc_badge)
                 } else if s.active_book is .Some(b) {
                     v.text("fmt_pill", b.format.display_label(), fmt_badge)
-                    v.text("book_title", truncate_label(b.title, 36u64), title_st)
+                    v.text("book_title", truncate_label(b.title, 30u64), title_st)
                     let eta_m = estimate_current_book_eta_mins(s)
                     let meta_pill = match b.format {
                         .Pdf | .Manga => "Pág. ${s.current_page + 1u32}/${s.total_pages} · ~${eta_m}m"
                         .Epub | .Mobi => "${s.total_pages} secs. · ~${eta_m}m"
                     }
-                    v.text("loc_pill", meta_pill, loc_badge)
+                    v.button_styled("loc_pill", meta_pill, loc_badge, .OpenGoToPageModal)
                 }
             }
 
             v.row("right_nav", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { mut v =>
                 if s.view == .Library {
-                    v.button_styled("btn_gsearch", "Buscar", ghost_plain, .OpenGlobalSearch)
-                    v.button_styled("btn_stats", "Estadísticas", ghost_plain, .OpenStatsModal)
-                    v.button_styled("btn_rev", "Repasar (${s.review_due.len()})", ghost_plain, .OpenReviewModal)
-                    v.button_styled("btn_sync", "Sync", ghost_plain, .OpenSyncModal)
-                    v.button_styled("btn_cfg", "Config", ghost_cfg, .OpenSettings { tab: .Appearance })
+                    v.button_styled("btn_gsearch", nav_global_search, ghost_plain, .OpenGlobalSearch)
+                    v.button_styled("btn_stats", nav_stats, ghost_plain, .OpenStatsModal)
+                    v.button_styled("btn_rev", "${nav_review} (${s.review_due.len()})", ghost_plain, .OpenReviewModal)
+                    v.button_styled("btn_sync", nav_sync, ghost_plain, .OpenSyncModal)
+                    v.button_styled("btn_cfg", nav_settings, ghost_cfg, .OpenSettings { tab: .Appearance })
                 } else {
-                    v.button_styled("btn_find", "Buscar", ghost_search, .ToggleBookSearch)
-                    v.button_styled("btn_digest", "Resumen", ghost_digest, .ToggleDigestMode)
-                    v.button_styled("btn_cfg", "Config", ghost_cfg, .OpenSettings { tab: .Appearance })
+                    if !s.nav_back_stack.is_empty() {
+                        v.button_styled("btn_nav_back", "←", ghost_plain, .NavBack)
+                    }
+                    if !s.nav_forward_stack.is_empty() {
+                        v.button_styled("btn_nav_fwd", "→", ghost_plain, .NavForward)
+                    }
+                    v.button_styled("btn_tts", tts_lbl, ghost_tts, .ToggleTtsReadAloud)
+                    v.button_styled("btn_find", nav_search, ghost_search, .ToggleBookSearch)
+                    v.button_styled("btn_digest", nav_digest, ghost_digest, .ToggleDigestMode)
+                    v.button_styled("btn_cfg", nav_settings, ghost_cfg, .OpenSettings { tab: .Appearance })
                     v.button_styled("btn_bm", "★", ghost_plain, .ToggleBookmark)
-                    v.button_styled("btn_zen", "Zen", ghost_zen, .ToggleZen)
-                    v.button_styled("btn_notes", "Notas (${s.notes.len()})", notes_btn, .ToggleRightNotes)
-                    v.button_styled("btn_export", "Exportar", export_btn, .OpenExportModal)
+                    v.button_styled("btn_zen", nav_zen, ghost_zen, .ToggleZen)
+                    v.button_styled("btn_notes", "${nav_notes} (${s.notes.len()})", notes_btn, .ToggleRightNotes)
+                    v.button_styled("btn_export", nav_export, export_btn, .OpenExportModal)
                 }
             }
         }
