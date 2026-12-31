@@ -477,6 +477,23 @@ priv fn draw_settings_appearance(s: AppState, t: hoofy.theme.AtelierTheme, mut v
     let badge = make_badge_style_s(mut v, s, t.clone(), true)
 
     v.col("app_sec", ui.Box { w: .Fill, h: .Hug, gap: 18.0 }) { mut v =>
+        // 0. Language Switcher (ES / EN)
+        v.col("lang_card", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: box_st }) { mut v =>
+            v.row("lang_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+                v.col("lang_l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("lang_k", "IDIOMA / LANGUAGE", kicker_st)
+                    v.text("lang_t", "Idioma / Language", sec_h_st)
+                    v.text("lang_d", "Cambia el idioma de la interfaz y de las cabeceras de Configuración.", sub_st)
+                }
+                v.row("lang_b", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                    let es_st = make_btn_style_s(mut v, s, t.clone(), s.ui_lang == .Es)
+                    let en_st = make_btn_style_s(mut v, s, t.clone(), s.ui_lang == .En)
+                    v.button_styled("lang_es", "Español", es_st, .SetUiLang { lang: .Es })
+                    v.button_styled("lang_en", "English", en_st, .SetUiLang { lang: .En })
+                }
+            }
+        }
+
         // 1. Themes Gallery Header
         v.row("th_hdr", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
             v.col("th_ht", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
@@ -1081,6 +1098,15 @@ priv fn draw_settings_reading(s: AppState, t: hoofy.theme.AtelierTheme, mut v: u
                 }
                 v.button_styled("sr_fit", if s.pdf_fit_mode == .FitPage { "Página completa" } else { "Ajustar al ancho" }, plain_btn, .TogglePdfFitMode)
             }
+            draw_h_rule("rd_r5", t.clone(), mut v)
+
+            v.row("r_pdrag", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+                v.col("rpd_l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("rpd_t", "PDF: modo de arrastre por defecto", title_st)
+                    v.text("rpd_d", "Elige si arrastrar sobre una página PDF selecciona texto o recorta una región visual.", desc_st)
+                }
+                v.button_styled("sr_pdrag", if s.pdf_select_text_mode { "Selección de texto" } else { "Recorte visual" }, plain_btn, .TogglePdfSelectMode)
+            }
         }
 
         v.col("rd_c2", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
@@ -1103,6 +1129,18 @@ priv fn draw_settings_reading(s: AppState, t: hoofy.theme.AtelierTheme, mut v: u
                     v.text("rocr_d", "Idioma usado al extraer texto de recortes visuales en PDF y Manga.", desc_st)
                 }
                 v.button_styled("sr_ocr", "Idioma: ${s.ocr_lang.label()}", plain_btn, .CycleOcrLang)
+            }
+        }
+
+        v.col("rd_c3", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+            v.row("r_tts", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 12.0 }) { mut v =>
+                v.col("rtts_l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.text("rtts_t", "Motor TTS offline detectado", title_st)
+                    v.text("rtts_d", "Motor de voz local usado por «Leer en voz alta» sin conexión.", desc_st)
+                }
+                let eng_lbl = if s.tts_engine.trim().is_empty() { "No detectado" } else { s.tts_engine.clone() }
+                let eng_st = make_badge_style_s(mut v, s, t.clone(), !s.tts_engine.trim().is_empty())
+                v.text("sr_tts_val", truncate_label(eng_lbl, 32u64), eng_st)
             }
         }
     }
@@ -1166,6 +1204,36 @@ priv fn draw_settings_sync(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
             v.row("sl_b", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                 v.button_styled("st_ls_save", "Guardar carpeta", plain_btn, .SaveLocalSyncDir)
                 v.button_styled("st_ls_sync", "Fusionar y sincronizar LWW", acc_btn, .SyncLocalNow)
+                v.button_styled("st_ls_sync_all", "Sincronizar toda la biblioteca (LWW)", acc_btn, .SyncAllLocalNow)
+            }
+        }
+
+        v.col("sy_watch", ui.Box { w: .Fill, h: .Hug, gap: 9.0, style: card_st }) { mut v =>
+            v.text("st_wf_t", "Carpeta vigilada de biblioteca (Watch Folder)", title_st)
+            v.text("st_wf_d", "Importa automáticamente libros nuevos al escanear la carpeta vigilada.", desc_st)
+            v.field(
+                "st_wf_in",
+                "/ruta/a/mi/biblioteca",
+                s.watch_folder_dir,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
+            ) { move val => AppMsg.SetWatchFolderInput { value: move val } }
+            v.row("st_wf_b", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.button_styled("st_wf_save", "Guardar", plain_btn, .SaveWatchFolder)
+                v.button_styled("st_wf_scan", "Escanear ahora", plain_btn, .ScanWatchFolderNow)
+            }
+        }
+
+        v.col("sy_anki", ui.Box { w: .Fill, h: .Hug, gap: 9.0, style: card_st }) { mut v =>
+            v.text("st_ak_t", "AnkiConnect URL", title_st)
+            v.text("st_ak_d", "URL local del servidor AnkiConnect para enviar tarjetas SM-2 directamente a Anki.", desc_st)
+            v.field(
+                "st_ak_in",
+                "http://127.0.0.1:8765",
+                s.ankiconnect_url,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
+            ) { move val => AppMsg.SetAnkiConnectUrl { value: move val } }
+            v.row("st_ak_b", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.button_styled("st_ak_push", "Probar / Enviar tarjetas", acc_btn, .DoPushAnkiConnect)
             }
         }
     }
@@ -1230,11 +1298,18 @@ pub fn draw_settings_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
     })
     let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
+    let lang = s.ui_lang
+    let lbl_settings = hoofy.core.tr(lang, "settings.title")
+    let lbl_themes = hoofy.core.tr(lang, "nav.themes")
+    let lbl_theme = hoofy.core.tr(lang, "settings.theme")
+    let lbl_typo = hoofy.core.tr(lang, "settings.typography")
+    let lbl_reader = hoofy.core.tr(lang, "nav.reader")
+    let lbl_sync = hoofy.core.tr(lang, "nav.sync")
     let tab_title = match s.settings_tab {
-        .Appearance => "Apariencia y Tipografía"
-        .ThemeEditor => "Estudio de Temas · Crear y Modificar"
-        .Reading => "Lectura y Formatos"
-        .Sync => "Sincronización"
+        .Appearance => "${lbl_theme} · ${lbl_typo}"
+        .ThemeEditor => "${lbl_themes} · Editor"
+        .Reading => if lang == .En { "${lbl_reader} & Formats" } else { "${lbl_reader} y Formatos" }
+        .Sync => lbl_sync
     }
 
     v.col("cfg_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
@@ -1243,7 +1318,7 @@ pub fn draw_settings_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
             v.col("cfg_side", ui.Box { w: .Fixed { pt: 214.0 }, h: .Fill, justify: .SpaceBetween, style: sidebar_st }) { mut v =>
                 v.col("cfg_side_top", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
                     v.col("cfg_brand", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                        v.text("cb_t", "Configuración", h_st)
+                        v.text("cb_t", lbl_settings, h_st)
                         v.text("cb_s", "ATELIER EDITORIAL", sub_st)
                     }
                     draw_h_rule("cfg_s_rule", t.clone(), mut v)
@@ -1252,10 +1327,10 @@ pub fn draw_settings_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
                         let s_ed = if s.settings_tab == .ThemeEditor { nav_active_st } else { nav_idle_st }
                         let s_rd = if s.settings_tab == .Reading { nav_active_st } else { nav_idle_st }
                         let s_sy = if s.settings_tab == .Sync { nav_active_st } else { nav_idle_st }
-                        v.button_box("nav_app", "Apariencia y fuentes", .Fill, .Hug, s_app, .SetSettingsTab { tab: .Appearance })
-                        v.button_box("nav_ed", "Editor de tema", .Fill, .Hug, s_ed, .SetSettingsTab { tab: .ThemeEditor })
-                        v.button_box("nav_rd", "Lectura y formatos", .Fill, .Hug, s_rd, .SetSettingsTab { tab: .Reading })
-                        v.button_box("nav_sy", "Sincronización", .Fill, .Hug, s_sy, .SetSettingsTab { tab: .Sync })
+                        v.button_box("nav_app", "${lbl_themes} · ${lbl_typo}", .Fill, .Hug, s_app, .SetSettingsTab { tab: .Appearance })
+                        v.button_box("nav_ed", "${lbl_themes} · Editor", .Fill, .Hug, s_ed, .SetSettingsTab { tab: .ThemeEditor })
+                        v.button_box("nav_rd", lbl_reader, .Fill, .Hug, s_rd, .SetSettingsTab { tab: .Reading })
+                        v.button_box("nav_sy", lbl_sync, .Fill, .Hug, s_sy, .SetSettingsTab { tab: .Sync })
                     }
                 }
 
