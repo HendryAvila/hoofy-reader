@@ -12,19 +12,101 @@ pub struct SearchHit {
     pub snippet: str
 }
 
-priv fn ascii_lower_byte(b: u8) -> u8 {
-    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
-}
-
 priv fn is_utf8_continuation(b: u8) -> bool {
     (b & 0xC0u8) == 0x80u8
 }
 
-/// Find the next byte offset at or after `from` where `needle_lower` matches `haystack`
-/// using ASCII case-insensitive comparison. Returns `None` if not found.
-priv fn find_ci_ascii(haystack: str, needle_lower: str, from: u64) -> Option<u64> {
-    let hlen = haystack.len()
-    let nlen = needle_lower.len()
+priv fn search_utf8_char_len(b: u8) -> u64 {
+    if b < 0x80u8 { return 1u64 }
+    if (b & 0xE0u8) == 0xC0u8 { return 2u64 }
+    if (b & 0xF0u8) == 0xE0u8 { return 3u64 }
+    if (b & 0xF8u8) == 0xF0u8 { return 4u64 }
+    1u64
+}
+
+priv fn search_decode_cp(s: str, pos: u64, clen: u64) -> u32 {
+    let b0 = s.byte(pos)
+    if clen == 1u64 { return b0.to_u32() }
+    if clen == 2u64 {
+        return (((b0 & 0x1Fu8).to_u32()) << 6u32) | ((s.byte(pos + 1u64) & 0x3Fu8).to_u32())
+    }
+    if clen == 3u64 {
+        return (((b0 & 0x0Fu8).to_u32()) << 12u32)
+            | (((s.byte(pos + 1u64) & 0x3Fu8).to_u32()) << 6u32)
+            | ((s.byte(pos + 2u64) & 0x3Fu8).to_u32())
+    }
+    (((b0 & 0x07u8).to_u32()) << 18u32)
+        | (((s.byte(pos + 1u64) & 0x3Fu8).to_u32()) << 12u32)
+        | (((s.byte(pos + 2u64) & 0x3Fu8).to_u32()) << 6u32)
+        | ((s.byte(pos + 3u64) & 0x3Fu8).to_u32())
+}
+
+priv fn search_fold_latin_cp(cp: u32) -> Option<u8> {
+    if cp == 0xE1u32 || cp == 0xE0u32 || cp == 0xE4u32 || cp == 0xE2u32 || cp == 0xE3u32
+        || cp == 0xC1u32 || cp == 0xC0u32 || cp == 0xC4u32 || cp == 0xC2u32 || cp == 0xC3u32 {
+        return .Some(97u8)
+    }
+    if cp == 0xE9u32 || cp == 0xE8u32 || cp == 0xEBu32 || cp == 0xEAu32
+        || cp == 0xC9u32 || cp == 0xC8u32 || cp == 0xCBu32 || cp == 0xCAu32 {
+        return .Some(101u8)
+    }
+    if cp == 0xEDu32 || cp == 0xECu32 || cp == 0xEFu32 || cp == 0xEEu32
+        || cp == 0xCDu32 || cp == 0xCCu32 || cp == 0xCFu32 || cp == 0xCEu32 {
+        return .Some(105u8)
+    }
+    if cp == 0xF3u32 || cp == 0xF2u32 || cp == 0xF6u32 || cp == 0xF4u32 || cp == 0xF5u32
+        || cp == 0xD3u32 || cp == 0xD2u32 || cp == 0xD6u32 || cp == 0xD4u32 || cp == 0xD5u32 {
+        return .Some(111u8)
+    }
+    if cp == 0xFAu32 || cp == 0xF9u32 || cp == 0xFCu32 || cp == 0xFBu32
+        || cp == 0xDAu32 || cp == 0xD9u32 || cp == 0xDCu32 || cp == 0xDBu32 {
+        return .Some(117u8)
+    }
+    if cp == 0xF1u32 || cp == 0xD1u32 { return .Some(110u8) }
+    if cp == 0xE7u32 || cp == 0xC7u32 { return .Some(99u8) }
+    .None
+}
+
+/// Fold text to lowercase ASCII bytes while recording the original UTF-8 start/end offsets.
+priv fn search_fold_text(s: str) -> (Vec<u8>, Vec<u64>, Vec<u64>) {
+    let bytes: Vec<u8> = Vec.with_capacity(s.len())
+    let starts: Vec<u64> = Vec.with_capacity(s.len())
+    let ends: Vec<u64> = Vec.with_capacity(s.len())
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        let b = s.byte(i)
+        let clen = std.num.min<u64>(search_utf8_char_len(b), n - i)
+        if b < 0x80u8 {
+            let lower = if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+            bytes.push(lower)
+            starts.push(i)
+            ends.push(i + 1u64)
+        } else {
+            let cp = search_decode_cp(s, i, clen)
+            if search_fold_latin_cp(cp) is .Some(asc) {
+                bytes.push(asc)
+                starts.push(i)
+                ends.push(i + clen)
+            } else {
+                let k: u64 = 0u64
+                while k < clen {
+                    bytes.push(s.byte(i + k))
+                    starts.push(i + k)
+                    ends.push(i + k + 1u64)
+                    k += 1u64
+                }
+            }
+        }
+        i += clen
+    }
+    (bytes, starts, ends)
+}
+
+/// Find the next byte offset at or after `from` where folded `needle` matches folded `hay`.
+priv fn search_find_folded(hay: [u8], needle: [u8], from: u64) -> Option<u64> {
+    let hlen = hay.len()
+    let nlen = needle.len()
     if nlen == 0u64 || from + nlen > hlen {
         return .None
     }
@@ -34,7 +116,7 @@ priv fn find_ci_ascii(haystack: str, needle_lower: str, from: u64) -> Option<u64
         let j: u64 = 0u64
         let matched = true
         while j < nlen {
-            if ascii_lower_byte(haystack.byte(i + j)) != needle_lower.byte(j) {
+            if hay[i + j] != needle[j] {
                 matched = false
                 break
             }
@@ -89,35 +171,42 @@ priv fn build_snippet(text: str, match_start: u64, match_len: u64, radius: u64) 
     "${prefix}${body}${suffix}"
 }
 
-/// Case-insensitive ASCII search across all non-Image blocks of reflowable chapters.
-/// Builds UTF-8 safe context snippets (±48 bytes around each match with `…` truncation).
-/// Returns an empty vector for blank queries or when `max_hits == 0`.
+/// Case- and accent-insensitive search across all non-Image blocks of reflowable chapters.
+/// Uses exact UTF-8 byte offsets into the original text for `match_byte`, `match_len`, and snippets.
 pub fn search_reflow_chapters(chapters: [ReflowChapter], query: str, max_hits: u64) -> Vec<SearchHit> {
     let hits: Vec<SearchHit> = []
     let trimmed = query.trim()
     if trimmed.is_empty() || max_hits == 0u64 {
         return hits
     }
-    let needle = hoofy.core.to_ascii_lower(trimmed)
+    let (needle, _ns, _ne) = search_fold_text(trimmed)
     let nlen = needle.len()
-    let nlen_u32 = nlen.to_u32()
+    if nlen == 0u64 {
+        return hits
+    }
+    let nview = needle.view_of()
 
     for ch in chapters {
         for blk in ch.blocks {
             if blk.kind == .Image {
                 continue
             }
+            let (hay, starts, ends) = search_fold_text(blk.text)
+            let hview = hay.view_of()
             let pos: u64 = 0u64
             while hits.len() < max_hits {
-                match find_ci_ascii(blk.text, needle, pos) {
+                match search_find_folded(hview, nview, pos) {
                     .Some(m) => {
+                        let orig_start = starts[m]
+                        let orig_end = ends[m + nlen - 1u64]
+                        let orig_len = orig_end - orig_start
                         hits.push(SearchHit {
                             spine_index: ch.spine_index
                             block_index: blk.block_index
-                            match_byte: m.to_u32()
-                            match_len: nlen_u32
+                            match_byte: orig_start.to_u32()
+                            match_len: orig_len.to_u32()
                             chapter_title: ch.title.clone()
-                            snippet: build_snippet(blk.text, m, nlen, 48u64)
+                            snippet: build_snippet(blk.text, orig_start, orig_len, 48u64)
                         })
                         pos = m + nlen
                     }
@@ -132,31 +221,39 @@ pub fn search_reflow_chapters(chapters: [ReflowChapter], query: str, max_hits: u
     hits
 }
 
-/// Case-insensitive ASCII search over a PDF page's `TextQuad` runs.
+/// Case- and accent-insensitive search over a PDF page's `TextQuad` runs.
 pub fn search_text_quads(page_index: u32, quads: [TextQuad], query: str) -> Vec<SearchHit> {
     let hits: Vec<SearchHit> = []
     let trimmed = query.trim()
     if trimmed.is_empty() {
         return hits
     }
-    let needle = hoofy.core.to_ascii_lower(trimmed)
+    let (needle, _ns, _ne) = search_fold_text(trimmed)
     let nlen = needle.len()
-    let nlen_u32 = nlen.to_u32()
+    if nlen == 0u64 {
+        return hits
+    }
+    let nview = needle.view_of()
     let page_label = hoofy.core.format_page_location(page_index, 0u32)
 
     let qi: u64 = 0u64
     for q in quads {
+        let (hay, starts, ends) = search_fold_text(q.text)
+        let hview = hay.view_of()
         let pos: u64 = 0u64
         while true {
-            match find_ci_ascii(q.text, needle, pos) {
+            match search_find_folded(hview, nview, pos) {
                 .Some(m) => {
+                    let orig_start = starts[m]
+                    let orig_end = ends[m + nlen - 1u64]
+                    let orig_len = orig_end - orig_start
                     hits.push(SearchHit {
                         spine_index: page_index
                         block_index: qi.to_u32()
-                        match_byte: m.to_u32()
-                        match_len: nlen_u32
+                        match_byte: orig_start.to_u32()
+                        match_len: orig_len.to_u32()
                         chapter_title: page_label.clone()
-                        snippet: build_snippet(q.text, m, nlen, 48u64)
+                        snippet: build_snippet(q.text, orig_start, orig_len, 48u64)
                     })
                     pos = m + nlen
                 }

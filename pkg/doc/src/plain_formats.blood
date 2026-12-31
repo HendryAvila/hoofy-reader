@@ -1,0 +1,702 @@
+/// Lightweight reflowable text formats: Markdown, plain text, standalone HTML, and FB2.
+namespace hoofy.doc
+
+priv fn pf_title_or_default(title: str) -> str {
+    let clean = title.trim()
+    if clean.is_empty() { "Sin título".clone() } else { clean.clone() }
+}
+
+priv fn pf_push_block(mut blocks: Vec<ReflowBlock>, kind: ReflowBlockKind, text: str) {
+    let clean = text.trim()
+    if clean.is_empty() { return }
+    let idx = blocks.len().to_u32()
+    blocks.push(ReflowBlock { block_index: idx, kind, text: clean.clone() })
+}
+
+priv fn pf_collapse_ws(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let prev_space = true
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if ws {
+            if !prev_space {
+                out.push_byte(32u8)
+                prev_space = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    let s = out.to_str() catch { std.Malformed { .. } => "" }
+    s.trim().clone()
+}
+
+priv fn pf_chapters_from_heading_blocks(
+    blocks: Vec<ReflowBlock>,
+    fallback_title: str,
+) -> (Vec<ReflowChapter>, Vec<TocEntry>) {
+    let min_level: u8 = 255u8
+    for b in blocks {
+        match b.kind {
+            .Heading { level } => {
+                if level < min_level { min_level = level }
+            }
+            _ => {}
+        }
+    }
+    let split_on: u8 = if min_level == 255u8 { 0u8 } else { min_level }
+    let chapters: Vec<ReflowChapter> = []
+    let toc: Vec<TocEntry> = []
+    let cur: Vec<ReflowBlock> = []
+    let cur_title = fallback_title.clone()
+
+    for b in blocks {
+        let heading_level: Option<u8> = match b.kind {
+            .Heading { level } => .Some(level)
+            _ => .None
+        }
+        if heading_level is .Some(lvl) {
+            if split_on > 0u8 && lvl == split_on {
+                if !cur.is_empty() {
+                    let idx = chapters.len().to_u32()
+                    chapters.push(ReflowChapter { spine_index: idx, title: cur_title.clone(), blocks: move cur })
+                    cur = []
+                }
+                cur_title = b.text.clone()
+            }
+        }
+        let bidx = cur.len().to_u32()
+        cur.push(ReflowBlock {
+            block_index: bidx
+            kind: b.kind
+            text: b.text.clone()
+            spans: b.spans.clone()
+            anchor_id: b.anchor_id.clone()
+        })
+        if heading_level is .Some(lvl) {
+            let page_index = chapters.len().to_u32()
+            let lvl_adj = if lvl > 1u8 { lvl - 1u8 } else { 0u8 }
+            let toc_level = std.num.min<u8>(lvl_adj, 3u8)
+            toc.push(TocEntry {
+                title: b.text.clone()
+                page_index
+                level: toc_level
+                location_label: "Cap. ${page_index + 1u32}"
+            })
+        }
+    }
+    if !cur.is_empty() {
+        let idx = chapters.len().to_u32()
+        chapters.push(ReflowChapter { spine_index: idx, title: cur_title, blocks: move cur })
+    }
+    if chapters.is_empty() {
+        chapters.push(ReflowChapter { spine_index: 0u32, title: fallback_title.clone(), blocks: [] })
+    }
+    (chapters, toc)
+}
+
+priv fn pf_flush_text_lines(
+    mut blocks: Vec<ReflowBlock>,
+    mut lines: Vec<str>,
+    sep: str,
+    kind: ReflowBlockKind,
+) {
+    if lines.is_empty() { return }
+    let joined = std.text.join(lines.clone(), sep)
+    lines.clear()
+    pf_push_block(mut blocks, kind, joined)
+}
+
+priv fn pf_markdown_heading(line: str) -> Option<(u8, str)> {
+    let c: u64 = 0u64
+    while c < 6u64 && c < line.len() && line.byte(c) == 35u8 { c += 1u64 }
+    if c == 0u64 { return .None }
+    if c < line.len() && line.byte(c) != 32u8 && line.byte(c) != 9u8 { return .None }
+    let text = line[c..line.len()].trim()
+    if text.is_empty() { return .None }
+    .Some((c.to_u8(), text.clone()))
+}
+
+priv fn pf_markdown_list_item(line: str) -> Option<str> {
+    let n = line.len()
+    if n >= 2u64 {
+        let b0 = line.byte(0u64)
+        if (b0 == 45u8 || b0 == 42u8 || b0 == 43u8)
+            && (line.byte(1u64) == 32u8 || line.byte(1u64) == 9u8) {
+            let t = line[2u64..n].trim()
+            if !t.is_empty() { return .Some(t.clone()) }
+        }
+    }
+    let d: u64 = 0u64
+    while d < n && line.byte(d) >= 48u8 && line.byte(d) <= 57u8 { d += 1u64 }
+    if d > 0u64 && d + 1u64 < n {
+        let sep = line.byte(d)
+        if (sep == 46u8 || sep == 41u8)
+            && (line.byte(d + 1u64) == 32u8 || line.byte(d + 1u64) == 9u8) {
+            let t = line[(d + 2u64)..n].trim()
+            if !t.is_empty() { return .Some(t.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn pf_markdown_hr(line: str) -> bool {
+    let s = line.trim()
+    if s.len() < 3u64 { return false }
+    let ch = s.byte(0u64)
+    if ch != 45u8 && ch != 42u8 && ch != 95u8 { return false }
+    let count: u64 = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == ch {
+            count += 1u64
+        } else if b == 32u8 || b == 9u8 {
+            continue
+        } else {
+            return false
+        }
+    }
+    count >= 3u64
+}
+
+priv fn pf_markdown_quote(line: str) -> Option<str> {
+    let s = line.trim_start()
+    if !s.starts_with(">") { return .None }
+    let rest = s[1u64..s.len()].clone()
+    let stripped = if rest.starts_with(" ") { rest[1u64..rest.len()].clone() } else { rest }
+    .Some(stripped.trim().clone())
+}
+
+priv fn pf_markdown_blocks(raw: str) -> Vec<ReflowBlock> {
+    let blocks: Vec<ReflowBlock> = []
+    let para: Vec<str> = []
+    let quote: Vec<str> = []
+    let code_lines: Vec<str> = []
+    let in_code = false
+
+    for raw_line in raw.split("\n") {
+        let line = raw_line.trim_end().clone()
+        let trimmed = line.trim().clone()
+        if in_code {
+            if trimmed.starts_with("```") {
+                let joined = std.text.join(code_lines.clone(), "\n")
+                code_lines.clear()
+                pf_push_block(mut blocks, .Code, joined)
+                in_code = false
+            } else {
+                code_lines.push(line.clone())
+            }
+            continue
+        }
+        if trimmed.starts_with("```") {
+            pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+            pf_flush_text_lines(mut blocks, mut quote, " ", .Blockquote)
+            code_lines.clear()
+            in_code = true
+            continue
+        }
+        if trimmed.is_empty() {
+            pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+            pf_flush_text_lines(mut blocks, mut quote, " ", .Blockquote)
+            continue
+        }
+        if pf_markdown_hr(trimmed) {
+            pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+            pf_flush_text_lines(mut blocks, mut quote, " ", .Blockquote)
+            pf_push_block(mut blocks, .Separator, "—")
+            continue
+        }
+        if pf_markdown_heading(trimmed) is .Some(h) {
+            pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+            pf_flush_text_lines(mut blocks, mut quote, " ", .Blockquote)
+            pf_push_block(mut blocks, .Heading { level: h.0 }, h.1)
+            continue
+        }
+        if pf_markdown_list_item(trimmed) is .Some(item) {
+            pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+            pf_flush_text_lines(mut blocks, mut quote, " ", .Blockquote)
+            pf_push_block(mut blocks, .ListItem, item)
+            continue
+        }
+        if pf_markdown_quote(line) is .Some(qline) {
+            pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+            let qt = qline.trim().clone()
+            if !qt.is_empty() { quote.push(qt) }
+            continue
+        }
+        pf_flush_text_lines(mut blocks, mut quote, " ", .Blockquote)
+        para.push(trimmed.clone())
+    }
+
+    if in_code {
+        let joined = std.text.join(code_lines.clone(), "\n")
+        pf_push_block(mut blocks, .Code, joined)
+    }
+    pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+    pf_flush_text_lines(mut blocks, mut quote, " ", .Blockquote)
+    blocks
+}
+
+/// Parse Markdown headings, fenced code, quotes, lists, rules, and paragraphs.
+pub fn open_markdown_text(title: str, raw: str) -> (DocumentMeta, Vec<ReflowChapter>) {
+    let doc_title = pf_title_or_default(title)
+    let blocks = pf_markdown_blocks(raw)
+    let (chapters, toc) = pf_chapters_from_heading_blocks(blocks, doc_title.clone())
+    let meta = DocumentMeta {
+        title: doc_title
+        author: "Autor desconocido"
+        format: .Epub
+        total_units: chapters.len().to_u32()
+        toc: toc.clone()
+    }
+    (meta, chapters)
+}
+
+priv fn pf_plain_is_heading(s: str) -> bool {
+    let lower = hoofy.core.to_ascii_lower(s.trim())
+    lower.starts_with("capítulo")
+        || lower.starts_with("capÍtulo")
+        || lower.starts_with("capitulo")
+        || lower.starts_with("chapter")
+}
+
+priv fn pf_plain_blocks(raw: str) -> Vec<ReflowBlock> {
+    let blocks: Vec<ReflowBlock> = []
+    let para: Vec<str> = []
+    for raw_line in raw.split("\n") {
+        let line = raw_line.trim_end().clone()
+        let trimmed = line.trim().clone()
+        if trimmed.is_empty() {
+            pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+            continue
+        }
+        if pf_plain_is_heading(trimmed.clone()) {
+            pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+            pf_push_block(mut blocks, .Heading { level: 1 }, trimmed)
+            continue
+        }
+        para.push(trimmed.clone())
+    }
+    pf_flush_text_lines(mut blocks, mut para, " ", .Paragraph)
+    blocks
+}
+
+priv fn pf_chunk_chapters(
+    base_chapters: Vec<ReflowChapter>,
+    base_toc: Vec<TocEntry>,
+    doc_title: str,
+) -> (Vec<ReflowChapter>, Vec<TocEntry>) {
+    let out: Vec<ReflowChapter> = []
+    let old_to_new: Vec<u32> = []
+    for ch in base_chapters {
+        let start_new = out.len().to_u32()
+        old_to_new.push(start_new)
+        let n = ch.blocks.len()
+        if n == 0u64 {
+            out.push(ReflowChapter { spine_index: start_new, title: ch.title.clone(), blocks: [] })
+            continue
+        }
+        let pos: u64 = 0u64
+        let part: u32 = 0u32
+        while pos < n {
+            let end = std.num.min<u64>(n, pos + 120u64)
+            let chunk: Vec<ReflowBlock> = []
+            let k = pos
+            while k < end {
+                let b = ch.blocks[k]
+                let bidx = chunk.len().to_u32()
+                chunk.push(ReflowBlock {
+                    block_index: bidx
+                    kind: b.kind
+                    text: b.text.clone()
+                    spans: b.spans.clone()
+                    anchor_id: b.anchor_id.clone()
+                })
+                k += 1u64
+            }
+            let title = if part == 0u32 { ch.title.clone() } else { "${ch.title} · Parte ${part + 1u32}" }
+            let new_idx = out.len().to_u32()
+            out.push(ReflowChapter { spine_index: new_idx, title, blocks: chunk })
+            pos = end
+            part += 1u32
+        }
+    }
+
+    let toc: Vec<TocEntry> = []
+    if base_toc.is_empty() {
+        for ch in out {
+            toc.push(TocEntry {
+                title: ch.title.clone()
+                page_index: ch.spine_index
+                level: 0u8
+                location_label: "Cap. ${ch.spine_index + 1u32}"
+            })
+        }
+    } else {
+        for e in base_toc {
+            let old = e.page_index.to_u64()
+            let mapped = if old < old_to_new.len() { old_to_new[old] } else { e.page_index }
+            toc.push(TocEntry {
+                title: e.title.clone()
+                page_index: mapped
+                level: e.level
+                location_label: e.location_label.clone()
+            })
+        }
+    }
+    if toc.is_empty() && !out.is_empty() {
+        for ch in out {
+            toc.push(TocEntry {
+                title: ch.title.clone()
+                page_index: ch.spine_index
+                level: 0u8
+                location_label: "Cap. ${ch.spine_index + 1u32}"
+            })
+        }
+    }
+    (out, toc)
+}
+
+/// Parse plain text into double-newline paragraphs, detecting chapter headings and chunking long files.
+pub fn open_plain_text(title: str, raw: str) -> (DocumentMeta, Vec<ReflowChapter>) {
+    let doc_title = pf_title_or_default(title)
+    let blocks = pf_plain_blocks(raw)
+    let (base_chapters, base_toc) = pf_chapters_from_heading_blocks(blocks, doc_title.clone())
+    let (chapters, toc) = pf_chunk_chapters(base_chapters, base_toc, doc_title.clone())
+    let meta = DocumentMeta {
+        title: doc_title
+        author: "Autor desconocido"
+        format: .Epub
+        total_units: chapters.len().to_u32()
+        toc: toc.clone()
+    }
+    (meta, chapters)
+}
+
+priv fn pf_extract_html_title(raw: str) -> Option<str> {
+    let lower = hoofy.core.to_ascii_lower(raw)
+    let start = try { lower.find_from("<title", 0u64)? } catch { NotFound {} => return .None }
+    let gt = try { lower.find_from(">", start + 6u64)? } catch { NotFound {} => return .None }
+    let close = try { lower.find_from("</title>", gt + 1u64)? } catch { NotFound {} => return .None }
+    let inner = raw[(gt + 1u64)..close].clone()
+    let decoded = hoofy.doc.decode_html_entities(inner)
+    let clean = pf_collapse_ws(decoded)
+    if clean.is_empty() { return .None }
+    .Some(clean)
+}
+
+/// Convert a standalone HTML article, using its `<title>` when present and splitting on headings.
+pub fn open_html_article(title: str, raw: str) -> (DocumentMeta, Vec<ReflowChapter>) {
+    let doc_title = pf_extract_html_title(raw) ?? pf_title_or_default(title)
+    let blocks = hoofy.doc.html_to_reflow_blocks(raw)
+    let (chapters, toc) = pf_chapters_from_heading_blocks(blocks, doc_title.clone())
+    let meta = DocumentMeta {
+        title: doc_title
+        author: "Autor desconocido"
+        format: .Epub
+        total_units: chapters.len().to_u32()
+        toc: toc.clone()
+    }
+    (meta, chapters)
+}
+
+priv fn pf_is_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn pf_xml_tag_local(raw: str) -> str {
+    let s = raw.trim()
+    if s.is_empty() { return "" }
+    let start = if s.starts_with("/") { 1u64 } else { 0u64 }
+    let end = start
+    while end < s.len() && !pf_is_ws(s.byte(end)) && s.byte(end) != 47u8 {
+        end += 1u64
+    }
+    let full = hoofy.core.to_ascii_lower(s[start..end].clone())
+    let colon = try { full.find(":")? } catch { NotFound {} => return full.clone() }
+    if colon + 1u64 < full.len() { full[(colon + 1u64)..full.len()].clone() } else { full.clone() }
+}
+
+priv fn pf_xml_element_inner(xml: str, tag_local: str) -> Option<str> {
+    let lower = hoofy.core.to_ascii_lower(xml)
+    let needle = hoofy.core.to_ascii_lower(tag_local)
+    let n = lower.len()
+    let i: u64 = 0u64
+    while i < n {
+        let lt = try { lower.find_from("<", i)? } catch { NotFound {} => return .None }
+        let gt = try { lower.find_from(">", lt + 1u64)? } catch { NotFound {} => return .None }
+        let raw_lower = lower[(lt + 1u64)..gt].trim()
+        if !raw_lower.starts_with("/") && !raw_lower.starts_with("!") && !raw_lower.starts_with("?") {
+            let name_end: u64 = 0u64
+            while name_end < raw_lower.len() && !pf_is_ws(raw_lower.byte(name_end)) && raw_lower.byte(name_end) != 47u8 {
+                name_end += 1u64
+            }
+            let full_name = raw_lower[0u64..name_end].clone()
+            let colon = try { full_name.find(":")? } catch { NotFound {} => full_name.len() }
+            let local = if colon < full_name.len() { full_name[(colon + 1u64)..full_name.len()].clone() } else { full_name.clone() }
+            if local == needle && !raw_lower.ends_with("/") {
+                let close_tag = "</${full_name}"
+                let close = try { lower.find_from(close_tag, gt + 1u64)? } catch { NotFound {} => return .None }
+                return .Some(xml[(gt + 1u64)..close].clone())
+            }
+        }
+        i = gt + 1u64
+    }
+    .None
+}
+
+priv fn pf_strip_markup(raw: str) -> str {
+    let stripped = std.bytes.Bytes.with_capacity(raw.len())
+    let in_tag = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == 60u8 {
+            in_tag = true
+        } else if b == 62u8 {
+            in_tag = false
+        } else if !in_tag {
+            stripped.push_byte(b)
+        }
+    }
+    let text = stripped.to_str() catch { std.Malformed { .. } => "" }
+    pf_collapse_ws(hoofy.doc.decode_html_entities(text))
+}
+
+priv fn pf_xml_first_text(xml: str, tag_local: str) -> Option<str> {
+    if pf_xml_element_inner(xml, tag_local) is .Some(inner) {
+        let text = pf_strip_markup(inner)
+        if !text.is_empty() { return .Some(text) }
+    }
+    .None
+}
+
+priv fn pf_fb2_flush_buf(
+    mut out: Vec<ReflowBlock>,
+    mut buf: std.bytes.Bytes,
+    kind: ReflowBlockKind,
+) {
+    if buf.len() == 0u64 { return }
+    let raw = buf.to_str() catch { std.Malformed { .. } => "" }
+    buf.clear()
+    let decoded = hoofy.doc.decode_html_entities(raw)
+    let text = pf_collapse_ws(decoded)
+    pf_push_block(mut out, kind, text)
+}
+
+priv fn pf_finish_fb2_chapter(
+    mut chapters: Vec<ReflowChapter>,
+    move cur_blocks: Vec<ReflowBlock>,
+    cur_title: str,
+    doc_title: str,
+) {
+    if cur_blocks.is_empty() { return }
+    let idx = chapters.len().to_u32()
+    let clean_title = cur_title.trim()
+    let title = if !clean_title.is_empty() {
+        clean_title.clone()
+    } else if idx == 0u32 {
+        doc_title.clone()
+    } else {
+        "Capítulo ${idx + 1u32}"
+    }
+    chapters.push(ReflowChapter { spine_index: idx, title, blocks: cur_blocks })
+}
+
+priv fn pf_fb2_parse_bodies(raw: str, doc_title: str) -> Vec<ReflowChapter> {
+    let lower = hoofy.core.to_ascii_lower(raw)
+    let body_start = try { lower.find_from("<body", 0u64)? } catch { NotFound {} => return [] }
+    let body_open_end = try { lower.find_from(">", body_start + 5u64)? } catch { NotFound {} => return [] }
+    let body_end = try { lower.find_from("</body>", body_open_end + 1u64)? } catch { NotFound {} => lower.len() }
+    let body = raw[(body_open_end + 1u64)..body_end].clone()
+
+    let chapters: Vec<ReflowChapter> = []
+    let cur_blocks: Vec<ReflowBlock> = []
+    let buf = std.bytes.Bytes.new()
+    let title_buf = std.bytes.Bytes.new()
+    let cur_title = ""
+    let cur_kind = ReflowBlockKind.Paragraph
+    let in_section = false
+    let in_title = false
+    let in_cite: u32 = 0u32
+
+    let i: u64 = 0u64
+    let n = body.len()
+    while i < n {
+        let b = body.byte(i)
+        if b == 60u8 {
+            let gt = i + 1u64
+            while gt < n && body.byte(gt) != 62u8 { gt += 1u64 }
+            if gt >= n { break }
+            let raw_tag = body[(i + 1u64)..gt].clone()
+            let trimmed = raw_tag.trim()
+            let closing = trimmed.starts_with("/")
+            let self_closing = trimmed.ends_with("/")
+            let local = pf_xml_tag_local(raw_tag)
+
+            if in_title {
+                if local == "title" && closing {
+                    let raw_title = title_buf.to_str() catch { std.Malformed { .. } => "" }
+                    title_buf.clear()
+                    in_title = false
+                    let decoded = hoofy.doc.decode_html_entities(raw_title)
+                    let ttext = pf_collapse_ws(decoded)
+                    if !ttext.is_empty() {
+                        pf_push_block(mut cur_blocks, .Heading { level: 1 }, ttext.clone())
+                        cur_title = ttext
+                    }
+                } else if !closing && !self_closing && local == "p" {
+                    if title_buf.len() > 0u64 { title_buf.push_byte(32u8) }
+                }
+                i = gt + 1u64
+                continue
+            }
+
+            if local == "section" {
+                if !closing {
+                    if in_section || !cur_blocks.is_empty() {
+                        pf_finish_fb2_chapter(mut chapters, move cur_blocks, cur_title.clone(), doc_title.clone())
+                        cur_blocks = []
+                        cur_title = ""
+                    }
+                    in_section = true
+                } else if in_section {
+                    pf_finish_fb2_chapter(mut chapters, move cur_blocks, cur_title.clone(), doc_title.clone())
+                    cur_blocks = []
+                    cur_title = ""
+                    in_section = false
+                }
+            } else if local == "title" && !closing && !self_closing {
+                pf_fb2_flush_buf(mut cur_blocks, mut buf, cur_kind)
+                in_title = true
+                title_buf.clear()
+            } else if local == "p" && !self_closing {
+                if closing {
+                    pf_fb2_flush_buf(mut cur_blocks, mut buf, cur_kind)
+                    cur_kind = if in_cite > 0u32 { .Blockquote } else { .Paragraph }
+                } else {
+                    pf_fb2_flush_buf(mut cur_blocks, mut buf, cur_kind)
+                    cur_kind = if in_cite > 0u32 { .Blockquote } else { .Paragraph }
+                }
+            } else if local == "subtitle" && !self_closing {
+                if closing {
+                    pf_fb2_flush_buf(mut cur_blocks, mut buf, cur_kind)
+                    cur_kind = .Paragraph
+                } else {
+                    pf_fb2_flush_buf(mut cur_blocks, mut buf, cur_kind)
+                    cur_kind = .Heading { level: 2 }
+                }
+            } else if local == "cite" {
+                if closing {
+                    pf_fb2_flush_buf(mut cur_blocks, mut buf, cur_kind)
+                    if in_cite > 0u32 { in_cite -= 1u32 }
+                    cur_kind = if in_cite > 0u32 { .Blockquote } else { .Paragraph }
+                } else if !self_closing {
+                    pf_fb2_flush_buf(mut cur_blocks, mut buf, cur_kind)
+                    in_cite += 1u32
+                    cur_kind = .Blockquote
+                }
+            } else if local == "empty-line" {
+                pf_fb2_flush_buf(mut cur_blocks, mut buf, cur_kind)
+                let idx = cur_blocks.len().to_u32()
+                cur_blocks.push(ReflowBlock { block_index: idx, kind: .Separator, text: "—" })
+            }
+            i = gt + 1u64
+            continue
+        }
+        if in_title {
+            title_buf.push_byte(b)
+        } else {
+            buf.push_byte(b)
+        }
+        i += 1u64
+    }
+
+    if in_title {
+        let raw_title = title_buf.to_str() catch { std.Malformed { .. } => "" }
+        title_buf.clear()
+        let decoded = hoofy.doc.decode_html_entities(raw_title)
+        let ttext = pf_collapse_ws(decoded)
+        if !ttext.is_empty() {
+            pf_push_block(mut cur_blocks, .Heading { level: 1 }, ttext.clone())
+            cur_title = ttext
+        }
+    }
+    pf_fb2_flush_buf(mut cur_blocks, mut buf, cur_kind)
+    if in_section || !cur_blocks.is_empty() {
+        pf_finish_fb2_chapter(mut chapters, move cur_blocks, cur_title.clone(), doc_title.clone())
+    }
+    if chapters.is_empty() {
+        chapters.push(ReflowChapter { spine_index: 0u32, title: doc_title.clone(), blocks: [] })
+    }
+    chapters
+}
+
+/// Parse FictionBook2 XML metadata and `<body>/<section>` chapters into reflow blocks.
+pub fn open_fb2_xml(title: str, raw: str) -> (DocumentMeta, Vec<ReflowChapter>) {
+    let book_title = pf_xml_first_text(raw, "book-title") ?? ""
+    let doc_title = if book_title.trim().is_empty() {
+        pf_title_or_default(title)
+    } else {
+        book_title.trim().clone()
+    }
+
+    let author = ""
+    if pf_xml_element_inner(raw, "author") is .Some(ainner) {
+        let parts: Vec<str> = []
+        if pf_xml_first_text(ainner, "first-name") is .Some(v) { parts.push(v) }
+        if pf_xml_first_text(ainner, "middle-name") is .Some(v) { parts.push(v) }
+        if pf_xml_first_text(ainner, "last-name") is .Some(v) { parts.push(v) }
+        if !parts.is_empty() {
+            let joined = std.text.join(parts, " ")
+            let clean = joined.trim().clone()
+            if !clean.is_empty() { author = clean }
+        }
+    }
+    if author.is_empty() { author = "Autor desconocido" }
+
+    let chapters = pf_fb2_parse_bodies(raw, doc_title.clone())
+    let toc: Vec<TocEntry> = []
+    for ch in chapters {
+        toc.push(TocEntry {
+            title: ch.title.clone()
+            page_index: ch.spine_index
+            level: 0u8
+            location_label: "Cap. ${ch.spine_index + 1u32}"
+        })
+    }
+    let meta = DocumentMeta {
+        title: doc_title
+        author
+        format: .Epub
+        total_units: chapters.len().to_u32()
+        toc: toc.clone()
+    }
+    (meta, chapters)
+}
+
+/// Open a reflowable text file from disk by extension (`.md`, `.txt`, `.html`, `.fb2`).
+pub fn open_reflow_text_path(path: str) -> (DocumentMeta, Vec<ReflowChapter>) needs { std.sys.Fs } fails { DocError } {
+    let bytes = try { std.sys.Fs.read(path)? } catch {
+        std.sys.IoError { .. } => fail DocError.Io { msg: "No se pudo leer $path" }
+    }
+    let raw = try { std.text.from_utf8(bytes)? } catch {
+        std.Malformed { .. } => fail DocError.Malformed { msg: "Texto no es UTF-8 válido: $path" }
+    }
+    let lower = hoofy.core.to_ascii_lower(path.trim())
+    let fallback = hoofy.doc.title_from_path(path)
+    if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        return open_markdown_text(fallback, raw)
+    }
+    if lower.ends_with(".txt") {
+        return open_plain_text(fallback, raw)
+    }
+    if lower.ends_with(".html") || lower.ends_with(".htm") {
+        return open_html_article(fallback, raw)
+    }
+    if lower.ends_with(".fb2") {
+        return open_fb2_xml(fallback, raw)
+    }
+    fail DocError.Unsupported { msg: "Formato de texto no soportado: $path" }
+}
