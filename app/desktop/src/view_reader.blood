@@ -12,11 +12,6 @@ pub fn draw_left_toc(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
         radius: t.radius_sm
         hover_bg: .Some(rgb(t.bg_subtle, 1.0))
     })
-    let item_active_box_st = v.style(ui.Style {
-        pad: ui.Insets.xy(10.0, 7.0)
-        radius: t.radius_sm
-        bg: .Some(rgb(t.accent, 0.13))
-    })
     let item_txt_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
         font: ui.Font.sized(12.5, ui_face_regular(s))
@@ -25,6 +20,7 @@ pub fn draw_left_toc(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
         color: .Some(rgb(t.accent, 1.0))
         font: ui.Font.sized(12.5, ui_face_semibold(s))
     })
+    let bm_del_st = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     v.row("left_toc_wrap", ui.Box { w: .Hug, h: .Fill }) { mut v =>
         v.col("left_toc", ui.Box { w: .Fixed { pt: 264.0 }, h: .Fill, style: rail_st }) { mut v =>
@@ -37,7 +33,20 @@ pub fn draw_left_toc(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
                     for i in 0..s.toc.len() {
                         let entry = s.toc[i]
                         let active = entry.page_index == s.current_page
-                        let box_st = if active { item_active_box_st } else { item_box_st }
+                        let indent = 10.0 + entry.level.to_f32() * 12.0
+                        let box_st = if active {
+                            v.style(ui.Style {
+                                pad: ui.Insets { left: indent, top: 7.0, right: 10.0, bottom: 7.0, specified: true }
+                                radius: t.radius_sm
+                                bg: .Some(rgb(t.accent, 0.13))
+                            })
+                        } else {
+                            v.style(ui.Style {
+                                pad: ui.Insets { left: indent, top: 7.0, right: 10.0, bottom: 7.0, specified: true }
+                                radius: t.radius_sm
+                                hover_bg: .Some(rgb(t.bg_subtle, 1.0))
+                            })
+                        }
                         let txt_st = if active { item_active_txt_st } else { item_txt_st }
                         v.row_ix(i, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 8.0, style: box_st }) { mut v =>
                             v.on_click(.GoToPage { page: entry.page_index })
@@ -51,9 +60,10 @@ pub fn draw_left_toc(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
                         for i in 0..s.bookmarks.len() {
                             let bm = s.bookmarks[i]
                             let pg = bm.anchor.page_index()
-                            v.row_at("bm", i, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, style: item_box_st }) { mut v =>
+                            v.row_at("bm", i, ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 6.0, style: item_box_st }) { mut v =>
                                 v.on_click(.GoToPage { page: pg })
                                 v.text_box("bl", "★ ${bm.location_label}", .Fill, .Hug, item_txt_st)
+                                v.button_styled("bm_del", "✕", bm_del_st, .DeleteBookmark { id: bm.id.clone() })
                             }
                         }
                     }
@@ -61,6 +71,37 @@ pub fn draw_left_toc(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
             }
         }
         draw_v_rule("left_toc_rule", t, mut v)
+    }
+}
+
+priv fn draw_footnote_popover(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.accent, 0.55))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.xy(16.0, 10.0)
+        shadow_blur: 14.0
+        shadow_dy: 3.0
+        shadow_alpha: if t.is_dark { 0.32 } else { 0.08 }
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(rgb(t.accent, 1.0))
+        font: ui.Font.sized(10.5, ui_face_mono(s))
+    })
+    let body_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, FACE_SERIF)
+    })
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let title = if s.active_footnote_title.trim().is_empty() { "Nota al pie".clone() } else { s.active_footnote_title.clone() }
+
+    v.row("footnote_pop", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 10.0, style: card_st }) { mut v =>
+        v.col("fn_txt", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("fn_title", title, title_st)
+            v.text_box("fn_body", s.active_footnote_text, .Fill, .Hug, body_st)
+        }
+        v.button_styled("fn_close", "✕", ghost, .DismissFootnote)
     }
 }
 
@@ -72,6 +113,10 @@ pub fn draw_reader_stage(s: AppState, t: hoofy.theme.AtelierTheme, side_notes_vi
     let stage_st = v.style(ui.Style { bg: .Some(rgb(t.bg, 1.0)) })
 
     v.col("reader_stage", ui.Box { w: .Fill, h: .Fill, style: stage_st }) { mut v =>
+        if !s.active_footnote_text.is_empty() {
+            draw_footnote_popover(s, t.clone(), mut v)
+        }
+
         // F1: Compact in-book search bar (`Ctrl+F`)
         if s.book_search_open {
             draw_book_search_bar(s, t.clone(), mut v)
@@ -95,7 +140,13 @@ pub fn draw_reader_stage(s: AppState, t: hoofy.theme.AtelierTheme, side_notes_vi
         v.scroll("reader_scroll_${s.scroll_gen}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(24.0, 20.0) }) { mut v =>
             v.row("atelier_stage_row", ui.Box { w: .Fill, h: .Hug, justify: .Center, align: .Start, gap: 26.0 }) { mut v =>
                 if s.digest_mode {
-                    draw_digest_sheet(s, book, t.clone(), mut v)
+                    v.col("digest_stage_col", ui.Box { w: .Fill, h: .Hug, max_w: s.typography.col_width, gap: 8.0, align: .Center }) { mut v =>
+                        let digest_export_st = make_accent_btn_style_s(mut v, s, t.clone())
+                        v.row("digest_export_bar", ui.Box { w: .Fill, h: .Hug, justify: .End, align: .Center }) { mut v =>
+                            v.button_styled("dg_export_md", "Exportar Digest (.md)", digest_export_st, .DoExportDigestMd)
+                        }
+                        draw_digest_sheet(s, book, t.clone(), mut v)
+                    }
                 } else {
                     match book.format {
                         .Epub | .Mobi => draw_reflow_sheet(s, book, t.clone(), mut v)
@@ -271,6 +322,7 @@ priv fn draw_pdf_controls(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vi
     let b_reflow = make_btn_style_s(mut v, s, t.clone(), s.pdf_reflow_mode)
     let b_fit = make_btn_style_s(mut v, s, t.clone(), s.pdf_fit_mode == .FitPage)
     let b_lines = make_btn_style_s(mut v, s, t.clone(), s.pdf_show_text_lines)
+    let b_sel = make_btn_style_s(mut v, s, t.clone(), s.pdf_select_text_mode)
     let badge = make_badge_style_s(mut v, s, t.clone(), false)
     let pct = (s.zoom * 100.0 + 0.5).to_u64()
     let lbl_st = v.style(ui.Style {
@@ -281,8 +333,10 @@ priv fn draw_pdf_controls(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vi
     v.col("pdf_ctrl_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.row("pdf_ctrl", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .Center, gap: 7.0, style: bar_st }) { mut v =>
             v.button_styled("p_prev", "←", b_plain, .PrevPage)
-            v.text("p_pg", "Pág. ${s.current_page + 1u32} / ${s.total_pages}", lbl_st)
+            v.button_styled("p_pg", "Pág. ${s.current_page + 1u32} / ${s.total_pages}", b_plain, .OpenGoToPageModal)
             v.button_styled("p_next", "→", b_plain, .NextPage)
+            let sel_lbl = if s.pdf_select_text_mode { "Selección: Texto" } else { "Selección: Recorte" }
+            v.button_styled("pdf_sel_mode", sel_lbl, b_sel, .TogglePdfSelectMode)
             v.button_styled("z_out", "−", b_plain, .ZoomOut)
             v.text("z_val", "${pct}%", lbl_st)
             v.button_styled("z_in", "+", b_plain, .ZoomIn)
@@ -473,6 +527,41 @@ pub fn find_block_highlight(s: AppState, spine: u32, block_index: u32) -> Option
     .None
 }
 
+/// Reflected font face when most of a reflow block is italic, bold, or code.
+priv fn reflow_span_majority_face(s: AppState, text_len: u64, spans: [hoofy.doc.InlineStyleSpan]) -> Option<u8> {
+    if spans.is_empty() || text_len == 0u64 { return .None }
+    let italic_chars: u64 = 0u64
+    let bold_chars: u64 = 0u64
+    let code_chars: u64 = 0u64
+    for sp in spans {
+        let lo = std.num.min<u64>(sp.start_byte.to_u64(), text_len)
+        let hi = std.num.min<u64>(sp.end_byte.to_u64(), text_len)
+        let n = if hi > lo { hi - lo } else { 0u64 }
+        if sp.italic { italic_chars += n }
+        if sp.bold { bold_chars += n }
+        if sp.code { code_chars += n }
+    }
+    if code_chars * 2u64 >= text_len { return .Some(ui_face_mono(s)) }
+    if italic_chars * 2u64 >= text_len { return .Some(FACE_SERIF_ITALIC) }
+    if bold_chars * 2u64 >= text_len { return .Some(FACE_SERIF_BOLD) }
+    .None
+}
+
+/// Unique internal `#anchor` links inside a reflow block (footnotes).
+priv fn collect_footnote_refs(spans: [hoofy.doc.InlineStyleSpan]) -> Vec<str> {
+    let out: Vec<str> = []
+    for sp in spans {
+        if sp.href.starts_with("#") {
+            let dup = false
+            for j in 0..out.len() {
+                if out[j] == sp.href { dup = true }
+            }
+            if !dup { out.push(sp.href.clone()) }
+        }
+    }
+    out
+}
+
 /// Continuous multi-chapter vertical editorial reading sheet (`01 · Atelier Editorial`).
 priv fn draw_reflow_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
     let fs = s.typography.font_size
@@ -560,6 +649,16 @@ priv fn draw_reflow_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Ate
         radius: 6.0
     })
     let ghost_nav_st = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let fn_pill_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 3.0)
+        radius: 4.0
+        border_w: 1.0
+        bg: .Some(rgb(t.accent, 0.10))
+        hover_bg: .Some(rgb(t.accent, 0.18))
+        border: .Some(rgb(t.accent, 0.55))
+        color: .Some(rgb(t.accent, 1.0))
+        font: ui.Font.sized(11.0, ui_face_medium(s))
+    })
 
     let start_ch = s.current_page.to_u64()
     let end_ch = stream_end_chapter(s)
@@ -623,11 +722,26 @@ priv fn draw_reflow_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Ate
                         let bidx = blk.block_index
                         let is_sel = is_selected_reflow_block(s, spine_u32, bidx)
                         let hl_opt = find_block_highlight(s, spine_u32, bidx)
-                        let txt_st = match blk.kind {
-                            .Heading { level } => if level <= 1u8 { h1_txt_st } else { h2_txt_st }
-                            .Blockquote => quote_txt_st
-                            .Code => code_txt_st
-                            _ => body_txt_st
+                        let span_face = reflow_span_majority_face(s, blk.text.len(), blk.spans.view_of())
+                        let fn_refs = collect_footnote_refs(blk.spans.view_of())
+                        let txt_st = if span_face is .Some(sf) {
+                            let (base_sz, base_col) = match blk.kind {
+                                .Heading { level } => (if level <= 1u8 { fs + 11.0 } else { fs + 4.5 }, t.text)
+                                .Blockquote => (fs - 0.5, t.text_muted)
+                                .Code => (std.num.max<f32>(11.5, fs - 3.5), t.text)
+                                _ => (fs, t.text)
+                            }
+                            v.style(ui.Style {
+                                color: .Some(rgb(base_col, 1.0))
+                                font: ui.Font.sized(base_sz, sf)
+                            })
+                        } else {
+                            match blk.kind {
+                                .Heading { level } => if level <= 1u8 { h1_txt_st } else { h2_txt_st }
+                                .Blockquote => quote_txt_st
+                                .Code => code_txt_st
+                                _ => body_txt_st
+                            }
                         }
 
                         v.col_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
@@ -711,20 +825,20 @@ priv fn draw_reflow_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Ate
                                         v.row("blk", ui.Box { w: .Fill, h: .Hug, gap: 14.0, style: quote_box_st }) { mut v =>
                                             attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
                                             v.rect("q_bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: quote_bar_st })
-                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, quote_txt_st)
+                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, txt_st)
                                         }
                                     }
                                     .ListItem => {
                                         v.row("blk", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start, style: list_box_st }) { mut v =>
                                             attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
                                             v.text("bul", "•", bullet_st)
-                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, body_txt_st)
+                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, txt_st)
                                         }
                                     }
                                     .Code => {
                                         v.col("blk", ui.Box { w: .Fill, h: .Hug, style: code_box_st }) { mut v =>
                                             attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
-                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, code_txt_st)
+                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, txt_st)
                                         }
                                     }
                                     .Heading { level } => {
@@ -737,8 +851,18 @@ priv fn draw_reflow_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Ate
                                     _ => {
                                         v.col("blk", ui.Box { w: .Fill, h: .Hug, style: p_box_st }) { mut v =>
                                             attach_block_pointer_handlers(mut v, spine_u32, bidx, blk.text)
-                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, body_txt_st)
+                                            v.text_box("blk_txt", blk.text, .Fill, .Hug, txt_st)
                                         }
+                                    }
+                                }
+                            }
+                            if !fn_refs.is_empty() {
+                                v.row("fn_refs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                                    for fi in 0..fn_refs.len() {
+                                        let href = fn_refs[fi].clone()
+                                        let clean = if href.starts_with("#") { href[1u64..href.len()].clone() } else { href.clone() }
+                                        let lbl = if clean.is_empty() { "↗ nota".clone() } else { "↗ ${truncate_label(clean, 20u64)}" }
+                                        v.button_styled("fn_ref_${fi}", lbl, fn_pill_st, .OpenFootnote { target_id: href })
                                     }
                                 }
                             }
@@ -849,6 +973,33 @@ priv fn draw_pdf_sheet(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
             v.button_styled("pdf_prev_batch", "↑ Cargar páginas anteriores (desde pág. ${start_p})", ghost_st, .ShiftPdfStreamBack)
         }
 
+        if !s.pdf_page_links.is_empty() {
+            let links_box_st = v.style(ui.Style {
+                bg: .Some(rgb(t.bg_elev, 1.0))
+                border: .Some(rgb(t.border, 1.0))
+                border_w: 1.0
+                radius: t.radius_md
+                pad: ui.Insets.xy(12.0, 8.0)
+            })
+            let link_chip_st = make_btn_style_s(mut v, s, t.clone(), false)
+            let link_lim = std.num.min<u64>(s.pdf_page_links.len(), 12u64)
+            v.col("pdf_links_bar", ui.Box { w: .Hug, h: .Hug, gap: 6.0, style: links_box_st }) { mut v =>
+                v.text("pdf_links_hdr", "ENLACES EN ESTA PÁGINA (${s.pdf_page_links.len()})", hdr_st)
+                v.row("pdf_links_row", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                    for li in 0..link_lim {
+                        let lk = s.pdf_page_links[li]
+                        let tp: Option<u32> = lk.target_page.clone()
+                        let uri = lk.uri.clone()
+                        let lbl = match tp {
+                            .Some(pg) => "→ Pág. ${pg + 1u32}"
+                            .None => truncate_label(if uri.trim().is_empty() { "Enlace" } else { uri.trim() }, 34u64)
+                        }
+                        v.button_styled("pdf_link_${li}", lbl, link_chip_st, .ClickPdfLink { target_page: tp, uri })
+                    }
+                }
+            }
+        }
+
         if s.pdf_show_text_lines && !s.page_text_quads.is_empty() {
             let cap_st = v.style(ui.Style {
                 bg: .Some(rgb(t.bg_elev, 1.0))
@@ -860,7 +1011,7 @@ priv fn draw_pdf_sheet(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
             let picker_w = std.num.min<f32>(920.0, std.num.max<f32>(460.0, vp_w - 140.0))
             v.col("pdf_text_picker", ui.Box { w: .Fixed { pt: picker_w }, h: .Hug, gap: 4.0, style: cap_st }) { mut v =>
                 v.text("q_hdr", "TEXTO SELECCIONABLE · PÁG. ${s.current_page + 1u32} (clic para subrayar o anotar):", hdr_st)
-                let lim = std.num.min<u64>(s.page_text_quads.len(), 28u64)
+                let lim = std.num.min<u64>(s.page_text_quads.len(), 120u64)
                 for i in 0..lim {
                     let q = s.page_text_quads[i]
                     let qi = i.to_u32()
@@ -897,13 +1048,23 @@ priv fn draw_pdf_sheet(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
                                             .None
                                         }
                                         .End => if moved {
-                                            .Some(AppMsg.PinVisualRegion {
-                                                x0: drag_start_ratio_x(ev)
-                                                y0: drag_start_ratio_y(ev)
-                                                x1: ev.ratio_x()
-                                                y1: ev.ratio_y()
-                                                page_index: p
-                                            })
+                                            if s.pdf_select_text_mode {
+                                                .Some(AppMsg.DragSelectPdfText {
+                                                    x0: drag_start_ratio_x(ev)
+                                                    y0: drag_start_ratio_y(ev)
+                                                    x1: ev.ratio_x()
+                                                    y1: ev.ratio_y()
+                                                    page_index: p
+                                                })
+                                            } else {
+                                                .Some(AppMsg.PinVisualRegion {
+                                                    x0: drag_start_ratio_x(ev)
+                                                    y0: drag_start_ratio_y(ev)
+                                                    x1: ev.ratio_x()
+                                                    y1: ev.ratio_y()
+                                                    page_index: p
+                                                })
+                                            }
                                         } else {
                                             .Some(AppMsg.ClearDragPreview)
                                         }
