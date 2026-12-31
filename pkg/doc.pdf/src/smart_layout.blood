@@ -333,6 +333,54 @@ pub fn order_quads_reading_flow(quads: [hoofy.doc.TextQuad]) -> Vec<hoofy.doc.Te
     }
 }
 
+/// Return indices of `TextQuad`s intersecting a normalized drag selection box in reading order.
+pub fn hit_test_pdf_quads(
+    quads: [hoofy.doc.TextQuad],
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if quads.is_empty() { return out }
+    let min_x = if x0 < x1 { x0 } else { x1 }
+    let max_x = if x0 > x1 { x0 } else { x1 }
+    let min_y = if y0 < y1 { y0 } else { y1 }
+    let max_y = if y0 > y1 { y0 } else { y1 }
+
+    let hit_flags: Vec<u8> = Vec.with_capacity(quads.len())
+    for i in 0..quads.len() {
+        let r = quads[i].rect
+        let rx1 = r.x + r.w
+        let ry1 = r.y + r.h
+        let intersects = r.w > 0.0 && r.h > 0.0
+            && r.x <= max_x && rx1 >= min_x
+            && r.y <= max_y && ry1 >= min_y
+        hit_flags.push(if intersects { 1u8 } else { 0u8 })
+    }
+
+    let ordered = order_quads_reading_flow(quads)
+    let used: Vec<u8> = Vec.with_capacity(quads.len())
+    for _i in 0..quads.len() { used.push(0u8) }
+    for oi in 0..ordered.len() {
+        let oq = ordered[oi]
+        for j in 0..quads.len() {
+            if used[j] != 0u8 { continue }
+            let q = quads[j]
+            if q.start_char == oq.start_char && q.end_char == oq.end_char
+                && q.rect == oq.rect && q.text == oq.text
+            {
+                used[j] = 1u8
+                if hit_flags[j] != 0u8 {
+                    out.push(j.to_u32())
+                }
+                break
+            }
+        }
+    }
+    out
+}
+
 priv fn is_ascii_lower(b: u8) -> bool {
     b >= 97u8 && b <= 122u8
 }

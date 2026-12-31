@@ -91,6 +91,11 @@ test "resolve_effective_theme switches Manga to OLED when auto-dark is enabled" 
     let t2 = resolve_effective_theme("atelier-paper", .Epub, true, .None, [])
     assert t2.id == "atelier-paper"
     assert !t2.is_dark
+
+    // Auto-dark is opt-in: with it disabled, Manga keeps the user's light theme.
+    let t3 = resolve_effective_theme("atelier-paper", .Manga, false, .None, [])
+    assert t3.id == "atelier-paper"
+    assert !t3.is_dark
 }
 
 test "builtin_themes provides 12 ordered themes with valid contrast and unique ids" {

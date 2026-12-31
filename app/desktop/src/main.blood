@@ -1,7 +1,7 @@
 /// Main desktop controller, GPU page texture uploader, Omarchy live theme watcher, and CLI entry.
 namespace hoofy.desktop
 
-priv fn now_secs() -> i64 needs { std.sys.Clock } {
+pub fn now_secs() -> i64 needs { std.sys.Clock } {
     (std.sys.Clock.now() / 1_000_000_000u64).to_i64()
 }
 
@@ -21,11 +21,13 @@ priv fn same_reflow_block(a: hoofy.core.Anchor, b: hoofy.core.Anchor) -> bool {
 }
 
 /// Remove any prior highlights on the exact same reflow block so re-coloring replaces cleanly without duplicates.
-priv fn clear_highlights_on_anchor(mut s: AppState, anc: hoofy.core.Anchor) needs { sql.Db } {
+priv fn clear_highlights_on_anchor(mut s: AppState, anc: hoofy.core.Anchor, now_s: i64) needs { sql.Db } {
     let keep: Vec<hoofy.core.Highlight> = []
     for h in move std.mem.take(mut s.highlights) {
         if same_reflow_block(h.anchor, anc) {
-            let _ = try { hoofy.storage.delete_highlight(h.id.clone())?; true } catch { _ => false }
+            let hid = h.id.clone()
+            let hbid = h.book_id.clone()
+            let _ = try { hoofy.storage.delete_highlight_with_tombstone(hid, hbid, now_s)?; true } catch { _ => false }
         } else {
             keep.push(move h)
         }
@@ -55,6 +57,124 @@ priv fn persist_reading_state(s: AppState, ts: i64) needs { sql.Db } {
     }
 }
 
+/// Reset transient per-book UI state before loading a newly opened document.
+priv fn reset_session_for_open(mut s: AppState) {
+    s.manga_cache.clear()
+    s.manga_panels = []
+    s.manga_panel_idx = 0u64
+    s.last_rendered_page = .None
+    s.last_rendered_right = .None
+    s.manga_left_panel = .None
+    s.manga_right_valid = false
+    s.pdf_reflow_chapter = .None
+    s.digest_mode = false
+    s.book_search_open = false
+    s.book_search_hits = []
+    s.dict_entry = .None
+    s.dict_not_found = ""
+    s.xray_selected = .None
+    s.drag_preview = .None
+    s.pdf_page_links = []
+    s.active_footnote_title = ""
+    s.active_footnote_text = ""
+    s.nav_back_stack = []
+    s.nav_forward_stack = []
+    s.pdf_password_path = ""
+    s.pdf_password_input = ""
+    s.pdf_password_error = ""
+    s.goto_page_input = ""
+    s.modal = .None
+}
+
+/// Persist extracted series/index metadata only when the user has not set it manually.
+priv fn apply_auto_series_meta(
+    mut s: AppState,
+    book_id: str,
+    auto_series: str,
+    auto_series_index: u32,
+) needs { sql.Db } {
+    let clean_series = auto_series.trim().clone()
+    if clean_series.is_empty() && auto_series_index == 0u32 { return }
+    let existing = try { hoofy.storage.get_book_meta(book_id.clone())? } catch {
+        _ => hoofy.storage.BookLibraryMeta { book_id: book_id.clone() }
+    }
+    let need_name = existing.series_name.trim().is_empty() && !clean_series.is_empty()
+    let need_idx = existing.series_index == 0u32 && auto_series_index > 0u32
+    if !need_name && !need_idx { return }
+    let new_name = if need_name { clean_series } else { existing.series_name.clone() }
+    let new_idx = if need_idx { auto_series_index } else { existing.series_index }
+    let upd = hoofy.storage.BookLibraryMeta {
+        book_id: book_id.clone()
+        status: existing.status
+        series_name: new_name
+        series_index: new_idx
+    }
+    let _ = try { hoofy.storage.upsert_book_meta(upd)?; true } catch { _ => false }
+}
+
+/// Move the active page and persist reading progress without touching navigation history.
+priv fn set_page_state(mut s: AppState, target: u32, now_s: i64) needs { sql.Db } {
+    s.current_page = target
+    s.pdf_stream_start = target
+    s.scroll_gen += 1u64
+    s.session_units_delta += 1i32
+    s.pending_quote = .None
+    s.pending_full_block = .None
+    s.pending_anchor = .None
+    s.pending_loc = ""
+    s.render_dirty = true
+    persist_reading_state(s, now_s)
+}
+
+/// Jump to a page, optionally recording the previous page in Back history.
+priv fn navigate_to_page(mut s: AppState, target: u32, record_history: bool, now_s: i64) needs { sql.Db } {
+    if target >= s.total_pages { return }
+    if record_history && target != s.current_page {
+        push_nav_back(mut s)
+    }
+    set_page_state(mut s, target, now_s)
+}
+
+/// Gather current reflow chapter or fixed-page text for read-aloud (up to ~4000 chars).
+priv fn collect_read_aloud_text(s: AppState) -> str {
+    let out = std.bytes.Bytes.new()
+    if !s.chapters.is_empty() {
+        let idx = s.current_page.to_u64()
+        if idx < s.chapters.len() {
+            let ch = s.chapters[idx]
+            for b in ch.blocks {
+                if b.kind == .Image { continue }
+                let t = b.text.trim()
+                if t.is_empty() { continue }
+                if out.len() > 0u64 { out.push_str(" ") }
+                out.push_str(t)
+                if out.len() >= 4000u64 { break }
+            }
+        }
+    }
+    if out.len() == 0u64 && !s.page_text_quads.is_empty() {
+        for q in s.page_text_quads {
+            let t = q.text.trim()
+            if t.is_empty() { continue }
+            if out.len() > 0u64 { out.push_str(" ") }
+            out.push_str(t)
+            if out.len() >= 4000u64 { break }
+        }
+    }
+    if out.len() == 0u64 {
+        if s.pdf_quad_cache.lookup(s.current_page) is .Some(qs) {
+            for q in qs {
+                let t = q.text.trim()
+                if t.is_empty() { continue }
+                if out.len() > 0u64 { out.push_str(" ") }
+                out.push_str(t)
+                if out.len() >= 4000u64 { break }
+            }
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
 /// Open a book from disk (or built-in sample) and wire SQLite history/notes into `AppState`.
 pub fn open_path_into_app(
     mut s: AppState,
@@ -63,21 +183,23 @@ pub fn open_path_into_app(
     cache_dir: str,
     ts: i64,
 ) needs { std.sys.Fs, std.sys.Process, sql.Db, hoofy.doc.pdf.PdfiumC } {
-    flush_reading_session(mut s, ts)
-    active_doc.close()
-    s.manga_cache.clear()
-    s.manga_panels = []
-    s.manga_panel_idx = 0u64
-    s.last_rendered_page = .None
-    s.pdf_reflow_chapter = .None
-    s.digest_mode = false
-    s.book_search_open = false
-    s.book_search_hits = []
-    s.dict_entry = .None
-    s.dict_not_found = ""
-    s.xray_selected = .None
+    open_path_into_app_with_password(mut s, mut active_doc, path, cache_dir, ts, "")
+}
 
+/// Open a book from disk with an optional PDF password, handling password-protected PDFs gracefully.
+pub fn open_path_into_app_with_password(
+    mut s: AppState,
+    mut active_doc: ActiveDoc,
+    path: str,
+    cache_dir: str,
+    ts: i64,
+    password: str,
+) needs { std.sys.Fs, std.sys.Process, sql.Db, hoofy.doc.pdf.PdfiumC } {
     if path == ":builtin:welcome" {
+        stop_tts_if_speaking(mut s)
+        flush_reading_session(mut s, ts)
+        active_doc.close()
+        reset_session_for_open(mut s)
         let (doc, book, meta) = make_welcome_sample()
         let chs = match doc {
             .BuiltInSample { chapters, .. } => chapters.clone()
@@ -88,67 +210,125 @@ pub fn open_path_into_app(
         let nts = try { hoofy.storage.list_notes(book.id)? } catch { _ => [] }
         let bms = try { hoofy.storage.list_bookmarks(book.id)? } catch { _ => [] }
         let rs = try { hoofy.storage.load_reading_state(book.id)? } catch { _ => .None }
+        let opened_book_id = book.id.clone()
         active_doc = move doc
         load_session_into_state(mut s, book, meta, move chs, move hls, move nts, move bms, move rs)
-        s.books = try { hoofy.storage.list_books()? } catch { _ => s.books.clone() }
+        refresh_library_books(mut s)
         refresh_library_metadata(mut s, ts)
         refresh_book_intelligence(mut s)
-        let _ = try { hoofy.storage.rebuild_search_index()?; true } catch { _ => false }
+        let _ = try { hoofy.storage.sync_book_search_index(opened_book_id)?; true } catch { _ => false }
         return
     }
 
-    let opened: Option<(ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentMeta)> = try {
-        let res = open_document_from_path(path, cache_dir, ts)?
+    let opened_opt: Option<OpenedDocument> = try {
+        let res = open_document_from_path_detailed(path.clone(), cache_dir.clone(), ts, password.clone())?
         .Some(move res)
     } catch {
         e => {
-            s.status_msg = "Error al abrir libro: $e"
+            if hoofy.doc.pdf.is_password_error(e) {
+                s.pdf_password_path = path.clone()
+                if password.is_empty() {
+                    s.pdf_password_input = ""
+                    s.pdf_password_error = "Este PDF requiere contraseña"
+                    s.status_msg = "PDF protegido: introduce la contraseña"
+                } else {
+                    s.pdf_password_error = "Contraseña incorrecta. Inténtalo de nuevo."
+                    s.status_msg = "Error: contraseña incorrecta"
+                }
+                s.modal = .PdfPassword
+            } else {
+                s.status_msg = "Error al abrir libro: ${e}"
+            }
             .None
         }
     }
+    let .Some(opened) = opened_opt else { return }
+    let OpenedDocument { active, book, meta, auto_series, auto_series_index, auto_rtl, language: _ } = opened
+    let chs: Vec<hoofy.doc.ReflowChapter> = match active {
+        .Epub { doc: ed } => ed.chapters.clone()
+        .Mobi { doc: md } => md.chapters.clone()
+        .ReflowText { chapters, .. } => chapters.clone()
+        _ => []
+    }
+    stop_tts_if_speaking(mut s)
+    flush_reading_session(mut s, ts)
+    active_doc.close()
+    reset_session_for_open(mut s)
+    active_doc = active
 
-    if opened is .Some((doc, book, meta)) {
-        let chs: Vec<hoofy.doc.ReflowChapter> = match doc {
-            .Epub { doc: ed } => ed.chapters.clone()
-            .Mobi { doc: md } => md.chapters.clone()
-            _ => []
+    let _ = try { hoofy.storage.upsert_book(book.clone())?; true } catch { _ => false }
+    let _ = try { hoofy.storage.touch_book_opened(book.id.clone(), ts)?; true } catch { _ => false }
+    apply_auto_series_meta(mut s, book.id.clone(), auto_series, auto_series_index)
+    let hls = try { hoofy.storage.list_highlights(book.id)? } catch { _ => [] }
+    let nts = try { hoofy.storage.list_notes(book.id)? } catch { _ => [] }
+    let bms = try { hoofy.storage.list_bookmarks(book.id)? } catch { _ => [] }
+    let rs = try { hoofy.storage.load_reading_state(book.id)? } catch { _ => .None }
+    let had_saved_state = rs.is_some()
+    let opened_book_id = book.id.clone()
+    load_session_into_state(mut s, book, meta, move chs, move hls, move nts, move bms, move rs)
+    if auto_rtl && !had_saved_state {
+        s.direction = .Rtl
+    }
+    refresh_library_books(mut s)
+    refresh_library_metadata(mut s, ts)
+    refresh_book_intelligence(mut s)
+    let _ = try { hoofy.storage.sync_book_search_index(opened_book_id)?; true } catch { _ => false }
+    if !s.obsidian_vault_dir.trim().is_empty() {
+        let _ = pull_obsidian_edits_for_active(mut s, ts)
+    }
+    if s.auto_smart_profile {
+        let sample = if !s.chapters.is_empty() && !s.chapters[0u64].blocks.is_empty() {
+            s.chapters[0u64].blocks[0u64].text.clone()
+        } else {
+            s.active_book.clone().map { move b => b.title } ?? ""
         }
-        let _ = try { hoofy.storage.upsert_book(book.clone())?; true } catch { _ => false }
-        let _ = try { hoofy.storage.touch_book_opened(book.id, ts)?; true } catch { _ => false }
-        let hls = try { hoofy.storage.list_highlights(book.id)? } catch { _ => [] }
-        let nts = try { hoofy.storage.list_notes(book.id)? } catch { _ => [] }
-        let bms = try { hoofy.storage.list_bookmarks(book.id)? } catch { _ => [] }
-        let rs = try { hoofy.storage.load_reading_state(book.id)? } catch { _ => .None }
-        active_doc = move doc
-        load_session_into_state(mut s, book, meta, move chs, move hls, move nts, move bms, move rs)
-        s.books = try { hoofy.storage.list_books()? } catch { _ => s.books.clone() }
-        refresh_library_metadata(mut s, ts)
-        refresh_book_intelligence(mut s)
-        let _ = try { hoofy.storage.rebuild_search_index()?; true } catch { _ => false }
-        if s.auto_smart_profile {
-            let sample = if !s.chapters.is_empty() && !s.chapters[0u64].blocks.is_empty() {
-                s.chapters[0u64].blocks[0u64].text.clone()
-            } else {
-                s.active_book.clone().map { move b => b.title } ?? ""
-            }
-            if s.active_book.clone() is .Some(ab) {
-                let hour = ((ts / 3600i64) % 24i64).to_u8()
-                let dec = hoofy.core.compute_smart_profile(ab, sample, hour, true)
-                s.layout_mode = dec.layout_mode
-                s.direction = dec.direction
-                s.typography.col_width = dec.col_width
-                s.typography.font_family = dec.font_family
-                if dec.suggested_theme_id is .Some(tid) {
-                    s.selected_theme_id = tid
-                    refresh_effective_theme(mut s)
-                }
+        if s.active_book.clone() is .Some(ab) {
+            let hour = ((ts / 3600i64) % 24i64).to_u8()
+            let dec = hoofy.core.compute_smart_profile(ab, sample, hour, true)
+            s.layout_mode = dec.layout_mode
+            s.direction = dec.direction
+            s.typography.col_width = dec.col_width
+            s.typography.font_family = dec.font_family
+            if dec.suggested_theme_id is .Some(tid) {
+                s.selected_theme_id = tid
+                refresh_effective_theme(mut s)
             }
         }
     }
 }
 
-/// Pure + storage-backed message reducer (testable headless with `sql.sqlite.Memory` and `MemFs`).
+/// True when a status line reports a failure that should be styled as an error toast.
+pub fn status_is_error_text(msg: str) -> bool {
+    let low = hoofy.core.to_ascii_lower(msg.trim())
+    low.starts_with("error")
+        || low.contains("no se pudo")
+        || low.contains("inválido")
+        || low.contains("no válido")
+        || low.contains("falló")
+        || low.contains("no existe")
+        || low.contains("escribe tu nota")
+        || low.contains("vacío")
+}
+
+/// Apply one message, then surface any changed status message as a global toast.
 pub fn handle_msg(
+    mut s: AppState,
+    mut active_doc: ActiveDoc,
+    move msg: AppMsg,
+    paths: hoofy.platform.AppPaths,
+    allow_dialogs: bool,
+    mut cmds: ui.Cmds<AppMsg>,
+) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, sql.Db, hoofy.doc.pdf.PdfiumC } {
+    let prev = s.status_msg.clone()
+    handle_msg_inner(mut s, mut active_doc, move msg, paths, allow_dialogs, mut cmds)
+    if s.status_msg != prev && !s.status_msg.trim().is_empty() {
+        s.status_visible = true
+        s.status_shown = s.status_msg.clone()
+        s.status_error = status_is_error_text(s.status_msg)
+    }
+}
+
+priv fn handle_msg_inner(
     mut s: AppState,
     mut active_doc: ActiveDoc,
     move msg: AppMsg,
@@ -159,19 +339,23 @@ pub fn handle_msg(
     let ts = now_secs()
     match move msg {
         .ShowLibrary => {
+            stop_tts_if_speaking(mut s)
             flush_reading_session(mut s, ts)
             s.view = .Library
             s.modal = .None
-            s.books = try { hoofy.storage.list_books()? } catch { _ => s.books.clone() }
+            s.drag_book_id = ""
+            refresh_library_books(mut s)
             refresh_library_metadata(mut s, ts)
             s.covers_dirty = true
         }
         .ShowReader => {
             s.view = .Reader
             s.modal = .None
+            s.drag_book_id = ""
         }
         .OpenBookById { id } => {
             s.modal = .None
+            s.drag_book_id = ""
             let found_path: Option<str> = match try { hoofy.storage.get_book(id)? } catch { _ => .None } {
                 .Some(b) => .Some(b.file_path)
                 .None => .None
@@ -207,6 +391,113 @@ pub fn handle_msg(
         }
         .SetLibFilter { format } => { s.lib_filter = format }
         .SetLibSearch { query } => { s.lib_search = query }
+        .SetBookSort { order } => {
+            apply_book_sort(mut s, order)
+            s.status_msg = "Biblioteca ordenada por: ${order.label()}"
+        }
+        .CycleBookSort => {
+            let next_order = s.book_sort.next()
+            apply_book_sort(mut s, next_order)
+            s.status_msg = "Biblioteca ordenada por: ${next_order.label()}"
+        }
+        .ImportFolderDialog => {
+            if allow_dialogs {
+                if hoofy.platform.pick_folder_dialog() is .Some(dir) {
+                    let added = import_folder_into_library(mut s, dir.clone(), paths.cache_dir, ts)
+                    if added > 0u64 {
+                        s.status_msg = "Carpeta importada: ${added} libros añadidos"
+                    } else {
+                        s.status_msg = "No se encontraron libros nuevos en la carpeta"
+                    }
+                }
+            }
+        }
+        .ImportFolderPath { dir } => {
+            let added = import_folder_into_library(mut s, dir.clone(), paths.cache_dir, ts)
+            if added > 0u64 {
+                s.status_msg = "Carpeta importada: ${added} libros añadidos"
+            } else {
+                s.status_msg = "No se encontraron libros nuevos en la carpeta"
+            }
+        }
+        .SetWatchFolderInput { value } => { s.watch_folder_dir = value }
+        .SaveWatchFolder => {
+            let clean = s.watch_folder_dir.trim().clone()
+            s.watch_folder_dir = clean.clone()
+            let _ = try { hoofy.storage.set_pref("watch_folder_dir", clean.clone())?; true } catch { _ => false }
+            s.status_msg = if clean.is_empty() { "Carpeta vigilada desactivada" } else { "Carpeta vigilada guardada" }
+        }
+        .ScanWatchFolderNow => {
+            let watch_dir = s.watch_folder_dir.trim().clone()
+            if watch_dir.is_empty() {
+                s.status_msg = "Configura primero una carpeta vigilada"
+            } else {
+                let added = import_folder_into_library(mut s, watch_dir, paths.cache_dir, ts)
+                if added > 0u64 {
+                    s.status_msg = "Carpeta vigilada: ${added} libros nuevos añadidos"
+                } else {
+                    s.status_msg = "Carpeta vigilada sin libros nuevos"
+                }
+            }
+        }
+        .RequestDeleteBook { book_id } => {
+            s.deleting_book_id = book_id
+            s.modal = .ConfirmDeleteBook
+        }
+        .ConfirmDeleteBook => {
+            let bid = s.deleting_book_id.clone()
+            s.deleting_book_id = ""
+            s.modal = .None
+            if bid.is_empty() {
+                s.status_msg = "No se pudo eliminar el libro: identificador vacío"
+            } else {
+                let was_active = match s.active_book.clone() {
+                    .Some(ab) => ab.id == bid
+                    .None => false
+                }
+                let deleted = try { hoofy.storage.delete_book(bid.clone())?; true } catch { _ => false }
+                if deleted {
+                    let _ = s.missing_book_ids.remove(bid.clone())
+                    if was_active {
+                        stop_tts_if_speaking(mut s)
+                        active_doc.close()
+                        s.active_book = .None
+                        s.toc = []
+                        s.chapters = []
+                        s.highlights = []
+                        s.notes = []
+                        s.bookmarks = []
+                        s.current_page = 0u32
+                        s.total_pages = 1u32
+                        s.pdf_page_links = []
+                        s.nav_back_stack = []
+                        s.nav_forward_stack = []
+                        s.active_footnote_title = ""
+                        s.active_footnote_text = ""
+                        s.view = .Library
+                        s.render_dirty = true
+                    }
+                    refresh_library_books(mut s)
+                    refresh_library_metadata(mut s, ts)
+                    s.covers_dirty = true
+                    s.status_msg = "Libro eliminado de la biblioteca"
+                } else {
+                    s.status_msg = "No se pudo eliminar el libro de la biblioteca"
+                }
+            }
+        }
+        .RelocateBook { book_id } => {
+            if allow_dialogs {
+                if hoofy.platform.pick_book_file_dialog() is .Some(new_path) {
+                    let _ = relocate_book_in_library(mut s, book_id, new_path, ts)
+                }
+            } else {
+                s.status_msg = "Selecciona la nueva ubicación del libro"
+            }
+        }
+        .RelocateBookToPath { book_id, new_path } => {
+            let _ = relocate_book_in_library(mut s, book_id, new_path, ts)
+        }
 
         .PrevPage => {
             let step: u32 = if s.layout_mode == .Spread && s.current_page >= 2u32 { 2u32 } else { 1u32 }
@@ -239,18 +530,199 @@ pub fn handle_msg(
             persist_reading_state(s, ts)
         }
         .GoToPage { page } => {
-            if s.total_pages > 0u32 {
-                s.current_page = std.num.min<u32>(page, s.total_pages - 1u32)
+            let target = if s.total_pages > 0u32 {
+                std.num.min<u32>(page, s.total_pages - 1u32)
+            } else {
+                0u32
             }
-            s.pdf_stream_start = s.current_page
-            s.scroll_gen += 1u64
-            s.session_units_delta += 1i32
             s.view = .Reader
             s.digest_mode = false
-            s.pending_quote = .None
-            s.pending_anchor = .None
-            s.render_dirty = true
-            persist_reading_state(s, ts)
+            navigate_to_page(mut s, target, true, ts)
+        }
+        .OpenGoToPageModal => {
+            s.goto_page_input = "${s.current_page + 1u32}"
+            s.modal = .GoToPage
+        }
+        .SetGoToPageInput { value } => { s.goto_page_input = value }
+        .SubmitGoToPage => {
+            let raw = s.goto_page_input.trim().clone()
+            if raw.is_empty() {
+                s.status_msg = "Error: escribe un número de página válido"
+                return
+            }
+            let parsed = try { std.num.parse_u64(raw)? } catch { _ => 0u64 }
+            if parsed == 0u64 || parsed > s.total_pages.to_u64() {
+                s.status_msg = "Error: página fuera de rango (1-${s.total_pages})"
+                return
+            }
+            let target = (parsed - 1u64).to_u32()
+            s.view = .Reader
+            s.digest_mode = false
+            s.modal = .None
+            navigate_to_page(mut s, target, true, ts)
+            s.status_msg = "Página ${target + 1u32} de ${s.total_pages}"
+        }
+        .NavBack => {
+            if s.nav_back_stack.is_empty() {
+                s.status_msg = "Sin historial hacia atrás"
+            } else {
+                let target = try { s.nav_back_stack.pop()? } catch { NotFound {} => s.current_page }
+                push_nav_forward(mut s, s.current_page)
+                set_page_state(mut s, target, ts)
+                s.status_msg = "Atrás: página ${target + 1u32}"
+            }
+        }
+        .NavForward => {
+            if s.nav_forward_stack.is_empty() {
+                s.status_msg = "Sin historial hacia adelante"
+            } else {
+                let target = try { s.nav_forward_stack.pop()? } catch { NotFound {} => s.current_page }
+                if s.nav_back_stack.len() >= 50u64 {
+                    let trimmed: Vec<u32> = []
+                    let len = s.nav_back_stack.len()
+                    for i in 0..len {
+                        if i >= len - 49u64 { trimmed.push(s.nav_back_stack[i]) }
+                    }
+                    s.nav_back_stack = move trimmed
+                }
+                s.nav_back_stack.push(s.current_page)
+                set_page_state(mut s, target, ts)
+                s.status_msg = "Adelante: página ${target + 1u32}"
+            }
+        }
+        .TogglePdfSelectMode => {
+            s.pdf_select_text_mode = !s.pdf_select_text_mode
+            s.drag_preview = .None
+            s.status_msg = if s.pdf_select_text_mode {
+                "Selección PDF: texto"
+            } else {
+                "Selección PDF: región visual"
+            }
+        }
+        .DragSelectPdfText { x0, y0, x1, y1, page_index } => {
+            let quads: Vec<hoofy.doc.TextQuad> = match s.pdf_quad_cache.lookup(page_index) {
+                .Some(qs) => qs.clone()
+                .None => s.page_text_quads.clone()
+            }
+            let hits = hoofy.doc.pdf.hit_test_pdf_quads(quads.view_of(), x0, y0, x1, y1)
+            if hits.is_empty() {
+                pin_visual_region_impl(mut s, x0, y0, x1, y1, page_index, paths.cache_dir, ts)
+            } else {
+                let texts: Vec<str> = []
+                let rects: Vec<hoofy.core.NormRect> = []
+                let start_char = 0u32
+                let end_char = 0u32
+                let first = true
+                for hi in 0..hits.len() {
+                    let qi = hits[hi].to_u64()
+                    if qi < quads.len() {
+                        let q = quads[qi].clone()
+                        if first {
+                            start_char = q.start_char
+                            end_char = q.end_char
+                            first = false
+                        } else {
+                            if q.start_char < start_char { start_char = q.start_char }
+                            if q.end_char > end_char { end_char = q.end_char }
+                        }
+                        texts.push(q.text.clone())
+                        rects.push(q.rect)
+                    }
+                }
+                let joined = std.text.join(texts, " ")
+                let loc = hoofy.core.format_page_location(page_index, s.total_pages)
+                s.pending_quote = .Some(joined)
+                s.pending_full_block = .None
+                s.pending_anchor = .Some(hoofy.core.Anchor.PdfText {
+                    page: page_index
+                    start_char
+                    end_char
+                    quads: move rects
+                })
+                s.pending_loc = loc
+                s.dragging_sel = false
+                s.drag_preview = .None
+                s.pending_snapshot_id = .None
+                s.pending_snapshot_path = .None
+            }
+        }
+        .ClickPdfLink { target_page, uri } => {
+            if target_page is .Some(pg) {
+                if pg < s.total_pages {
+                    navigate_to_page(mut s, pg, true, ts)
+                    s.status_msg = "Enlace PDF → página ${pg + 1u32}"
+                }
+            } else if !uri.trim().is_empty() {
+                s.status_msg = "Enlace: ${uri.trim()}"
+            }
+        }
+        .OpenFootnote { target_id } => {
+            match hoofy.doc.find_footnote_block(s.chapters.view_of(), target_id.clone()) {
+                .Some((_sp, _blk, text)) => {
+                    let clean = target_id.trim()
+                    s.active_footnote_title = if clean.is_empty() { "Nota al pie".clone() } else { clean.clone() }
+                    s.active_footnote_text = text
+                }
+                .None => {
+                    s.active_footnote_title = ""
+                    s.active_footnote_text = ""
+                    s.status_msg = "Nota al pie no encontrada: ${target_id}"
+                }
+            }
+        }
+        .DismissFootnote => {
+            s.active_footnote_title = ""
+            s.active_footnote_text = ""
+        }
+        .ToggleTtsReadAloud => {
+            if s.tts_speaking {
+                hoofy.platform.stop_tts()
+                s.tts_speaking = false
+                s.status_msg = "Lectura en voz alta detenida"
+            } else {
+                let raw = collect_read_aloud_text(s)
+                let text = if raw.len() > 4000u64 {
+                    let cut = raw.floor_char_boundary(4000u64)
+                    raw[0u64..cut].clone()
+                } else {
+                    raw
+                }
+                if text.trim().is_empty() {
+                    s.tts_speaking = false
+                    s.status_msg = "No hay texto para leer en esta página"
+                } else {
+                    let lang = if s.ui_lang == .En { "en" } else { "es" }
+                    match hoofy.platform.speak_text_async(text, lang) {
+                        .Some(engine) => {
+                            s.tts_speaking = true
+                            s.tts_engine = engine.clone()
+                            s.status_msg = "Leyendo en voz alta (${engine})"
+                        }
+                        .None => {
+                            s.tts_speaking = false
+                            s.status_msg = "No hay motor de voz TTS disponible"
+                        }
+                    }
+                }
+            }
+        }
+        .StopTts => {
+            hoofy.platform.stop_tts()
+            s.tts_speaking = false
+            s.status_msg = "Lectura en voz alta detenida"
+        }
+        .SetPdfPasswordInput { value } => {
+            s.pdf_password_input = value
+            s.pdf_password_error = ""
+        }
+        .SubmitPdfPassword => {
+            let p = s.pdf_password_path.clone()
+            let pwd = s.pdf_password_input.clone()
+            if p.is_empty() {
+                s.modal = .None
+            } else {
+                open_path_into_app_with_password(mut s, mut active_doc, p, paths.cache_dir, ts, pwd)
+            }
         }
 
         .ToggleLeftToc => { s.left_open = !s.left_open }
@@ -615,6 +1087,59 @@ pub fn handle_msg(
             }
         }
 
+        // Background transparency & frosted glass blur
+        .SetBgOpacity { value } => {
+            let v = std.num.clamp<f32>(value, 0.40, 1.0)
+            s.bg_opacity = v
+            let pct = std.f32.round(v * 100.0).to_u64()
+            let _ = try { hoofy.storage.set_pref("bg_opacity_pct", "${pct}")?; true } catch { _ => false }
+            s.status_msg = "Opacidad de fondo: ${pct}%"
+        }
+        .SetSheetOpacity { value } => {
+            let v = std.num.clamp<f32>(value, 0.50, 1.0)
+            s.sheet_opacity = v
+            let pct = std.f32.round(v * 100.0).to_u64()
+            let _ = try { hoofy.storage.set_pref("sheet_opacity_pct", "${pct}")?; true } catch { _ => false }
+            s.status_msg = "Opacidad de hoja: ${pct}%"
+        }
+        .ToggleBgBlur => {
+            s.bg_blur = !s.bg_blur
+            if s.bg_blur && s.bg_opacity >= 0.98 {
+                s.bg_opacity = 0.84
+                if s.sheet_opacity >= 0.98 { s.sheet_opacity = 0.92 }
+                let _ = try { hoofy.storage.set_pref("bg_opacity_pct", "84")?; true } catch { _ => false }
+                let _ = try { hoofy.storage.set_pref("sheet_opacity_pct", "92")?; true } catch { _ => false }
+                s.status_msg = "Blur de fondo activado (opacidad ajustada a 84%)"
+            } else {
+                s.status_msg = if s.bg_blur { "Blur de fondo activado" } else { "Blur de fondo desactivado" }
+            }
+            let _ = try { hoofy.storage.set_pref("bg_blur", if s.bg_blur { "1" } else { "0" })?; true } catch { _ => false }
+        }
+        .SetBgBlurStrength { value } => {
+            let v = std.num.clamp<f32>(value, 0.15, 1.0)
+            s.bg_blur_strength = v
+            if !s.bg_blur {
+                s.bg_blur = true
+                let _ = try { hoofy.storage.set_pref("bg_blur", "1")?; true } catch { _ => false }
+            }
+            let pct = std.f32.round(v * 100.0).to_u64()
+            let _ = try { hoofy.storage.set_pref("bg_blur_pct", "${pct}")?; true } catch { _ => false }
+        }
+        .ApplyGlassPreset { bg_opacity, sheet_opacity, blur, strength } => {
+            s.bg_opacity = std.num.clamp<f32>(bg_opacity, 0.40, 1.0)
+            s.sheet_opacity = std.num.clamp<f32>(sheet_opacity, 0.50, 1.0)
+            s.bg_blur = blur
+            s.bg_blur_strength = std.num.clamp<f32>(strength, 0.15, 1.0)
+            let bpct = std.f32.round(s.bg_opacity * 100.0).to_u64()
+            let spct = std.f32.round(s.sheet_opacity * 100.0).to_u64()
+            let fpct = std.f32.round(s.bg_blur_strength * 100.0).to_u64()
+            let _ = try { hoofy.storage.set_pref("bg_opacity_pct", "${bpct}")?; true } catch { _ => false }
+            let _ = try { hoofy.storage.set_pref("sheet_opacity_pct", "${spct}")?; true } catch { _ => false }
+            let _ = try { hoofy.storage.set_pref("bg_blur", if blur { "1" } else { "0" })?; true } catch { _ => false }
+            let _ = try { hoofy.storage.set_pref("bg_blur_pct", "${fpct}")?; true } catch { _ => false }
+            s.status_msg = if blur { "Fondo cristal: ${bpct}% + Blur" } else { "Fondo: ${bpct}% opacidad" }
+        }
+
         .SelectReflowBlock { spine_index, block_index, quote } => {
             let loc = location_label_for_spine(s, spine_index)
             s.pending_quote = .Some(quote.clone())
@@ -688,29 +1213,24 @@ pub fn handle_msg(
                 s.dragging_sel = false
             }
         }
-        .PinVisualRegion { x, y, slot } => {
-            let page_idx = s.current_page + slot.to_u32()
-            let rect = hoofy.core.NormRect { x: x - 0.14, y: y - 0.10, w: 0.28, h: 0.20 }.clamped()
-            let loc = hoofy.core.format_page_location(page_idx, s.total_pages)
-            s.pending_quote = .Some("[Región fijada en ${loc}]")
-            s.pending_full_block = .None
-            s.pending_anchor = .Some(hoofy.core.Anchor.Region { page: page_idx, rect })
-            s.pending_loc = loc
-            s.dragging_sel = false
-            s.pending_snapshot_id = .None
-            s.pending_snapshot_path = .None
-            if s.active_book.clone() is .Some(b) {
-                if s.last_rendered_page is .Some(pg) {
-                    let sid = next_id(mut s, "snap", ts)
-                    let saved: Option<hoofy.doc.VisualSnapshot> = try {
-                        Option.Some(hoofy.doc.save_region_snapshot_png(paths.cache_dir, sid.clone(), b.id, pg, rect, 420u32)?)
-                    } catch { _ => .None }
-                    if saved is .Some(vs) {
-                        s.pending_snapshot_id = .Some(vs.id)
-                        s.pending_snapshot_path = .Some(vs.png_path)
-                        s.snapshots_dirty = true
-                    }
-                }
+        .PinVisualRegion { x0, y0, x1, y1, page_index } => {
+            pin_visual_region_impl(mut s, x0, y0, x1, y1, page_index, paths.cache_dir, ts)
+        }
+        .StartPageNote => {
+            if s.active_book.is_some() {
+                s.pending_quote = .None
+                s.pending_full_block = .None
+                s.pending_anchor = .None
+                s.pending_loc = current_location_label(s)
+                s.pending_snapshot_id = .None
+                s.pending_snapshot_path = .None
+                s.new_note_color = .Yellow
+                s.composing_side_note = true
+                s.editing_note_id = .None
+                s.right_open = true
+                s.right_tab = .Notes
+                s.dragging_sel = false
+                cmds.focus(side_note_field_id())
             }
         }
         .ApplyHighlight { color, attach_note } => {
@@ -727,7 +1247,7 @@ pub fn handle_msg(
                 if s.pending_anchor.clone() is .Some(anc) {
                     let quote = s.pending_quote.clone() ?? ""
                     let loc = if s.pending_loc.is_empty() { current_location_label(s) } else { s.pending_loc.clone() }
-                    clear_highlights_on_anchor(mut s, anc.clone())
+                    clear_highlights_on_anchor(mut s, anc.clone(), ts)
                     let hl_id = next_id(mut s, "hl", ts)
                     let hl = hoofy.core.Highlight {
                         id: hl_id
@@ -739,7 +1259,11 @@ pub fn handle_msg(
                         created_at: ts
                         updated_at: ts
                     }
-                    let _ = try { hoofy.storage.save_highlight(hl.clone())?; true } catch { _ => false }
+                    let saved_ok = try { hoofy.storage.save_highlight(hl.clone())?; true } catch { _ => false }
+                    if !saved_ok {
+                        s.status_msg = "Error guardando el subrayado en SQLite"
+                        return
+                    }
                     s.highlights.push(move hl)
                     s.pending_quote = .None
                     s.pending_full_block = .None
@@ -753,7 +1277,7 @@ pub fn handle_msg(
         }
         .RemovePendingHighlight => {
             if s.pending_anchor.clone() is .Some(anc) {
-                clear_highlights_on_anchor(mut s, anc)
+                clear_highlights_on_anchor(mut s, anc, ts)
                 s.pending_quote = .None
                 s.pending_full_block = .None
                 s.pending_anchor = .None
@@ -802,7 +1326,7 @@ pub fn handle_msg(
                 }
                 let linked_hl: Option<str> = if s.pending_anchor.clone() is .Some(anc) {
                     if s.pending_quote.clone() is .Some(q) {
-                        clear_highlights_on_anchor(mut s, anc.clone())
+                        clear_highlights_on_anchor(mut s, anc.clone(), ts)
                         let hl_id = next_id(mut s, "hl", ts)
                         let hl = hoofy.core.Highlight {
                             id: hl_id.clone()
@@ -814,7 +1338,11 @@ pub fn handle_msg(
                             created_at: ts
                             updated_at: ts
                         }
-                        let _ = try { hoofy.storage.save_highlight(hl.clone())?; true } catch { _ => false }
+                        let hl_ok = try { hoofy.storage.save_highlight(hl.clone())?; true } catch { _ => false }
+                        if !hl_ok {
+                            s.status_msg = "Error guardando el subrayado en SQLite"
+                            return
+                        }
                         s.highlights.push(move hl)
                         .Some(hl_id)
                     } else {
@@ -847,7 +1375,11 @@ pub fn handle_msg(
                     created_at: ts
                     updated_at: ts
                 }
-                let _ = try { hoofy.storage.save_note(note.clone())?; true } catch { _ => false }
+                let note_ok = try { hoofy.storage.save_note(note.clone())?; true } catch { _ => false }
+                if !note_ok {
+                    s.status_msg = "Error guardando la nota en SQLite"
+                    return
+                }
                 s.notes = try { hoofy.storage.list_notes(b.id)? } catch { _ => {
                     s.notes.push(move note)
                     s.notes.clone()
@@ -864,7 +1396,7 @@ pub fn handle_msg(
                 s.focused_note_id = .Some(nid)
                 refresh_export_preview(mut s)
                 refresh_book_intelligence(mut s)
-                let _ = try { hoofy.storage.rebuild_search_index()?; true } catch { _ => false }
+                let _ = try { hoofy.storage.sync_book_search_index(b.id.clone())?; true } catch { _ => false }
                 auto_sync_obsidian_if_configured(s)
                 s.status_msg = "Nota guardada en ${loc}"
                 cmds.focus(ui.Id.none())
@@ -902,14 +1434,22 @@ pub fn handle_msg(
                                     updated_at: ts
                                     ..base
                                 }
-                                let _ = try { hoofy.storage.save_note(updated)?; true } catch { _ => false }
+                                let note_ok = try { hoofy.storage.save_note(updated)?; true } catch { _ => false }
+                                if !note_ok {
+                                    s.status_msg = "Error guardando la nota en SQLite"
+                                    return
+                                }
                                 // Keep any linked highlight in sync with the updated note color
                                 if n.highlight_id is .Some(hid) {
                                     for h in mut s.highlights {
                                         if h.id == hid {
                                             h.color = s.edit_color
                                             h.updated_at = ts
-                                            let _ = try { hoofy.storage.save_highlight(h.clone())?; true } catch { _ => false }
+                                            let hl_ok = try { hoofy.storage.save_highlight(h.clone())?; true } catch { _ => false }
+                                            if !hl_ok {
+                                                s.status_msg = "Error guardando el subrayado en SQLite"
+                                                return
+                                            }
                                         }
                                     }
                                 }
@@ -919,7 +1459,7 @@ pub fn handle_msg(
                         s.notes = try { hoofy.storage.list_notes(b.id)? } catch { _ => s.notes.clone() }
                         refresh_export_preview(mut s)
                         refresh_book_intelligence(mut s)
-                        let _ = try { hoofy.storage.rebuild_search_index()?; true } catch { _ => false }
+                        let _ = try { hoofy.storage.sync_book_search_index(b.id.clone())?; true } catch { _ => false }
                         auto_sync_obsidian_if_configured(s)
                         s.status_msg = "Nota actualizada"
                     }
@@ -944,7 +1484,21 @@ pub fn handle_msg(
         .SetNoteDraft { value } => { s.note_draft = value }
         .SetNewNoteColor { color } => { s.new_note_color = color }
         .DeleteNote { id } => {
-            let _ = try { hoofy.storage.delete_note(id.clone())?; true } catch { _ => false }
+            let note_book_id = ""
+            for n in s.notes {
+                if n.id == id {
+                    note_book_id = n.book_id.clone()
+                    break
+                }
+            }
+            if note_book_id.is_empty() {
+                if s.active_book.clone() is .Some(ab) { note_book_id = ab.id.clone() }
+            }
+            let deleted_ok = try { hoofy.storage.delete_note_with_tombstone(id.clone(), note_book_id, ts)?; true } catch { _ => false }
+            if !deleted_ok {
+                s.status_msg = "Error eliminando la nota en SQLite"
+                return
+            }
             let keep: Vec<hoofy.core.Note> = []
             for n in move std.mem.take(mut s.notes) {
                 if n.id != id { keep.push(move n) }
@@ -952,7 +1506,9 @@ pub fn handle_msg(
             s.notes = move keep
             refresh_export_preview(mut s)
             refresh_book_intelligence(mut s)
-            let _ = try { hoofy.storage.rebuild_search_index()?; true } catch { _ => false }
+            if s.active_book.clone() is .Some(b) {
+                let _ = try { hoofy.storage.sync_book_search_index(b.id)?; true } catch { _ => false }
+            }
             auto_sync_obsidian_if_configured(s)
             s.status_msg = "Nota eliminada"
         }
@@ -961,9 +1517,8 @@ pub fn handle_msg(
                 if n.id == id {
                     let target_pg = n.anchor.page_index()
                     if target_pg < s.total_pages {
-                        s.current_page = target_pg
-                        s.pdf_stream_start = target_pg
-                        s.scroll_gen += 1u64
+                        if target_pg != s.current_page { push_nav_back(mut s) }
+                        set_page_state(mut s, target_pg, ts)
                     }
                     s.view = .Reader
                     s.focused_note_id = .Some(id.clone())
@@ -979,24 +1534,51 @@ pub fn handle_msg(
         }
         .ToggleBookmark => {
             if s.active_book.clone() is .Some(b) {
-                let loc = current_location_label(s)
-                let bid = next_id(mut s, "bm", ts)
-                let bm = hoofy.core.Bookmark {
-                    id: bid
-                    book_id: b.id.clone()
-                    anchor: hoofy.core.Anchor.BookmarkSpot {
-                        page: s.current_page
-                        spine_index: if b.format == .Epub || b.format == .Mobi { .Some(s.current_page) } else { .None }
-                        progress_bp: current_progress_bp(s)
+                let existing_id = ""
+                for bm in s.bookmarks {
+                    if bm.anchor.page_index() == s.current_page {
+                        existing_id = bm.id.clone()
+                        break
                     }
-                    location_label: loc.clone()
-                    label: loc.clone()
-                    created_at: ts
                 }
-                let _ = try { hoofy.storage.save_bookmark(bm.clone())?; true } catch { _ => false }
-                s.bookmarks.push(move bm)
-                s.status_msg = "Marcador guardado en ${loc}"
+                if !existing_id.is_empty() {
+                    let _ = try { hoofy.storage.delete_bookmark(existing_id.clone())?; true } catch { _ => false }
+                    let keep: Vec<hoofy.core.Bookmark> = []
+                    for bm in move std.mem.take(mut s.bookmarks) {
+                        if bm.id != existing_id { keep.push(move bm) }
+                    }
+                    s.bookmarks = move keep
+                    let loc = current_location_label(s)
+                    s.status_msg = "Marcador eliminado en ${loc}"
+                } else {
+                    let loc = current_location_label(s)
+                    let bid = next_id(mut s, "bm", ts)
+                    let bm = hoofy.core.Bookmark {
+                        id: bid
+                        book_id: b.id.clone()
+                        anchor: hoofy.core.Anchor.BookmarkSpot {
+                            page: s.current_page
+                            spine_index: if b.format == .Epub || b.format == .Mobi { .Some(s.current_page) } else { .None }
+                            progress_bp: current_progress_bp(s)
+                        }
+                        location_label: loc.clone()
+                        label: loc.clone()
+                        created_at: ts
+                    }
+                    let _ = try { hoofy.storage.save_bookmark(bm.clone())?; true } catch { _ => false }
+                    s.bookmarks.push(move bm)
+                    s.status_msg = "Marcador guardado en ${loc}"
+                }
             }
+        }
+        .DeleteBookmark { id } => {
+            let _ = try { hoofy.storage.delete_bookmark(id.clone())?; true } catch { _ => false }
+            let keep: Vec<hoofy.core.Bookmark> = []
+            for bm in move std.mem.take(mut s.bookmarks) {
+                if bm.id != id { keep.push(move bm) }
+            }
+            s.bookmarks = move keep
+            s.status_msg = "Marcador eliminado"
         }
 
         .OpenExportModal => {
@@ -1059,12 +1641,66 @@ pub fn handle_msg(
             s.status_msg = res
             s.modal = .None
         }
+        .DoExportDigestMd => {
+            if s.active_book.clone() is .Some(b) {
+                let digest = hoofy.doc.build_book_digest(
+                    s.chapters.view_of(),
+                    s.highlights.view_of(),
+                    s.notes.view_of(),
+                    s.digest_include_context,
+                    s.filter_color,
+                )
+                let item_count = digest.items.len()
+                let safe_name = b.title.replace(" ", "_").replace("/", "_")
+                let default_out = std.path.join(paths.exports_dir, "${safe_name}-digest.md")
+                let dest = if allow_dialogs {
+                    hoofy.platform.pick_export_save_dialog(default_out) ?? default_out
+                } else {
+                    default_out
+                }
+                let res = try {
+                    let bytes = hoofy.export.export_digest_to_file(dest.clone(), b, digest)?
+                    "Digest exportado (${item_count} pasajes, ${bytes} B) → ${dest}"
+                } catch { _ => "Error exportando digest en ${dest}" }
+                s.status_msg = res
+                s.modal = .None
+            }
+        }
+        .DoPushAnkiConnect => {
+            let cards = try { hoofy.storage.list_all_review_cards(.None)? } catch { _ => [] }
+            let deck = match s.active_book { .Some(b) => "Hoofy::${b.title}", .None => "Hoofy Reader" }
+            let res = hoofy.export.push_cards_to_ankiconnect(deck, cards.view_of(), s.ankiconnect_url.trim())
+            if !res.error.trim().is_empty() {
+                s.status_msg = "No se pudo conectar con AnkiConnect (${res.error}). ¿Está Anki abierto?"
+            } else {
+                s.status_msg = "AnkiConnect: ${res.added_count} añadidas, ${res.duplicate_or_failed} duplicadas/fallidas"
+            }
+        }
+        .SetAnkiConnectUrl { value } => {
+            s.ankiconnect_url = value.clone()
+            let clean = value.trim().clone()
+            let _ = try { hoofy.storage.set_pref("ankiconnect_url", clean)?; true } catch { _ => false }
+        }
         .OpenCommandPalette => {
             s.cmd_query = ""
             s.modal = .CommandPalette
         }
         .SetCmdQuery { query } => { s.cmd_query = query }
+        .DismissStatus => { s.status_visible = false }
         .CloseModal => {
+            s.drag_book_id = ""
+            if s.modal == .ShelfAddBooks {
+                s.shelf_add_shelf_id = ""
+                s.shelf_add_query = ""
+            }
+            if s.modal == .PdfPassword {
+                s.pdf_password_path = ""
+                s.pdf_password_input = ""
+                s.pdf_password_error = ""
+            }
+            if s.modal == .ConfirmDeleteBook {
+                s.deleting_book_id = ""
+            }
             if s.modal != .None {
                 s.modal = .None
             } else if s.book_search_open {
@@ -1090,6 +1726,7 @@ pub fn handle_msg(
             }
         }
         .Quit => {
+            stop_tts_if_speaking(mut s)
             flush_reading_session(mut s, ts)
             cmds.quit()
         }
@@ -1098,39 +1735,43 @@ pub fn handle_msg(
         .ToggleBookSearch => {
             s.book_search_open = !s.book_search_open
             if s.book_search_open {
-                recompute_book_search(mut s)
+                recompute_book_search(mut s, active_doc)
                 cmds.focus(book_search_field_id())
             }
         }
         .SetBookSearchQuery { query } => {
             s.book_search_query = query
-            recompute_book_search(mut s)
+            recompute_book_search(mut s, active_doc)
             if !s.book_search_hits.is_empty() {
-                s.current_page = s.book_search_hits[0u64].spine_index
-                s.render_dirty = true
+                let target = s.book_search_hits[0u64].spine_index
+                if target < s.total_pages {
+                    navigate_to_page(mut s, target, true, ts)
+                } else {
+                    s.current_page = target
+                    s.render_dirty = true
+                }
             }
         }
         .StepBookSearchHit { forward } => {
             if !s.book_search_hits.is_empty() {
                 s.book_search_idx = hoofy.doc.next_hit_index(s.book_search_idx, s.book_search_hits.len(), forward)
                 let h = s.book_search_hits[s.book_search_idx]
-                s.current_page = h.spine_index
-                s.pdf_stream_start = s.current_page
-                s.scroll_gen += 1u64
-                s.render_dirty = true
+                if h.spine_index < s.total_pages {
+                    navigate_to_page(mut s, h.spine_index, true, ts)
+                }
             }
         }
         .JumpToBookSearchHit { index } => {
             if index < s.book_search_hits.len() {
                 s.book_search_idx = index
-                s.current_page = s.book_search_hits[index].spine_index
-                s.pdf_stream_start = s.current_page
-                s.scroll_gen += 1u64
-                s.render_dirty = true
+                let target = s.book_search_hits[index].spine_index
+                if target < s.total_pages {
+                    navigate_to_page(mut s, target, true, ts)
+                }
             }
         }
         .OpenGlobalSearch => {
-            let _ = try { hoofy.storage.rebuild_search_index()?; true } catch { _ => false }
+            let _ = try { hoofy.storage.ensure_search_index_ready()?; true } catch { _ => false }
             s.modal = .GlobalSearch
             if !s.global_search_query.trim().is_empty() {
                 s.global_search_results = try { hoofy.storage.search_global(s.global_search_query, 30u32)? } catch { _ => [] }
@@ -1209,7 +1850,6 @@ pub fn handle_msg(
 
         // F5: Shelves, Reading Status & Series Grouping
         .SetLibStatusFilter { status } => { s.lib_status_filter = status }
-        .SetLibShelfFilter { shelf } => { s.lib_shelf_filter = shelf }
         .ToggleGroupSeries => { s.lib_group_series = !s.lib_group_series }
         .CycleBookStatus { book_id } => {
             let cur = try { hoofy.storage.get_book_meta(book_id.clone())? } catch { _ => hoofy.storage.BookLibraryMeta { book_id: book_id.clone() } }
@@ -1217,22 +1857,176 @@ pub fn handle_msg(
             let _ = try { hoofy.storage.upsert_book_meta(next_meta)?; true } catch { _ => false }
             refresh_library_metadata(mut s, ts)
         }
-        .SetNewShelfInput { value } => { s.new_shelf_input = value }
-        .CreateShelfSubmit => {
-            let name = s.new_shelf_input.trim()
-            if !name.is_empty() {
-                let sid = next_id(mut s, "shelf", ts)
-                let _ = try { hoofy.storage.create_shelf(sid, name, ts)?; true } catch { _ => false }
-                s.new_shelf_input = ""
-                refresh_library_metadata(mut s, ts)
+        .SetNewShelfInput { value } => {
+            s.new_shelf_input = value
+            s.shelf_notice = ""
+        }
+        .CreateShelfSubmit => { submit_new_shelf(mut s, ts) }
+        .ToggleLibShowAll => {
+            s.lib_show_all = !s.lib_show_all
+            if s.lib_show_all {
+                s.active_shelf_id = .None
+            }
+            s.drag_book_id = ""
+        }
+        .ToggleActiveShelf { shelf_id } => {
+            s.lib_show_all = false
+            if s.active_shelf_id == .Some(shelf_id.clone()) {
+                s.active_shelf_id = .None
+            } else if shelf_name_for_id(s, shelf_id.clone()).is_some() {
+                s.active_shelf_id = .Some(shelf_id)
+            } else {
+                s.active_shelf_id = .None
+            }
+            s.drag_book_id = ""
+        }
+        .CloseActiveShelf => {
+            s.active_shelf_id = .None
+            s.lib_show_all = false
+            s.drag_book_id = ""
+        }
+        .OpenBookShelves { book_id } => {
+            s.shelf_picker_book_id = book_id
+            s.new_shelf_input = ""
+            s.shelf_notice = ""
+            s.drag_book_id = ""
+            s.modal = .BookShelves
+        }
+        .OpenShelfManager => {
+            s.modal = .ShelfManager
+            s.new_shelf_input = ""
+            s.shelf_notice = ""
+            s.drag_book_id = ""
+            s.renaming_shelf_id = .None
+            s.rename_shelf_input = ""
+            s.deleting_shelf_id = .None
+        }
+        .ToggleBookShelf { book_id, shelf_id } => { toggle_book_shelf(mut s, book_id, shelf_id, ts) }
+        .OpenShelfAddBooks { shelf_id } => {
+            s.shelf_add_shelf_id = shelf_id
+            s.shelf_add_query = ""
+            s.shelf_notice = ""
+            s.drag_book_id = ""
+            s.modal = .ShelfAddBooks
+        }
+        .SetShelfAddQuery { value } => { s.shelf_add_query = value }
+        .AddBookToShelf { book_id, shelf_id } => { assign_book_to_shelf(mut s, book_id, shelf_id, ts) }
+        .RemoveBookFromShelf { book_id, shelf_id } => { unassign_book_from_shelf(mut s, book_id, shelf_id, ts) }
+        .BeginBookDrag { book_id } => {
+            s.drag_book_id = book_id
+            s.shelf_notice = ""
+            s.drag_pointer_y = -1.0
+            s.drag_viewport_h = 0.0
+            s.drag_autoscroll_dy = 0.0
+            cmds.after(std.time.Duration { ns: 16_000_000 }, .DragAutoScrollTick)
+        }
+        .SetDragPointer { y, vp_h } => {
+            if !s.drag_book_id.is_empty() {
+                s.drag_pointer_y = y
+                s.drag_viewport_h = vp_h
             }
         }
-        .AssignBookShelf { book_id, shelf_name } => {
-            let cur = try { hoofy.storage.get_book_meta(book_id.clone())? } catch { _ => hoofy.storage.BookLibraryMeta { book_id: book_id.clone() } }
-            let next_meta = hoofy.storage.BookLibraryMeta { shelf_name, ..cur }
-            let _ = try { hoofy.storage.upsert_book_meta(next_meta)?; true } catch { _ => false }
-            refresh_library_metadata(mut s, ts)
+        .DragAutoScrollTick => {
+            if s.drag_book_id.is_empty() || s.view != .Library {
+                s.drag_autoscroll_dy = 0.0
+                return
+            }
+            let dy: f32 = 0.0
+            let vh = s.drag_viewport_h
+            if vh > 0.0 && s.drag_pointer_y >= 0.0 {
+                let edge: f32 = 90.0
+                if s.drag_pointer_y < edge {
+                    let k = (edge - s.drag_pointer_y) / edge
+                    dy = -(4.0 + 18.0 * k)
+                } else if s.drag_pointer_y > vh - edge {
+                    let k = (s.drag_pointer_y - (vh - edge)) / edge
+                    dy = 4.0 + 18.0 * k
+                }
+            }
+            s.drag_autoscroll_dy = dy
+            cmds.after(std.time.Duration { ns: 16_000_000 }, .DragAutoScrollTick)
         }
+        .DropBookOnShelf { book_id, shelf_id } => {
+            s.drag_book_id = ""
+            s.drag_autoscroll_dy = 0.0
+            assign_book_to_shelf(mut s, book_id, shelf_id, ts)
+        }
+        .EndBookDrag => {
+            s.drag_book_id = ""
+            s.drag_autoscroll_dy = 0.0
+        }
+        .StartRenameShelf { id } => {
+            match shelf_name_for_id(s, id.clone()) {
+                .Some(cur_name) => {
+                    s.renaming_shelf_id = .Some(id)
+                    s.rename_shelf_input = cur_name
+                    s.deleting_shelf_id = .None
+                    s.shelf_notice = ""
+                }
+                .None => { s.shelf_notice = "La estantería ya no existe" }
+            }
+        }
+        .SetRenameShelfInput { value } => {
+            s.rename_shelf_input = value
+            s.shelf_notice = ""
+        }
+        .RenameShelfSubmit => { submit_rename_shelf(mut s, ts) }
+        .RequestDeleteShelf { id } => {
+            s.deleting_shelf_id = .Some(id)
+            s.renaming_shelf_id = .None
+            s.rename_shelf_input = ""
+            s.shelf_notice = ""
+        }
+        .ConfirmDeleteShelf { id } => { confirm_delete_shelf(mut s, id, ts) }
+        .CancelShelfEdit => {
+            s.renaming_shelf_id = .None
+            s.rename_shelf_input = ""
+            s.deleting_shelf_id = .None
+            s.shelf_notice = ""
+        }
+        .MoveShelf { id, delta } => { move_shelf(mut s, id, delta, ts) }
+        .CycleShelfColor { id } => { cycle_shelf_color(mut s, id, ts) }
+        .UndoShelfDelete => { undo_shelf_delete(mut s, ts) }
+
+        // Book metadata editing
+        .OpenEditBook { book_id } => {
+            for b in s.books {
+                if b.id == book_id {
+                    let meta = try { hoofy.storage.get_book_meta(book_id.clone())? } catch {
+                        _ => hoofy.storage.BookLibraryMeta { book_id: book_id.clone() }
+                    }
+                    s.edit_book_id = book_id.clone()
+                    s.edit_book_title = b.title.clone()
+                    s.edit_book_author = b.author.clone()
+                    s.edit_book_series = meta.series_name.clone()
+                    s.edit_book_series_index = if meta.series_index > 0u32 { "${meta.series_index}" } else { "" }
+                    s.edit_book_status = meta.status
+                    s.edit_book_notice = ""
+                    s.modal = .EditBookMeta
+                    s.drag_book_id = ""
+                    break
+                }
+            }
+        }
+        .SetEditBookTitle { value } => { s.edit_book_title = value; s.edit_book_notice = "" }
+        .SetEditBookAuthor { value } => { s.edit_book_author = value; s.edit_book_notice = "" }
+        .SetEditBookSeries { value } => { s.edit_book_series = value; s.edit_book_notice = "" }
+        .SetEditBookSeriesIndex { value } => { s.edit_book_series_index = value; s.edit_book_notice = "" }
+        .CycleEditBookStatus => { s.edit_book_status = s.edit_book_status.next() }
+        .SaveBookMetadata => { save_book_metadata(mut s, ts) }
+
+        // Live visual selection rectangle while dragging on a Manga/PDF page
+        .SetDragPreview { x0, y0, x1, y1, page_index } => {
+            s.drag_preview = .Some(hoofy.core.NormRect {
+                x: std.num.min<f32>(x0, x1)
+                y: std.num.min<f32>(y0, y1)
+                w: std.f32.abs(x1 - x0)
+                h: std.f32.abs(y1 - y0)
+            })
+            s.drag_preview_page = page_index
+        }
+        .ClearDragPreview => { s.drag_preview = .None }
+        .Noop => {}
 
         // F6: PDF Auto-Margin Crop, Clean Reflow Text Mode & Fit Mode
         .TogglePdfAutoCrop => {
@@ -1327,10 +2121,7 @@ pub fn handle_msg(
                 if p.id == id {
                     let target_pg = p.anchor.page_index()
                     if target_pg < s.total_pages {
-                        s.current_page = target_pg
-                        s.pdf_stream_start = target_pg
-                        s.scroll_gen += 1u64
-                        s.render_dirty = true
+                        navigate_to_page(mut s, target_pg, true, ts)
                     }
                     break
                 }
@@ -1363,23 +2154,13 @@ pub fn handle_msg(
             }
         }
         .PullObsidianEdits => {
-            let vdir = s.obsidian_vault_dir.trim()
-            if !vdir.is_empty() {
-                if s.active_book.clone() is .Some(b) {
-                    let edits = hoofy.export.pull_obsidian_edits_from_vault(vdir, b.clone())
-                    let applied: u64 = 0u64
-                    for ed in edits {
-                        for n in s.notes.clone() {
-                            if n.id == ed.note_id && n.body_md.trim() != ed.body_md.trim() && !ed.body_md.trim().is_empty() {
-                                let base = n.clone()
-                                let upd = hoofy.core.Note { body_md: ed.body_md.clone(), updated_at: ts, ..base }
-                                let _ = try { hoofy.storage.save_note(upd)?; true } catch { _ => false }
-                                applied += 1u64
-                            }
-                        }
-                    }
-                    s.notes = try { hoofy.storage.list_notes(b.id)? } catch { _ => s.notes.clone() }
-                    refresh_export_preview(mut s)
+            if s.obsidian_vault_dir.trim().is_empty() {
+                s.status_msg = "Configura primero el vault de Obsidian"
+            } else {
+                let (applied, had_error) = pull_obsidian_edits_for_active(mut s, ts)
+                if had_error {
+                    s.status_msg = "Error guardando notas desde Obsidian en SQLite"
+                } else {
                     s.status_msg = "Ediciones traídas desde Obsidian: ${applied}"
                 }
             }
@@ -1392,26 +2173,32 @@ pub fn handle_msg(
             s.status_msg = "Carpeta local-first guardada"
         }
         .SyncLocalNow => {
-            let sdir = s.local_sync_dir.trim()
-            if !sdir.is_empty() {
-                if s.active_book.clone() is .Some(b) {
-                    let remote = hoofy.export.read_book_sync_journal(sdir, b.id)
-                    let (merged_n, applied_n, _) = hoofy.export.merge_notes_lww(s.notes.view_of(), remote.view_of())
-                    let (merged_h, applied_h, _) = hoofy.export.merge_highlights_lww(s.highlights.view_of(), remote.view_of())
-                    for n in merged_n.clone() {
-                        let _ = try { hoofy.storage.save_note(n)?; true } catch { _ => false }
-                    }
-                    for h in merged_h.clone() {
-                        let _ = try { hoofy.storage.save_highlight(h)?; true } catch { _ => false }
-                    }
-                    s.notes = move merged_n
-                    s.highlights = move merged_h
-                    let rs = try { hoofy.storage.load_reading_state(b.id)? } catch { _ => .None }
-                    let wrote = try {
-                        hoofy.export.write_book_sync_journal(sdir, b, s.highlights.view_of(), s.notes.view_of(), s.bookmarks.view_of(), rs)?
-                    } catch { std.sys.IoError { .. } => 0u64 }
-                    refresh_export_preview(mut s)
-                    s.status_msg = "Sync local-first OK: ${applied_n} notas, ${applied_h} subrayados fusionados (${wrote} B)"
+            let sdir = s.local_sync_dir.trim().clone()
+            if sdir.is_empty() {
+                s.status_msg = "Configura la carpeta de sincronización local"
+            } else if s.active_book.clone() is .Some(b) {
+                let res = sync_book_local(mut s, b, sdir, ts, true)
+                if !res.ok {
+                    s.status_msg = "Error guardando datos del sync local-first en SQLite"
+                } else {
+                    s.status_msg = "Sync local-first OK: ${res.notes_applied} notas, ${res.highlights_applied} subrayados, ${res.bookmarks_applied} marcadores fusionados (${res.bytes_written} B)"
+                }
+                refresh_export_preview(mut s)
+            } else {
+                s.status_msg = "Abre un libro para sincronizar su progreso local-first"
+            }
+        }
+        .SyncAllLocalNow => {
+            let sdir = s.local_sync_dir.trim().clone()
+            if sdir.is_empty() {
+                s.status_msg = "Configura la carpeta de sincronización local"
+            } else {
+                let res = sync_all_local_books(mut s, sdir, ts)
+                let summary = "Sync local-first completo: ${res.books_synced} libros · ${res.notes_applied} notas, ${res.highlights_applied} subrayados, ${res.bookmarks_applied} marcadores fusionados"
+                if !res.ok {
+                    s.status_msg = "${summary} (algunos registros no se guardaron)"
+                } else {
+                    s.status_msg = summary
                 }
             }
         }
@@ -1458,6 +2245,17 @@ pub fn handle_msg(
             }
         }
         .CycleOcrLang => { s.ocr_lang = s.ocr_lang.next() }
+        .SetUiLang { lang } => {
+            s.ui_lang = lang
+            let _ = try { hoofy.storage.set_pref("ui_lang", lang.as_str())?; true } catch { _ => false }
+            s.status_msg = "Idioma de interfaz: ${lang.label()}"
+        }
+        .CycleUiLang => {
+            let next_lang = s.ui_lang.next()
+            s.ui_lang = next_lang
+            let _ = try { hoofy.storage.set_pref("ui_lang", next_lang.as_str())?; true } catch { _ => false }
+            s.status_msg = "Idioma de interfaz: ${next_lang.label()}"
+        }
 
         // F13: Cross-Book [[links]] & Backlinks
         .StartLinkingNote { source_note_id } => {
@@ -1592,328 +2390,6 @@ pub fn handle_msg(
     }
 }
 
-/// Ensure every book in the Library has its real cover thumbnail cached & uploaded to GPU.
-priv fn sync_library_covers(
-    mut s: AppState,
-    cache_dir: str,
-    mut sh: ui.Window,
-) needs { ui.WindowHost, std.sys.Fs, hoofy.doc.pdf.PdfiumC } {
-    if !s.covers_dirty { return }
-    s.covers_dirty = false
-    for b in s.books.clone() {
-        if s.cover_images.contains(b.id) { continue }
-        let img = ensure_book_cover_image(b.clone(), cache_dir)
-        let id = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
-        s.cover_images.insert(b.id.clone(), id)
-        s.cover_sizes.insert(b.id.clone(), (img.w.to_f32(), img.h.to_f32()))
-    }
-}
-
-priv fn release_chapter_images(mut s: AppState, mut sh: ui.Window) needs { ui.WindowHost } {
-    let old = std.mem.replace(mut s.chapter_images, Map.new<str, ui.ImageId>())
-    old.for_each { _k, iid =>
-        if !iid.is_none() { sh.release_image(iid) }
-    }
-    s.chapter_img_sizes = Map.new<str, (f32, f32)>()
-}
-
-priv fn release_pdf_tex_cache(mut s: AppState, mut sh: ui.Window) needs { ui.WindowHost } {
-    let old = std.mem.replace(mut s.pdf_tex_cache, Map.new<u32, PdfTexSlot>())
-    old.for_each { _k, slot =>
-        if !slot.img.is_none() { sh.release_image(slot.img) }
-    }
-    s.pdf_tex_order = []
-    s.pdf_quad_cache = Map.new<u32, Vec<hoofy.doc.TextQuad>>()
-}
-
-/// Track continuous mouse-wheel scrolling over multi-page PDF streams and update `s.current_page` live!
-priv fn sync_pdf_scroll_position(
-    mut s: AppState,
-    scene: ui.Scene<AppMsg>,
-    ts: i64,
-) needs { sql.Db } {
-    if s.view != .Reader || s.digest_mode || s.pdf_reflow_mode { return }
-    let is_pdf = match s.active_book { .Some(b) => b.format == .Pdf, .None => false }
-    if !is_pdf || s.total_pages == 0u32 { return }
-
-    let sy = scene.scroll_of(reader_scroll_id(s.scroll_gen))
-    let vp = scene.vp()
-    let start_p = s.pdf_stream_start
-    let end_p = pdf_stream_end(s)
-    if start_p >= end_p { return }
-
-    let y_acc: f32 = 20.0
-    let vis_p = start_p
-    for p in start_p..end_p {
-        let (_dw, dh) = pdf_page_display_size(s, vp.w, vp.h, p)
-        // Frame padding (16) + page caption (~18) + col gaps (6 + 16) = ~56pt vertical chrome per sheet
-        let slot_h = dh + 56.0
-        vis_p = p
-        if y_acc + slot_h * 0.55 >= sy {
-            break
-        }
-        y_acc += slot_h
-    }
-
-    if vis_p != s.current_page {
-        s.current_page = vis_p
-        s.session_units_delta += 1i32
-        if s.pdf_quad_cache.lookup(vis_p) is .Some(qs) {
-            s.page_text_quads = qs.clone()
-        }
-        s.render_dirty = true
-        persist_reading_state(s, ts)
-    }
-}
-
-/// Render and upload active PDF / Manga / EPUB-inline page textures to GPU whenever `s.render_dirty`.
-priv fn sync_gpu_pages(
-    mut s: AppState,
-    active_doc: ActiveDoc,
-    mut sh: ui.Window,
-) needs { ui.WindowHost, std.sys.Fs, hoofy.doc.pdf.PdfiumC } {
-    if s.pdf_tex_invalidate {
-        release_pdf_tex_cache(mut s, mut sh)
-        s.pdf_tex_invalidate = false
-    }
-    if !s.render_dirty { return }
-    s.render_dirty = false
-    release_chapter_images(mut s, mut sh)
-
-    match active_doc {
-        .Epub { doc } => {
-            release_pdf_tex_cache(mut s, mut sh)
-            if !s.page_img_left.is_none() {
-                sh.release_image(s.page_img_left)
-                s.page_img_left = ui.ImageId.none()
-            }
-            if !s.page_img_right.is_none() {
-                sh.release_image(s.page_img_right)
-                s.page_img_right = ui.ImageId.none()
-            }
-            // Load inline images across every chapter currently visible in the continuous vertical scroll.
-            let start_ch = s.current_page.to_u64()
-            let end_ch = std.num.min<u64>(stream_end_chapter(s), doc.chapters.len())
-            let uploaded: u64 = 0u64
-            for sp in start_ch..end_ch {
-                let ch = doc.chapters[sp]
-                for blk in ch.blocks {
-                    if uploaded >= 32u64 { break }
-                    if blk.kind != .Image { continue }
-                    if s.chapter_images.contains(blk.text) { continue }
-                    if doc.read_asset(blk.text) is .Some(raw) {
-                        if decode_inline_image(raw.view_of(), 660u32, 620u32) is .Some(img) {
-                            let iid = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
-                            s.chapter_images.insert(blk.text.clone(), iid)
-                            s.chapter_img_sizes.insert(blk.text.clone(), (img.w.to_f32(), img.h.to_f32()))
-                            uploaded += 1u64
-                        }
-                    }
-                }
-            }
-        }
-        .Pdf { doc } => {
-            // Lazy sliding window: pre-render [current-1 .. current+2] at crisp 1440px width for fluid wheel scrolling!
-            let win_lo = if s.current_page > s.pdf_stream_start { s.current_page - 1u32 } else { s.pdf_stream_start }
-            let win_hi = std.num.min<u32>(doc.pages, s.current_page + 3u32)
-
-            for p in win_lo..win_hi {
-                if !s.pdf_tex_cache.contains(p) {
-                    let rendered: Option<hoofy.doc.RenderedPage> = try {
-                        .Some(doc.render_page(p, 1440u32, s.typography.pdf_dark_ink)?)
-                    } catch { _ => .None }
-                    if rendered is .Some(raw_pg) {
-                        let pg = if s.pdf_auto_crop {
-                            hoofy.doc.pdf.crop_rgba_page(raw_pg, 16u32)
-                        } else {
-                            move raw_pg
-                        }
-                        let asp = pg.height.to_f32() / std.num.max<f32>(1.0, pg.width.to_f32())
-                        s.pdf_page_aspects.insert(p, asp)
-                        // Use portrait body pages (or page 1+) as the default height estimate for off-screen slots
-                        if (p > 0u32 && asp >= 1.0) || (p == 0u32 && doc.pages == 1u32) {
-                            s.pdf_default_aspect = asp
-                        }
-                        let iid = sh.upload_image(pg.rgba.view_of(), pg.width.to_u64(), pg.height.to_u64())
-                        s.pdf_tex_cache.insert(p, PdfTexSlot { img: iid, width: pg.width, height: pg.height })
-                        s.pdf_tex_order.push(p)
-                        s.pdf_quad_cache.insert(p, pg.text_quads.clone())
-
-                        if p == s.current_page {
-                            s.last_rendered_page = .Some(clone_rendered_page(pg))
-                            s.page_text_quads = pg.text_quads.clone()
-                        }
-
-                        // Evict oldest GPU texture outside the active window when >10 pages are cached
-                        while s.pdf_tex_order.len() > 10u64 {
-                            let evict_idx: Option<u64> = .None
-                            for oi in 0..s.pdf_tex_order.len() {
-                                let cand = s.pdf_tex_order[oi]
-                                if cand < win_lo || cand >= win_hi {
-                                    evict_idx = .Some(oi)
-                                    break
-                                }
-                            }
-                            if evict_idx is .Some(ei) {
-                                let ev_p = s.pdf_tex_order[ei]
-                                let next_ord: Vec<u32> = []
-                                for oi in 0..s.pdf_tex_order.len() {
-                                    if oi != ei { next_ord.push(s.pdf_tex_order[oi]) }
-                                }
-                                s.pdf_tex_order = move next_ord
-                                if s.pdf_tex_cache.remove(ev_p) is .Some(old_slot) {
-                                    if !old_slot.img.is_none() { sh.release_image(old_slot.img) }
-                                }
-                            } else {
-                                break
-                            }
-                        }
-                    }
-                }
-            }
-
-            if s.pdf_quad_cache.lookup(s.current_page) is .Some(qs) {
-                s.page_text_quads = qs.clone()
-                s.pdf_col_mode = hoofy.doc.pdf.detect_pdf_columns(qs.view_of())
-                s.pdf_reflow_chapter = if s.pdf_reflow_mode {
-                    .Some(hoofy.doc.pdf.pdf_quads_to_reflow_chapter(s.current_page, "Página ${s.current_page + 1u32}", qs.view_of()))
-                } else {
-                    .None
-                }
-            }
-            if !s.page_img_right.is_none() {
-                sh.release_image(s.page_img_right)
-                s.page_img_right = ui.ImageId.none()
-                s.page_img_right_w = 0.0
-                s.page_img_right_h = 0.0
-            }
-        }
-        .Manga { doc } => {
-            release_pdf_tex_cache(mut s, mut sh)
-            let pair = hoofy.doc.compute_spread_pair(
-                s.current_page,
-                doc.page_count(),
-                if s.manga_panel_zoom { .Single } else { s.layout_mode },
-                s.direction,
-                true,
-            )
-            if pair.left is .Some(lp) {
-                let r0: Option<hoofy.doc.RenderedPage> = match s.manga_cache.get(lp) {
-                    .Some(cached) => .Some(move cached)
-                    .None => {
-                        let fresh: Option<hoofy.doc.RenderedPage> = try { .Some(doc.render_page(lp, 1440u32)?) } catch { _ => .None }
-                        if fresh is .Some(fp) {
-                            let cpy = clone_rendered_page(fp)
-                            s.manga_cache.put(move cpy)
-                            .Some(move fp)
-                        } else {
-                            .None
-                        }
-                    }
-                }
-                if r0 is .Some(full_pg) {
-                    s.last_rendered_page = .Some(clone_rendered_page(full_pg))
-                    let show_pg = if s.manga_panel_zoom {
-                        let panels = hoofy.doc.manga.detect_manga_panels(full_pg.rgba.view_of(), full_pg.width, full_pg.height, s.direction)
-                        s.manga_panels = panels.clone()
-                        let pi = if s.manga_panel_idx < panels.len() { s.manga_panel_idx } else { 0u64 }
-                        s.manga_panel_idx = pi
-                        if !panels.is_empty() {
-                            hoofy.doc.manga.crop_panel_rgba(full_pg, panels[pi])
-                        } else {
-                            move full_pg
-                        }
-                    } else {
-                        s.manga_panels = []
-                        move full_pg
-                    }
-                    s.page_img_left = upload_or_replace(mut sh, s.page_img_left, show_pg.rgba.view_of(), show_pg.width, show_pg.height)
-                    // Store natural texture dimensions; draw_manga_sheet fits responsively to live viewport!
-                    s.page_img_left_w = show_pg.width.to_f32()
-                    s.page_img_left_h = show_pg.height.to_f32()
-                }
-            }
-            if !s.manga_panel_zoom && pair.right is .Some(rp) {
-                let r1: Option<hoofy.doc.RenderedPage> = match s.manga_cache.get(rp) {
-                    .Some(cached) => .Some(move cached)
-                    .None => try { .Some(doc.render_page(rp, 1440u32)?) } catch { _ => .None }
-                }
-                if r1 is .Some(pg) {
-                    s.page_img_right = upload_or_replace(mut sh, s.page_img_right, pg.rgba.view_of(), pg.width, pg.height)
-                    s.page_img_right_w = pg.width.to_f32()
-                    s.page_img_right_h = pg.height.to_f32()
-                }
-            } else if !s.page_img_right.is_none() {
-                sh.release_image(s.page_img_right)
-                s.page_img_right = ui.ImageId.none()
-                s.page_img_right_w = 0.0
-                s.page_img_right_h = 0.0
-            }
-            s.page_text_quads = []
-        }
-        _ => {
-            release_pdf_tex_cache(mut s, mut sh)
-            if !s.page_img_left.is_none() {
-                sh.release_image(s.page_img_left)
-                s.page_img_left = ui.ImageId.none()
-            }
-            if !s.page_img_right.is_none() {
-                sh.release_image(s.page_img_right)
-                s.page_img_right = ui.ImageId.none()
-            }
-        }
-    }
-}
-
-priv fn upload_or_replace(
-    mut sh: ui.Window,
-    current: ui.ImageId,
-    rgba: [u8],
-    w: u32,
-    h: u32,
-) -> ui.ImageId needs { ui.WindowHost } {
-    if current.is_none() {
-        sh.upload_image(rgba, w.to_u64(), h.to_u64())
-    } else {
-        sh.replace_image(current, rgba, w.to_u64(), h.to_u64())
-    }
-}
-
-/// Non-blocking Omarchy live theme check driven by kernel inotify events via `watch.Watch`.
-priv fn poll_omarchy_watch(
-    mut s: AppState,
-    move watcher: Option<watch.Watch>,
-    mut scene: ui.Scene<AppMsg>,
-) -> Option<watch.Watch> needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
-    let (changed, next_w): (bool, Option<watch.Watch>) = match move watcher {
-        .Some(w) => {
-            let hit = if s.selected_theme_id == "omarchy" {
-                let evs: Vec<watch.Event> = []
-                let n = try { w.next_batch(mut evs, 0u64)? } catch { std.sys.IoError { .. } => 0u64 }
-                n > 0u64
-            } else {
-                false
-            }
-            (hit, .Some(move w))
-        }
-        .None => (false, .None)
-    }
-    if changed {
-        let latest = hoofy.theme.load_omarchy_snapshot()
-        let prev_gen = match s.omarchy { .Some(o) => o.generation.clone(), .None => "" }
-        let new_gen = match latest { .Some(o) => o.generation.clone(), .None => "" }
-        if new_gen != prev_gen {
-            s.omarchy = move latest
-            refresh_effective_theme(mut s)
-            scene.invalidate()
-            if s.omarchy is .Some(snap) {
-                s.status_msg = "Omarchy actualizado en vivo: ${snap.theme_name}"
-            }
-        }
-    }
-    move next_w
-}
-
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, hoofy.doc.pdf.PdfiumC, ui.WindowHost } {
         let paths = hoofy.platform.resolve_paths()
@@ -1922,6 +2398,7 @@ pub fn main() -> u8 {
         let open_res = try {
             provide { sql.sqlite.Open(paths.db_path, sql.sqlite.OpenOptions {}) } {
                 hoofy.storage.migrate()?
+                let _ = try { hoofy.storage.ensure_search_index_ready()?; true } catch { _ => false }
                 run_desktop_session(paths)
             }
         } catch {
@@ -1932,228 +2409,4 @@ pub fn main() -> u8 {
         }
         open_res
     }
-}
-
-/// Register literary editorial Serif & Display Serif font faces on the native window.
-pub fn register_atelier_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
-    if !sh.font(FACE_SERIF, "/usr/share/fonts/noto/NotoSerif-Regular.ttf", 0u8) {
-        if !sh.font(FACE_SERIF, "Noto Serif", 0u8) {
-            if !sh.font(FACE_SERIF, "/usr/share/fonts/TTF/DejaVuSerif.ttf", 0u8) {
-                let _ = sh.font(FACE_SERIF, "Georgia", 0u8)
-            }
-        }
-    }
-    if !sh.font(FACE_SERIF_BOLD, "/usr/share/fonts/noto/NotoSerif-Bold.ttf", 3u8) {
-        if !sh.font(FACE_SERIF_BOLD, "Noto Serif", 3u8) {
-            if !sh.font(FACE_SERIF_BOLD, "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf", 3u8) {
-                let _ = sh.font(FACE_SERIF_BOLD, "Georgia", 3u8)
-            }
-        }
-    }
-    if !sh.font(FACE_SERIF_ITALIC, "/usr/share/fonts/noto/NotoSerif-Italic.ttf", 0u8) {
-        if !sh.font(FACE_SERIF_ITALIC, "/usr/share/fonts/TTF/DejaVuSerif-Italic.ttf", 0u8) {
-            let _ = sh.font(FACE_SERIF_ITALIC, "Noto Serif", 0u8)
-        }
-    }
-    if !sh.font(FACE_DISPLAY, "/usr/share/fonts/noto/NotoSerifDisplay-Bold.ttf", 3u8) {
-        if !sh.font(FACE_DISPLAY, "/usr/share/fonts/noto/NotoSerif-Bold.ttf", 3u8) {
-            if !sh.font(FACE_DISPLAY, "Noto Serif", 3u8) {
-                let _ = sh.font(FACE_DISPLAY, "Georgia", 3u8)
-            }
-        }
-    }
-}
-
-/// Dynamically register or re-register App UI, Reading, and Mono fonts whenever `s.fonts_dirty` is set.
-priv fn sync_app_fonts(
-    mut s: AppState,
-    mut sh: ui.Window,
-    mut scene: ui.Scene<AppMsg>,
-) needs { ui.WindowHost } {
-    if !s.fonts_dirty { return }
-    s.fonts_dirty = false
-
-    // 1. Reading & Display faces
-    let rfam = s.app_reading_font.trim()
-    if rfam.is_empty() {
-        register_atelier_fonts(mut sh)
-    } else {
-        let ok = sh.font(FACE_SERIF, rfam, 0u8)
-        if ok {
-            if !sh.font(FACE_SERIF_BOLD, rfam, 3u8) {
-                let _ = sh.font(FACE_SERIF_BOLD, rfam, 0u8)
-            }
-            if !sh.font(FACE_SERIF_ITALIC, "${rfam} Italic", 0u8) {
-                let _ = sh.font(FACE_SERIF_ITALIC, rfam, 0u8)
-            }
-            if !sh.font(FACE_DISPLAY, rfam, 3u8) {
-                let _ = sh.font(FACE_DISPLAY, rfam, 0u8)
-            }
-        } else {
-            register_atelier_fonts(mut sh)
-            s.status_msg = "Fuente de lectura no encontrada: ${rfam} (usando Atelier Serif)"
-        }
-    }
-
-    // 2. Application UI faces (menus, buttons, sidebars, library, notes, modals)
-    let ufam = s.app_ui_font.trim()
-    if ufam.is_empty() {
-        s.ui_font_loaded = false
-    } else {
-        let ok = sh.font(FACE_UI_REGULAR, ufam, 0u8)
-        if ok {
-            if !sh.font(FACE_UI_MEDIUM, ufam, 1u8) {
-                let _ = sh.font(FACE_UI_MEDIUM, ufam, 0u8)
-            }
-            if !sh.font(FACE_UI_SEMIBOLD, ufam, 2u8) {
-                if !sh.font(FACE_UI_SEMIBOLD, ufam, 3u8) {
-                    let _ = sh.font(FACE_UI_SEMIBOLD, ufam, 0u8)
-                }
-            }
-            s.ui_font_loaded = true
-        } else {
-            s.ui_font_loaded = false
-            s.status_msg = "Fuente UI no encontrada: ${ufam} (usando Sistema)"
-        }
-    }
-
-    // 3. Monospace face
-    let mfam = s.app_mono_font.trim()
-    if mfam.is_empty() {
-        s.mono_font_loaded = false
-    } else {
-        let ok = sh.font(FACE_UI_MONO, mfam, 0u8)
-        s.mono_font_loaded = ok
-        if !ok {
-            s.status_msg = "Fuente mono no encontrada: ${mfam}"
-        }
-    }
-
-    scene.invalidate()
-}
-
-priv fn run_desktop_session(
-    paths: hoofy.platform.AppPaths,
-) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, sql.Db, hoofy.doc.pdf.PdfiumC, ui.WindowHost } {
-    let args = std.os.args()
-
-    // Initialize state from SQLite + user TOML themes + Omarchy active theme
-    let state = AppState {}
-    state.user_themes = hoofy.platform.load_user_themes(paths.themes_dir)
-    state.omarchy = hoofy.theme.load_omarchy_snapshot()
-    state.books = try { hoofy.storage.list_books()? } catch { _ => [] }
-
-    if try { hoofy.storage.get_pref("theme")? } catch { _ => .None } is .Some(saved_th) {
-        state.selected_theme_id = saved_th
-    }
-    if try { hoofy.storage.get_pref("manga_auto_dark")? } catch { _ => .None } is .Some(md) {
-        state.manga_auto_dark = md != "0"
-    }
-    state.typography = try { hoofy.storage.load_typography_prefs()? } catch { _ => state.typography }
-    if try { hoofy.storage.get_pref("obsidian_vault")? } catch { _ => .None } is .Some(ov) {
-        state.obsidian_vault_dir = ov
-    }
-    if try { hoofy.storage.get_pref("local_sync_dir")? } catch { _ => .None } is .Some(ls) {
-        state.local_sync_dir = ls
-    }
-    if try { hoofy.storage.get_pref("portals_json")? } catch { _ => .None } is .Some(pj) {
-        state.portals = hoofy.core.PortalDeck.from_json(pj)
-    }
-    if try { hoofy.storage.get_pref("auto_smart_profile")? } catch { _ => .None } is .Some(sp) {
-        state.auto_smart_profile = sp == "1"
-    }
-    if try { hoofy.storage.get_pref("app_ui_font")? } catch { _ => .None } is .Some(uf) {
-        state.app_ui_font = uf.clone()
-        state.ui_font_custom_input = uf
-    }
-    if try { hoofy.storage.get_pref("app_reading_font")? } catch { _ => .None } is .Some(rf) {
-        state.app_reading_font = rf.clone()
-        state.reading_font_custom_input = rf
-    }
-    if try { hoofy.storage.get_pref("app_mono_font")? } catch { _ => .None } is .Some(mf) {
-        state.app_mono_font = mf
-    }
-    state.system_fonts = hoofy.platform.discover_system_fonts()
-    state.fonts_dirty = true
-    refresh_effective_theme(mut state)
-    load_theme_into_editor(mut state, state.theme.clone())
-
-    let active_doc = ActiveDoc.None
-    defer active_doc.close()
-
-    let ts = now_secs()
-    state.session_start_ts = ts
-    if args.len() > 0u64 && !args[0u64].starts_with("-") {
-        if args[0u64].starts_with("hoofy://") {
-            if !open_deeplink_into_app(mut state, mut active_doc, args[0u64], paths.cache_dir, ts) {
-                open_path_into_app(mut state, mut active_doc, ":builtin:welcome", paths.cache_dir, ts)
-            }
-        } else {
-            open_path_into_app(mut state, mut active_doc, args[0u64], paths.cache_dir, ts)
-        }
-    } else if !state.books.is_empty() {
-        open_path_into_app(mut state, mut active_doc, state.books[0u64].file_path.clone(), paths.cache_dir, ts)
-    } else {
-        open_path_into_app(mut state, mut active_doc, ":builtin:welcome", paths.cache_dir, ts)
-    }
-
-    // Attach non-blocking event-driven inotify watcher to Omarchy's active theme dir
-    let omarchy_watcher: Option<watch.Watch> = match hoofy.theme.resolve_omarchy_current_dir() {
-        .Some(dir) => try {
-            let w = watch.Watch.open(watch.Config.new())?
-            let _ = w.attach(dir)
-            Option.Some(move w)
-        } catch { std.sys.IoError { .. } => .None }
-        .None => .None
-    }
-    defer {
-        if move omarchy_watcher is .Some(w) { w.close() }
-    }
-
-    let win_theme = if state.theme.is_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
-    let sh = ui.Window.open(1280.0, 820.0, "Hoofy Reader — Atelier Editorial", win_theme, ui.SurfaceMode.Standard {})
-    if !sh.is_open() { return 2u8 }
-    defer sh.close()
-    register_atelier_fonts(mut sh)
-
-    let scene = ui.Scene.new<AppMsg>(1280.0, 820.0)
-    sync_app_fonts(mut state, mut sh, mut scene)
-    sync_library_covers(mut state, paths.cache_dir, mut sh)
-    sync_gpu_pages(mut state, active_doc, mut sh)
-    sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
-
-    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut scene, 16u64)
-    let done = false
-    defer { if !done { drv.abort(mut scene) } }
-
-    loop {
-        match move pump {
-            .Done => break
-            .Draw => {
-                omarchy_watcher = poll_omarchy_watch(mut state, move omarchy_watcher, mut scene)
-                sync_app_fonts(mut state, mut sh, mut scene)
-                sync_pdf_scroll_position(mut state, scene, now_secs())
-                sync_library_covers(mut state, paths.cache_dir, mut sh)
-                sync_gpu_pages(mut state, active_doc, mut sh)
-                sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
-                draw_app(state, mut scene.draft)
-                let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut scene, 16u64)
-                drv = move next_d
-                pump = move next_p
-            }
-            .On { msg } => {
-                let sink = ui.dispatch_prepare(mut scene)
-                handle_msg(mut state, mut active_doc, move msg, paths, true, mut sink)
-                sync_app_fonts(mut state, mut sh, mut scene)
-                sync_library_covers(mut state, paths.cache_dir, mut sh)
-                sync_gpu_pages(mut state, active_doc, mut sh)
-                sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
-                ui.dispatch_commit(mut scene, move sink)
-                pump = .Draw
-            }
-        }
-    }
-    flush_reading_session(mut state, now_secs())
-    done = true
-    0u8
 }

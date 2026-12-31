@@ -1,0 +1,787 @@
+/// Desktop runtime pipeline: GPU texture sync, Omarchy watcher, fonts/glass, window loop and entry.
+namespace hoofy.desktop
+/// Ensure every book in the Library has its cover thumbnail uploaded progressively (3 per draw tick).
+priv fn sync_library_covers(
+    mut s: AppState,
+    cache_dir: str,
+    mut sh: ui.Window,
+    mut scene: ui.Scene<AppMsg>,
+) needs { ui.WindowHost, std.sys.Fs, hoofy.doc.pdf.PdfiumC } {
+    if !s.covers_dirty { return }
+    let processed: u64 = 0u64
+    for b in s.books.clone() {
+        if s.cover_images.contains(b.id) { continue }
+        if processed >= 3u64 { break }
+        let img = ensure_book_cover_image(b.clone(), cache_dir)
+        let id = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+        s.cover_images.insert(b.id.clone(), id)
+        s.cover_sizes.insert(b.id.clone(), (img.w.to_f32(), img.h.to_f32()))
+        processed += 1u64
+    }
+    let all_done = true
+    for b in s.books {
+        if !s.cover_images.contains(b.id) {
+            all_done = false
+            break
+        }
+    }
+    if all_done {
+        s.covers_dirty = false
+    } else {
+        s.covers_dirty = true
+        scene.invalidate()
+    }
+}
+
+priv fn release_chapter_images(mut s: AppState, mut sh: ui.Window) needs { ui.WindowHost } {
+    let old = std.mem.replace(mut s.chapter_images, Map.new<str, ui.ImageId>())
+    old.for_each { _k, iid =>
+        if !iid.is_none() { sh.release_image(iid) }
+    }
+    s.chapter_img_sizes = Map.new<str, (f32, f32)>()
+}
+
+priv fn release_pdf_tex_cache(mut s: AppState, mut sh: ui.Window) needs { ui.WindowHost } {
+    let old = std.mem.replace(mut s.pdf_tex_cache, Map.new<u32, PdfTexSlot>())
+    old.for_each { _k, slot =>
+        if !slot.img.is_none() { sh.release_image(slot.img) }
+    }
+    s.pdf_tex_order = []
+    s.pdf_quad_cache = Map.new<u32, Vec<hoofy.doc.TextQuad>>()
+}
+
+/// Track continuous mouse-wheel scrolling over multi-page PDF streams and update `s.current_page` live!
+priv fn sync_pdf_scroll_position(
+    mut s: AppState,
+    scene: ui.Scene<AppMsg>,
+    ts: i64,
+) needs { sql.Db } {
+    if s.view != .Reader || s.digest_mode || s.pdf_reflow_mode { return }
+    let is_pdf = match s.active_book { .Some(b) => b.format == .Pdf, .None => false }
+    if !is_pdf || s.total_pages == 0u32 { return }
+
+    let sy = scene.scroll_of(reader_scroll_id(s.scroll_gen))
+    let vp = scene.vp()
+    let start_p = s.pdf_stream_start
+    let end_p = pdf_stream_end(s)
+    if start_p >= end_p { return }
+
+    let y_acc: f32 = 20.0
+    let vis_p = start_p
+    for p in start_p..end_p {
+        let (_dw, dh) = pdf_page_display_size(s, vp.w, vp.h, p)
+        // Frame padding (16) + page caption (~18) + col gaps (6 + 16) = ~56pt vertical chrome per sheet
+        let slot_h = dh + 56.0
+        vis_p = p
+        if y_acc + slot_h * 0.55 >= sy {
+            break
+        }
+        y_acc += slot_h
+    }
+
+    if vis_p != s.current_page {
+        s.current_page = vis_p
+        s.session_units_delta += 1i32
+        if s.pdf_quad_cache.lookup(vis_p) is .Some(qs) {
+            s.page_text_quads = qs.clone()
+        }
+        s.render_dirty = true
+        persist_reading_state(s, ts)
+    }
+}
+
+/// Render one PDF page into the GPU texture cache and update aspect/quads metadata.
+priv fn render_pdf_page_now(
+    mut s: AppState,
+    doc: hoofy.doc.pdf.PdfDoc,
+    p: u32,
+    target_width: u32,
+    win_lo: u32,
+    win_hi: u32,
+    mut sh: ui.Window,
+) -> bool needs { ui.WindowHost, hoofy.doc.pdf.PdfiumC } {
+    if s.pdf_tex_cache.contains(p) { return false }
+    let rendered: Option<hoofy.doc.RenderedPage> = try {
+        .Some(doc.render_page(p, target_width, s.typography.pdf_dark_ink)?)
+    } catch { _ => .None }
+    if rendered is .Some(raw_pg) {
+        let pg = if s.pdf_auto_crop {
+            hoofy.doc.pdf.crop_rgba_page(raw_pg, 16u32)
+        } else {
+            move raw_pg
+        }
+        let asp = pg.height.to_f32() / std.num.max<f32>(1.0, pg.width.to_f32())
+        s.pdf_page_aspects.insert(p, asp)
+        if (p > 0u32 && asp >= 1.0) || (p == 0u32 && doc.pages == 1u32) {
+            s.pdf_default_aspect = asp
+        }
+        let iid = sh.upload_image(pg.rgba.view_of(), pg.width.to_u64(), pg.height.to_u64())
+        s.pdf_tex_cache.insert(p, PdfTexSlot { img: iid, width: pg.width, height: pg.height })
+        s.pdf_tex_order.push(p)
+        s.pdf_quad_cache.insert(p, pg.text_quads.clone())
+
+        if p == s.current_page {
+            s.last_rendered_page = .Some(clone_rendered_page(pg))
+            s.page_text_quads = pg.text_quads.clone()
+        }
+
+        while s.pdf_tex_order.len() > 10u64 {
+            let evict_idx: Option<u64> = .None
+            for oi in 0..s.pdf_tex_order.len() {
+                let cand = s.pdf_tex_order[oi]
+                if cand < win_lo || cand >= win_hi {
+                    evict_idx = .Some(oi)
+                    break
+                }
+            }
+            if evict_idx is .Some(ei) {
+                let ev_p = s.pdf_tex_order[ei]
+                let next_ord: Vec<u32> = []
+                for oi in 0..s.pdf_tex_order.len() {
+                    if oi != ei { next_ord.push(s.pdf_tex_order[oi]) }
+                }
+                s.pdf_tex_order = move next_ord
+                if s.pdf_tex_cache.remove(ev_p) is .Some(old_slot) {
+                    if !old_slot.img.is_none() { sh.release_image(old_slot.img) }
+                }
+            } else {
+                break
+            }
+        }
+        return true
+    }
+    false
+}
+
+/// Render and upload active PDF / Manga / EPUB-inline page textures to GPU whenever `s.render_dirty`.
+priv fn sync_gpu_pages(
+    mut s: AppState,
+    active_doc: ActiveDoc,
+    mut sh: ui.Window,
+) needs { ui.WindowHost, std.sys.Fs, hoofy.doc.pdf.PdfiumC } {
+    if std.f32.abs(s.zoom - s.last_pdf_render_zoom) >= 0.20 {
+        s.last_pdf_render_zoom = s.zoom
+        s.pdf_tex_invalidate = true
+        s.render_dirty = true
+    }
+    if s.pdf_tex_invalidate {
+        release_pdf_tex_cache(mut s, mut sh)
+        s.pdf_tex_invalidate = false
+    }
+    if !s.render_dirty { return }
+    s.render_dirty = false
+    release_chapter_images(mut s, mut sh)
+
+    match active_doc {
+        .Epub { doc } => {
+            release_pdf_tex_cache(mut s, mut sh)
+            if !s.page_img_left.is_none() {
+                sh.release_image(s.page_img_left)
+                s.page_img_left = ui.ImageId.none()
+            }
+            if !s.page_img_right.is_none() {
+                sh.release_image(s.page_img_right)
+                s.page_img_right = ui.ImageId.none()
+            }
+            // Load inline images across every chapter currently visible in the continuous vertical scroll.
+            let start_ch = s.current_page.to_u64()
+            let end_ch = std.num.min<u64>(stream_end_chapter(s), doc.chapters.len())
+            let uploaded: u64 = 0u64
+            for sp in start_ch..end_ch {
+                let ch = doc.chapters[sp]
+                for blk in ch.blocks {
+                    if uploaded >= 256u64 { break }
+                    if blk.kind != .Image { continue }
+                    if s.chapter_images.contains(blk.text) { continue }
+                    if doc.read_asset(blk.text) is .Some(raw) {
+                        if decode_inline_image(raw.view_of(), 660u32, 620u32) is .Some(img) {
+                            let iid = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                            s.chapter_images.insert(blk.text.clone(), iid)
+                            s.chapter_img_sizes.insert(blk.text.clone(), (img.w.to_f32(), img.h.to_f32()))
+                            uploaded += 1u64
+                        }
+                    }
+                }
+            }
+        }
+        .Pdf { doc } => {
+            let target_w = std.num.clamp<f32>(std.f32.round(1440.0 * s.zoom), 1024.0, 3200.0).to_u32()
+            let win_lo = if s.current_page > s.pdf_stream_start { s.current_page - 1u32 } else { s.pdf_stream_start }
+            let win_hi = std.num.min<u32>(doc.pages, s.current_page + 3u32)
+
+            if !s.pdf_tex_cache.contains(s.current_page) {
+                let _ = render_pdf_page_now(mut s, doc, s.current_page, target_w, win_lo, win_hi, mut sh)
+            }
+            let rendered_neighbor = false
+            for p in win_lo..win_hi {
+                if rendered_neighbor { break }
+                if p == s.current_page { continue }
+                if s.pdf_tex_cache.contains(p) { continue }
+                let _ = render_pdf_page_now(mut s, doc, p, target_w, win_lo, win_hi, mut sh)
+                rendered_neighbor = true
+            }
+            let all_cached = true
+            for p in win_lo..win_hi {
+                if !s.pdf_tex_cache.contains(p) {
+                    all_cached = false
+                    break
+                }
+            }
+            if !all_cached {
+                s.render_dirty = true
+            }
+
+            s.pdf_page_links = doc.extract_links(s.current_page)
+            if s.pdf_quad_cache.lookup(s.current_page) is .Some(qs) {
+                s.page_text_quads = qs.clone()
+                s.pdf_col_mode = hoofy.doc.pdf.detect_pdf_columns(qs.view_of())
+                s.pdf_reflow_chapter = if s.pdf_reflow_mode {
+                    .Some(hoofy.doc.pdf.pdf_quads_to_reflow_chapter(s.current_page, "Página ${s.current_page + 1u32}", qs.view_of()))
+                } else {
+                    .None
+                }
+            }
+            if !s.page_img_right.is_none() {
+                sh.release_image(s.page_img_right)
+                s.page_img_right = ui.ImageId.none()
+                s.page_img_right_w = 0.0
+                s.page_img_right_h = 0.0
+            }
+        }
+        .Manga { doc } => {
+            release_pdf_tex_cache(mut s, mut sh)
+            let pair = hoofy.doc.compute_spread_pair(
+                s.current_page,
+                doc.page_count(),
+                if s.manga_panel_zoom { .Single } else { s.layout_mode },
+                s.direction,
+                true,
+            )
+            if pair.left is .Some(lp) {
+                s.manga_left_page = lp
+                let r0: Option<hoofy.doc.RenderedPage> = match s.manga_cache.get(lp) {
+                    .Some(cached) => .Some(move cached)
+                    .None => {
+                        let fresh: Option<hoofy.doc.RenderedPage> = try { .Some(doc.render_page(lp, 1440u32)?) } catch { _ => .None }
+                        if fresh is .Some(fp) {
+                            let cpy = clone_rendered_page(fp)
+                            s.manga_cache.put(move cpy)
+                            .Some(move fp)
+                        } else {
+                            .None
+                        }
+                    }
+                }
+                if r0 is .Some(full_pg) {
+                    s.last_rendered_page = .Some(clone_rendered_page(full_pg))
+                    let show_pg = if s.manga_panel_zoom {
+                        let panels = hoofy.doc.manga.detect_manga_panels(full_pg.rgba.view_of(), full_pg.width, full_pg.height, s.direction)
+                        s.manga_panels = panels.clone()
+                        let pi = if s.manga_panel_idx < panels.len() { s.manga_panel_idx } else { 0u64 }
+                        s.manga_panel_idx = pi
+                        if !panels.is_empty() {
+                            s.manga_left_panel = .Some(panels[pi].clone())
+                            hoofy.doc.manga.crop_panel_rgba(full_pg, panels[pi])
+                        } else {
+                            s.manga_left_panel = .None
+                            move full_pg
+                        }
+                    } else {
+                        s.manga_panels = []
+                        s.manga_left_panel = .None
+                        move full_pg
+                    }
+                    s.page_img_left = upload_or_replace(mut sh, s.page_img_left, show_pg.rgba.view_of(), show_pg.width, show_pg.height)
+                    // Store natural texture dimensions; draw_manga_sheet fits responsively to live viewport!
+                    s.page_img_left_w = show_pg.width.to_f32()
+                    s.page_img_left_h = show_pg.height.to_f32()
+                } else {
+                    s.manga_left_panel = .None
+                }
+            }
+            if !s.manga_panel_zoom && pair.right is .Some(rp) {
+                s.manga_right_page = rp
+                let r1: Option<hoofy.doc.RenderedPage> = match s.manga_cache.get(rp) {
+                    .Some(cached) => .Some(move cached)
+                    .None => try { .Some(doc.render_page(rp, 1440u32)?) } catch { _ => .None }
+                }
+                if r1 is .Some(pg) {
+                    s.manga_right_valid = true
+                    s.last_rendered_right = .Some(clone_rendered_page(pg))
+                    s.page_img_right = upload_or_replace(mut sh, s.page_img_right, pg.rgba.view_of(), pg.width, pg.height)
+                    s.page_img_right_w = pg.width.to_f32()
+                    s.page_img_right_h = pg.height.to_f32()
+                } else {
+                    s.manga_right_valid = false
+                    s.last_rendered_right = .None
+                }
+            } else {
+                s.manga_right_valid = false
+                s.last_rendered_right = .None
+                if !s.page_img_right.is_none() {
+                    sh.release_image(s.page_img_right)
+                    s.page_img_right = ui.ImageId.none()
+                    s.page_img_right_w = 0.0
+                    s.page_img_right_h = 0.0
+                }
+            }
+            s.page_text_quads = []
+        }
+        _ => {
+            release_pdf_tex_cache(mut s, mut sh)
+            if !s.page_img_left.is_none() {
+                sh.release_image(s.page_img_left)
+                s.page_img_left = ui.ImageId.none()
+            }
+            if !s.page_img_right.is_none() {
+                sh.release_image(s.page_img_right)
+                s.page_img_right = ui.ImageId.none()
+            }
+        }
+    }
+}
+
+priv fn upload_or_replace(
+    mut sh: ui.Window,
+    current: ui.ImageId,
+    rgba: [u8],
+    w: u32,
+    h: u32,
+) -> ui.ImageId needs { ui.WindowHost } {
+    if current.is_none() {
+        sh.upload_image(rgba, w.to_u64(), h.to_u64())
+    } else {
+        sh.replace_image(current, rgba, w.to_u64(), h.to_u64())
+    }
+}
+
+/// Non-blocking Omarchy live theme check driven by kernel inotify events via `watch.Watch`.
+priv fn poll_omarchy_watch(
+    mut s: AppState,
+    move watcher: Option<watch.Watch>,
+    mut scene: ui.Scene<AppMsg>,
+) -> Option<watch.Watch> needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let (changed, next_w): (bool, Option<watch.Watch>) = match move watcher {
+        .Some(w) => {
+            let hit = if s.selected_theme_id == "omarchy" {
+                let evs: Vec<watch.Event> = []
+                let n = try { w.next_batch(mut evs, 0u64)? } catch { std.sys.IoError { .. } => 0u64 }
+                n > 0u64
+            } else {
+                false
+            }
+            (hit, .Some(move w))
+        }
+        .None => (false, .None)
+    }
+    if changed {
+        let latest = hoofy.theme.load_omarchy_snapshot()
+        let prev_gen = match s.omarchy { .Some(o) => o.generation.clone(), .None => "" }
+        let new_gen = match latest { .Some(o) => o.generation.clone(), .None => "" }
+        if new_gen != prev_gen {
+            s.omarchy = move latest
+            refresh_effective_theme(mut s)
+            scene.invalidate()
+            if s.omarchy is .Some(snap) {
+                s.status_msg = "Omarchy actualizado en vivo: ${snap.theme_name}"
+            }
+        }
+    }
+    move next_w
+}
+/// Register literary editorial Serif & Display Serif font faces on the native window (Linux, macOS, Windows).
+pub fn register_atelier_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
+    match std.os.target() {
+        .MacOs => {
+            if !sh.font(FACE_SERIF, "New York", 0u8) {
+                if !sh.font(FACE_SERIF, "Iowan Old Style", 0u8) {
+                    if !sh.font(FACE_SERIF, "Charter", 0u8) {
+                        let _ = sh.font(FACE_SERIF, "Georgia", 0u8)
+                    }
+                }
+            }
+            if !sh.font(FACE_SERIF_BOLD, "New York", 3u8) {
+                if !sh.font(FACE_SERIF_BOLD, "Iowan Old Style", 3u8) {
+                    if !sh.font(FACE_SERIF_BOLD, "Charter", 3u8) {
+                        let _ = sh.font(FACE_SERIF_BOLD, "Georgia", 3u8)
+                    }
+                }
+            }
+            if !sh.font(FACE_SERIF_ITALIC, "Iowan Old Style Italic", 0u8) {
+                if !sh.font(FACE_SERIF_ITALIC, "Georgia Italic", 0u8) {
+                    let _ = sh.font(FACE_SERIF_ITALIC, "Georgia", 0u8)
+                }
+            }
+            if !sh.font(FACE_DISPLAY, "New York", 3u8) {
+                if !sh.font(FACE_DISPLAY, "Baskerville", 3u8) {
+                    let _ = sh.font(FACE_DISPLAY, "Georgia", 3u8)
+                }
+            }
+        }
+        .Windows => {
+            if !sh.font(FACE_SERIF, "Georgia", 0u8) {
+                if !sh.font(FACE_SERIF, "Cambria", 0u8) {
+                    let _ = sh.font(FACE_SERIF, "Palatino Linotype", 0u8)
+                }
+            }
+            if !sh.font(FACE_SERIF_BOLD, "Georgia", 3u8) {
+                if !sh.font(FACE_SERIF_BOLD, "Cambria", 3u8) {
+                    let _ = sh.font(FACE_SERIF_BOLD, "Palatino Linotype", 3u8)
+                }
+            }
+            if !sh.font(FACE_SERIF_ITALIC, "Georgia", 0u8) {
+                let _ = sh.font(FACE_SERIF_ITALIC, "Cambria", 0u8)
+            }
+            if !sh.font(FACE_DISPLAY, "Georgia", 3u8) {
+                let _ = sh.font(FACE_DISPLAY, "Cambria", 3u8)
+            }
+        }
+        _ => {
+            if !sh.font(FACE_SERIF, "/usr/share/fonts/noto/NotoSerif-Regular.ttf", 0u8) {
+                if !sh.font(FACE_SERIF, "Noto Serif", 0u8) {
+                    if !sh.font(FACE_SERIF, "/usr/share/fonts/TTF/DejaVuSerif.ttf", 0u8) {
+                        let _ = sh.font(FACE_SERIF, "Georgia", 0u8)
+                    }
+                }
+            }
+            if !sh.font(FACE_SERIF_BOLD, "/usr/share/fonts/noto/NotoSerif-Bold.ttf", 3u8) {
+                if !sh.font(FACE_SERIF_BOLD, "Noto Serif", 3u8) {
+                    if !sh.font(FACE_SERIF_BOLD, "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf", 3u8) {
+                        let _ = sh.font(FACE_SERIF_BOLD, "Georgia", 3u8)
+                    }
+                }
+            }
+            if !sh.font(FACE_SERIF_ITALIC, "/usr/share/fonts/noto/NotoSerif-Italic.ttf", 0u8) {
+                if !sh.font(FACE_SERIF_ITALIC, "/usr/share/fonts/TTF/DejaVuSerif-Italic.ttf", 0u8) {
+                    let _ = sh.font(FACE_SERIF_ITALIC, "Noto Serif", 0u8)
+                }
+            }
+            if !sh.font(FACE_DISPLAY, "/usr/share/fonts/noto/NotoSerifDisplay-Bold.ttf", 3u8) {
+                if !sh.font(FACE_DISPLAY, "/usr/share/fonts/noto/NotoSerif-Bold.ttf", 3u8) {
+                    if !sh.font(FACE_DISPLAY, "Noto Serif", 3u8) {
+                        let _ = sh.font(FACE_DISPLAY, "Georgia", 3u8)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Dynamically register or re-register App UI, Reading, and Mono fonts whenever `s.fonts_dirty` is set.
+priv fn sync_app_fonts(
+    mut s: AppState,
+    mut sh: ui.Window,
+    mut scene: ui.Scene<AppMsg>,
+) needs { ui.WindowHost } {
+    if !s.fonts_dirty { return }
+    s.fonts_dirty = false
+
+    // 1. Reading & Display faces
+    let rfam = s.app_reading_font.trim()
+    if rfam.is_empty() {
+        register_atelier_fonts(mut sh)
+    } else {
+        let ok = sh.font(FACE_SERIF, rfam, 0u8)
+        if ok {
+            if !sh.font(FACE_SERIF_BOLD, rfam, 3u8) {
+                let _ = sh.font(FACE_SERIF_BOLD, rfam, 0u8)
+            }
+            if !sh.font(FACE_SERIF_ITALIC, "${rfam} Italic", 0u8) {
+                let _ = sh.font(FACE_SERIF_ITALIC, rfam, 0u8)
+            }
+            if !sh.font(FACE_DISPLAY, rfam, 3u8) {
+                let _ = sh.font(FACE_DISPLAY, rfam, 0u8)
+            }
+        } else {
+            register_atelier_fonts(mut sh)
+            s.status_msg = "Fuente de lectura no encontrada: ${rfam} (usando Atelier Serif)"
+        }
+    }
+
+    // 2. Application UI faces (menus, buttons, sidebars, library, notes, modals)
+    let ufam = s.app_ui_font.trim()
+    if ufam.is_empty() {
+        s.ui_font_loaded = false
+    } else {
+        let ok = sh.font(FACE_UI_REGULAR, ufam, 0u8)
+        if ok {
+            if !sh.font(FACE_UI_MEDIUM, ufam, 1u8) {
+                let _ = sh.font(FACE_UI_MEDIUM, ufam, 0u8)
+            }
+            if !sh.font(FACE_UI_SEMIBOLD, ufam, 2u8) {
+                if !sh.font(FACE_UI_SEMIBOLD, ufam, 3u8) {
+                    let _ = sh.font(FACE_UI_SEMIBOLD, ufam, 0u8)
+                }
+            }
+            s.ui_font_loaded = true
+        } else {
+            s.ui_font_loaded = false
+            s.status_msg = "Fuente UI no encontrada: ${ufam} (usando Sistema)"
+        }
+    }
+
+    // 3. Monospace face
+    let mfam = s.app_mono_font.trim()
+    if mfam.is_empty() {
+        s.mono_font_loaded = false
+    } else {
+        let ok = sh.font(FACE_UI_MONO, mfam, 0u8)
+        s.mono_font_loaded = ok
+        if !ok {
+            s.status_msg = "Fuente mono no encontrada: ${mfam}"
+        }
+    }
+
+    scene.invalidate()
+}
+
+/// Build native window glass/transparency knobs for Wayland/X11/macOS from current AppState.
+priv fn build_window_glass_knobs(s: AppState) -> ui.GlassKnobs {
+    let disp = effective_display_theme(s)
+    if !is_glass_active(s) {
+        return ui.GlassKnobs.off()
+    }
+    let tint_rgb: u32 = (disp.bg.r.to_u32() << 16u32) | (disp.bg.g.to_u32() << 8u32) | disp.bg.b.to_u32()
+    ui.GlassKnobs {
+        glass_opacity: std.num.clamp<f32>(1.0 - s.bg_opacity, 0.0, 1.0)
+        frost_opacity: if s.bg_blur { std.num.clamp<f32>(s.bg_blur_strength, 0.15, 1.0) } else { 0.0 }
+        tint_alpha: if s.bg_blur { 0.18 } else { 0.0 }
+        corner_radius: disp.radius_md
+        tint_rgb
+        style: ui.GlassStyle.Regular
+        appearance: if disp.is_dark { ui.GlassAppearance.Dark } else { ui.GlassAppearance.Light }
+    }
+}
+
+priv fn glass_state_sig(s: AppState) -> u64 {
+    let disp = effective_display_theme(s)
+    let a = std.f32.round(s.bg_opacity * 100.0).to_u64()
+    let b = if s.bg_blur { 1u64 } else { 0u64 }
+    let f = std.f32.round(s.bg_blur_strength * 100.0).to_u64()
+    let d = if disp.is_dark { 1u64 } else { 0u64 }
+    (a << 16u64) | (f << 4u64) | (b << 1u64) | d
+}
+
+/// Write periodic single-instance heartbeat and drain incoming `hoofy://` / file inbox targets.
+priv fn service_instance_and_inbox(
+    mut state: AppState,
+    mut active_doc: ActiveDoc,
+    paths: hoofy.platform.AppPaths,
+    mut last_heartbeat: i64,
+    mut scene: ui.Scene<AppMsg>,
+) -> i64 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, sql.Db, hoofy.doc.pdf.PdfiumC } {
+    let now = now_secs()
+    if now - last_heartbeat >= 2i64 {
+        hoofy.platform.write_instance_heartbeat(paths.data_dir, now)
+        last_heartbeat = now
+    }
+    let targets = hoofy.platform.drain_inbox_targets(paths.data_dir)
+    if !targets.is_empty() {
+        for target in targets {
+            if target.starts_with("hoofy://") {
+                if !open_deeplink_into_app(mut state, mut active_doc, target.clone(), paths.cache_dir, now) {
+                    open_path_into_app(mut state, mut active_doc, ":builtin:welcome", paths.cache_dir, now)
+                }
+            } else {
+                open_path_into_app(mut state, mut active_doc, target.clone(), paths.cache_dir, now)
+            }
+        }
+        scene.invalidate()
+    }
+    last_heartbeat
+}
+
+pub fn run_desktop_session(
+    paths: hoofy.platform.AppPaths,
+) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, sql.Db, hoofy.doc.pdf.PdfiumC, ui.WindowHost } {
+    let args = std.os.args()
+    let ts = now_secs()
+    if args.len() > 0u64 && !args[0u64].starts_with("-")
+        && hoofy.platform.is_another_instance_fresh(paths.data_dir, ts, 6i64) {
+        let _ = hoofy.platform.enqueue_inbox_target(paths.data_dir, args[0u64].clone())
+        return 0u8
+    }
+    hoofy.platform.write_instance_heartbeat(paths.data_dir, ts)
+    defer { hoofy.platform.clear_instance_heartbeat(paths.data_dir) }
+
+    // Initialize state from SQLite + user TOML themes + Omarchy active theme (Linux only)
+    let state = AppState {}
+    state.user_themes = hoofy.platform.load_user_themes(paths.themes_dir)
+    if hoofy.platform.is_linux() {
+        state.omarchy = hoofy.theme.load_omarchy_snapshot()
+    }
+
+    if try { hoofy.storage.get_pref("theme")? } catch { _ => .None } is .Some(saved_th) {
+        state.selected_theme_id = saved_th
+    }
+    if try { hoofy.storage.get_pref("manga_auto_dark")? } catch { _ => .None } is .Some(md) {
+        state.manga_auto_dark = md == "1"
+    }
+    state.typography = try { hoofy.storage.load_typography_prefs()? } catch { _ => state.typography }
+    if try { hoofy.storage.get_pref("obsidian_vault")? } catch { _ => .None } is .Some(ov) {
+        state.obsidian_vault_dir = ov
+    }
+    if try { hoofy.storage.get_pref("local_sync_dir")? } catch { _ => .None } is .Some(ls) {
+        state.local_sync_dir = ls
+    }
+    if try { hoofy.storage.get_pref("portals_json")? } catch { _ => .None } is .Some(pj) {
+        state.portals = hoofy.core.PortalDeck.from_json(pj)
+    }
+    if try { hoofy.storage.get_pref("auto_smart_profile")? } catch { _ => .None } is .Some(sp) {
+        state.auto_smart_profile = sp == "1"
+    }
+    if try { hoofy.storage.get_pref("app_ui_font")? } catch { _ => .None } is .Some(uf) {
+        state.app_ui_font = uf.clone()
+        state.ui_font_custom_input = uf
+    }
+    if try { hoofy.storage.get_pref("app_reading_font")? } catch { _ => .None } is .Some(rf) {
+        state.app_reading_font = rf.clone()
+        state.reading_font_custom_input = rf
+    }
+    if try { hoofy.storage.get_pref("app_mono_font")? } catch { _ => .None } is .Some(mf) {
+        state.app_mono_font = mf
+    }
+    if try { hoofy.storage.get_pref("bg_opacity_pct")? } catch { _ => .None } is .Some(bp) {
+        state.bg_opacity = parse_pct_pref(bp, 40u32, 100u32, 100u32).to_f32() / 100.0
+    }
+    if try { hoofy.storage.get_pref("sheet_opacity_pct")? } catch { _ => .None } is .Some(sp) {
+        state.sheet_opacity = parse_pct_pref(sp, 50u32, 100u32, 100u32).to_f32() / 100.0
+    }
+    if try { hoofy.storage.get_pref("bg_blur")? } catch { _ => .None } is .Some(bb) {
+        state.bg_blur = bb == "1"
+    }
+    if try { hoofy.storage.get_pref("bg_blur_pct")? } catch { _ => .None } is .Some(bf) {
+        state.bg_blur_strength = parse_pct_pref(bf, 15u32, 100u32, 75u32).to_f32() / 100.0
+    }
+    if try { hoofy.storage.get_pref("ui_lang")? } catch { _ => .None } is .Some(ul) {
+        state.ui_lang = hoofy.core.UiLang.from_str(ul)
+    }
+    if try { hoofy.storage.get_pref("book_sort")? } catch { _ => .None } is .Some(bs) {
+        state.book_sort = hoofy.storage.BookSortOrder.from_str(bs)
+    }
+    if try { hoofy.storage.get_pref("watch_folder_dir")? } catch { _ => .None } is .Some(wf) {
+        state.watch_folder_dir = wf
+    }
+    if try { hoofy.storage.get_pref("ankiconnect_url")? } catch { _ => .None } is .Some(au) {
+        if !au.trim().is_empty() { state.ankiconnect_url = au }
+    }
+    state.tts_engine = hoofy.platform.detect_tts_engine() ?? ""
+    refresh_library_books(mut state)
+    state.system_fonts = hoofy.platform.discover_system_fonts()
+    state.fonts_dirty = true
+    refresh_effective_theme(mut state)
+    load_theme_into_editor(mut state, state.theme.clone())
+
+    let active_doc = ActiveDoc.None
+    defer active_doc.close()
+
+    state.session_start_ts = ts
+    if args.len() > 0u64 && !args[0u64].starts_with("-") {
+        if args[0u64].starts_with("hoofy://") {
+            if !open_deeplink_into_app(mut state, mut active_doc, args[0u64], paths.cache_dir, ts) {
+                open_path_into_app(mut state, mut active_doc, ":builtin:welcome", paths.cache_dir, ts)
+            }
+        } else {
+            open_path_into_app(mut state, mut active_doc, args[0u64], paths.cache_dir, ts)
+        }
+    } else if !state.books.is_empty() {
+        open_path_into_app(mut state, mut active_doc, state.books[0u64].file_path.clone(), paths.cache_dir, ts)
+    } else {
+        open_path_into_app(mut state, mut active_doc, ":builtin:welcome", paths.cache_dir, ts)
+    }
+
+    // Attach non-blocking event-driven inotify watcher to Omarchy's active theme dir (Linux only)
+    let omarchy_watcher: Option<watch.Watch> = if hoofy.platform.is_linux() {
+        match hoofy.theme.resolve_omarchy_current_dir() {
+            .Some(dir) => try {
+                let w = watch.Watch.open(watch.Config.new())?
+                let _ = w.attach(dir)
+                Option.Some(move w)
+            } catch { std.sys.IoError { .. } => .None }
+            .None => .None
+        }
+    } else {
+        .None
+    }
+    defer {
+        if move omarchy_watcher is .Some(w) { w.close() }
+    }
+
+    let win_is_dark = effective_display_theme(state).is_dark
+    let win_theme = if win_is_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let sh = ui.Window.open(1280.0, 820.0, "Hoofy Reader — Atelier Editorial", win_theme, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    register_atelier_fonts(mut sh)
+    let applied_glass_sig = glass_state_sig(state)
+    let _ = sh.set_glass(build_window_glass_knobs(state))
+
+    let scene = ui.Scene.new<AppMsg>(1280.0, 820.0)
+    sync_app_fonts(mut state, mut sh, mut scene)
+    sync_library_covers(mut state, paths.cache_dir, mut sh, mut scene)
+    sync_gpu_pages(mut state, active_doc, mut sh)
+    sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
+
+    let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut scene, 16u64)
+    let done = false
+    defer { if !done { drv.abort(mut scene) } }
+    let last_heartbeat = ts
+
+    loop {
+        match move pump {
+            .Done => break
+            .Draw => {
+                last_heartbeat = service_instance_and_inbox(mut state, mut active_doc, paths, mut last_heartbeat, mut scene)
+                omarchy_watcher = poll_omarchy_watch(mut state, move omarchy_watcher, mut scene)
+                let cur_dark = effective_display_theme(state).is_dark
+                if cur_dark != win_is_dark {
+                    win_is_dark = cur_dark
+                    let _ = sh.set_theme(if cur_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+                    scene.invalidate()
+                }
+                let cur_glass_sig = glass_state_sig(state)
+                if cur_glass_sig != applied_glass_sig {
+                    applied_glass_sig = cur_glass_sig
+                    let _ = sh.set_glass(build_window_glass_knobs(state))
+                    scene.invalidate()
+                }
+                sync_app_fonts(mut state, mut sh, mut scene)
+                sync_pdf_scroll_position(mut state, scene, now_secs())
+                sync_library_covers(mut state, paths.cache_dir, mut sh, mut scene)
+                sync_gpu_pages(mut state, active_doc, mut sh)
+                sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
+                draw_app(state, mut scene.draft)
+                let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut scene, 16u64)
+                drv = move next_d
+                pump = move next_p
+            }
+            .On { msg } => {
+                last_heartbeat = service_instance_and_inbox(mut state, mut active_doc, paths, mut last_heartbeat, mut scene)
+                let sink = ui.dispatch_prepare(mut scene)
+                handle_msg(mut state, mut active_doc, move msg, paths, true, mut sink)
+                let cur_dark = effective_display_theme(state).is_dark
+                if cur_dark != win_is_dark {
+                    win_is_dark = cur_dark
+                    let _ = sh.set_theme(if cur_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light })
+                }
+                let cur_glass_sig = glass_state_sig(state)
+                if cur_glass_sig != applied_glass_sig {
+                    applied_glass_sig = cur_glass_sig
+                    let _ = sh.set_glass(build_window_glass_knobs(state))
+                }
+                sync_app_fonts(mut state, mut sh, mut scene)
+                sync_library_covers(mut state, paths.cache_dir, mut sh, mut scene)
+                sync_gpu_pages(mut state, active_doc, mut sh)
+                sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
+                ui.dispatch_commit(mut scene, move sink)
+                if state.drag_autoscroll_dy != 0.0 && !state.drag_book_id.is_empty() {
+                    let _ = scene.scroll_id_by(library_scroll_id(), state.drag_autoscroll_dy)
+                }
+                pump = .Draw
+            }
+        }
+    }
+    flush_reading_session(mut state, now_secs())
+    done = true
+    0u8
+}

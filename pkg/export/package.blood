@@ -6,5 +6,6 @@ Package {
     test_caps: [.Fs]
     deps: [
         Dep { name: "hoofy.core" }
+        Dep { name: "hoofy.doc", caps: [.Fs] }
     ]
 }

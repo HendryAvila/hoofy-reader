@@ -480,6 +480,7 @@ pub fn draw_review_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
                 v.text("rv_t", "Repaso Espaciado (SM-2)", h_st)
                 v.row("rv_hr", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
                     v.button_styled("rv_anki", "Exportar Anki (.tsv)", plain, .DoExportAnkiTsv)
+                    v.button_styled("rv_ankic", "Enviar a AnkiConnect", plain, .DoPushAnkiConnect)
                     v.button_styled("rv_x", "✕", ghost, .CloseModal)
                 }
             }
@@ -563,7 +564,7 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
             v.text("ob_l", "Vault local de Obsidian (sync vivo bidireccional + deep-links hoofy://):", lbl_st)
             v.field(
                 "ob_in",
-                "/home/usuario/ObsidianVault",
+                hoofy.platform.example_vault_path(),
                 s.obsidian_vault_dir,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
             ) { move val => AppMsg.SetObsidianVaultInput { value: move val } }
@@ -578,7 +579,7 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
             v.text("ls_l", "Carpeta de sync local-first (Syncthing / Git / iCloud — journal LWW JSONL):", lbl_st)
             v.field(
                 "ls_in",
-                "/home/usuario/Sync/hoofy-reader",
+                hoofy.platform.example_sync_path(),
                 s.local_sync_dir,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
             ) { move val => AppMsg.SetLocalSyncDirInput { value: move val } }
@@ -586,6 +587,10 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
                 v.button_styled("ls_save", "Guardar carpeta", plain, .SaveLocalSyncDir)
                 v.button_styled("ls_sync", "Fusionar & sincronizar LWW", acc, .SyncLocalNow)
             }
+            v.row("ls_all_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.button_styled("ls_sync_all", "Sincronizar toda la biblioteca (LWW)", acc, .SyncAllLocalNow)
+            }
+            v.text_box("ls_hint", "Los tombstones, marcadores y el progreso de lectura se sincronizan automáticamente al fusionar.", .Fill, .Hug, lbl_st)
 
             draw_h_rule("sy_r3", t.clone(), mut v)
             v.row("sp_r", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>

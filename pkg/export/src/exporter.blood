@@ -240,3 +240,88 @@ pub fn export_to_file(
     std.sys.write_text(path, content)?
     len
 }
+
+/// Render a `BookDigest` as an Obsidian-friendly Markdown study guide with YAML frontmatter,
+/// compression stats, chapter headings, contextual blockquotes, and attached notes.
+pub fn render_digest_markdown(book: hoofy.core.Book, digest: hoofy.doc.BookDigest) -> str {
+    let out = std.bytes.Bytes.new()
+    let title = if book.title.trim().is_empty() {
+        "Libro sin título"
+    } else {
+        book.title.trim()
+    }
+
+    out.push_str("---\n")
+    out.push_str("title: \"${yaml_escape(book.title)}\"\n")
+    out.push_str("author: \"${yaml_escape(book.author)}\"\n")
+    out.push_str("format: ${book.format.as_str()}\n")
+    out.push_str("book_id: \"${yaml_escape(book.id)}\"\n")
+    out.push_str("digest: true\n")
+    out.push_str("total_blocks: ${digest.total_blocks}\n")
+    out.push_str("highlighted_blocks: ${digest.highlighted_blocks}\n")
+    out.push_str("compression_pct: ${digest.compression_pct}\n")
+    out.push_str("tags: [hoofy-reader, digest, ${book.format.as_str()}]\n")
+    out.push_str("---\n\n")
+    out.push_str("# Digest — ${title}\n\n")
+
+    if digest.total_blocks > 0u64 {
+        out.push_str("_${digest.highlighted_blocks} de ${digest.total_blocks} bloques · ${digest.compression_pct}% comprimido_\n\n")
+    } else {
+        out.push_str("_${digest.highlighted_blocks} pasajes_\n\n")
+    }
+
+    if digest.items.is_empty() {
+        out.push_str("_No hay pasajes destacados para este filtro._\n")
+        return out.to_str() catch { std.Malformed { .. } => "" }
+    }
+
+    let last_chapter = ""
+    let has_last_chapter = false
+    for item in digest.items {
+        let ch_heading = item.chapter_title.trim()
+        if !ch_heading.is_empty() && (!has_last_chapter || ch_heading != last_chapter) {
+            out.push_str("## ${ch_heading}\n\n")
+            last_chapter = ch_heading.clone()
+            has_last_chapter = true
+        }
+
+        out.push_str("### ${item.location_label} · [${item.color.default_label()}]\n\n")
+        if item.context_before is .Some(cb) {
+            out.push_str("_${cb.trim()}_\n\n")
+        }
+        push_blockquote(mut out, item.passage)
+        out.push_str("\n")
+        if item.context_after is .Some(ca) {
+            out.push_str("_${ca.trim()}_\n\n")
+        }
+        if !item.note_bodies.is_empty() {
+            for body in item.note_bodies {
+                out.push_str("- ${body}\n")
+            }
+            out.push_str("\n")
+        }
+        if !item.tags.is_empty() {
+            out.push_str("Etiquetas: ")
+            out.push_str(std.text.join(item.tags.clone(), " "))
+            out.push_str("\n\n")
+        }
+    }
+
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Write a rendered book digest Markdown file directly to disk via `std.sys.Fs`.
+pub fn export_digest_to_file(
+    path: str,
+    book: hoofy.core.Book,
+    digest: hoofy.doc.BookDigest,
+) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = try { std.path.parent(path)? } catch { NotFound {} => "" }
+    if !parent.is_empty() && parent != "." && parent != "/" {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+    let content = render_digest_markdown(book, digest)
+    let len = content.len()
+    std.sys.write_text(path, content)?
+    len
+}

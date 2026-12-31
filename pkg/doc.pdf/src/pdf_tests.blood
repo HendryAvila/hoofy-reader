@@ -123,3 +123,395 @@ test "export_annotated_pdf_from_bytes embeds native highlight and sticky note an
         let _ = try { std.sys.Fs.remove(tmp_path)?; true } catch { std.sys.IoError { .. } => false }
     }
 }
+
+priv fn make_multipage_pdf() -> Vec<u8> {
+    let s1 = "BT /F1 20 Tf 72 700 Td (Alpha page has a searchable needle) Tj ET\n"
+    let s2 = "BT /F1 20 Tf 72 700 Td (Beta page contains NEEDLE uppercase) Tj ET\n"
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+
+    let o1 = out.len()
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    let o2 = out.len()
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n")
+    let o3 = out.len()
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>\nendobj\n")
+    let o4 = out.len()
+    out.push_str("4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>\nendobj\n")
+    let o5 = out.len()
+    out.push_str("5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+    let o6 = out.len()
+    out.push_str("6 0 obj\n<< /Length ${s1.len()} >>\nstream\n")
+    out.push_str(s1)
+    out.push_str("endstream\nendobj\n")
+    let o7 = out.len()
+    out.push_str("7 0 obj\n<< /Length ${s2.len()} >>\nstream\n")
+    out.push_str(s2)
+    out.push_str("endstream\nendobj\n")
+
+    let xref = out.len()
+    out.push_str("xref\n0 8\n0000000000 65535 f \n")
+    push_xref_entry(mut out, o1)
+    push_xref_entry(mut out, o2)
+    push_xref_entry(mut out, o3)
+    push_xref_entry(mut out, o4)
+    push_xref_entry(mut out, o5)
+    push_xref_entry(mut out, o6)
+    push_xref_entry(mut out, o7)
+    out.push_str("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn make_unicode_pdf() -> Vec<u8> {
+    let cmap = "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n2 beginbfchar\n<0001> <D835DC00>\n<0002> <006200FA007300710075006500640061>\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+    let content = "BT /F1 24 Tf 72 700 Td <00010002> Tj ET\n"
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+
+    let o1 = out.len()
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    let o2 = out.len()
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    let o3 = out.len()
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 7 0 R >>\nendobj\n")
+    let o4 = out.len()
+    out.push_str("4 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /Helvetica /Encoding /Identity-H /DescendantFonts [5 0 R] /ToUnicode 6 0 R >>\nendobj\n")
+    let o5 = out.len()
+    out.push_str("5 0 obj\n<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Helvetica /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 8 0 R /CIDToGIDMap /Identity >>\nendobj\n")
+    let o6 = out.len()
+    out.push_str("6 0 obj\n<< /Length ${cmap.len()} >>\nstream\n")
+    out.push_str(cmap)
+    out.push_str("endstream\nendobj\n")
+    let o7 = out.len()
+    out.push_str("7 0 obj\n<< /Length ${content.len()} >>\nstream\n")
+    out.push_str(content)
+    out.push_str("endstream\nendobj\n")
+    let o8 = out.len()
+    out.push_str("8 0 obj\n<< /Type /FontDescriptor /FontName /Helvetica /Flags 32 /FontBBox [-166 -225 1000 931] /ItalicAngle 0 /Ascent 718 /Descent -207 /CapHeight 718 /StemV 88 >>\nendobj\n")
+
+    let xref = out.len()
+    out.push_str("xref\n0 9\n0000000000 65535 f \n")
+    push_xref_entry(mut out, o1)
+    push_xref_entry(mut out, o2)
+    push_xref_entry(mut out, o3)
+    push_xref_entry(mut out, o4)
+    push_xref_entry(mut out, o5)
+    push_xref_entry(mut out, o6)
+    push_xref_entry(mut out, o7)
+    push_xref_entry(mut out, o8)
+    out.push_str("trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn make_color_pdf() -> Vec<u8> {
+    let stream = "1 0 0 rg 100 600 150 100 re f\n0 0 1 rg 300 600 150 100 re f\n0 0 0 rg 500 600 80 100 re f\n"
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let o1 = out.len()
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    let o2 = out.len()
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    let o3 = out.len()
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj\n")
+    let o4 = out.len()
+    out.push_str("4 0 obj\n<< /Length ${stream.len()} >>\nstream\n")
+    out.push_str(stream)
+    out.push_str("endstream\nendobj\n")
+    let xref = out.len()
+    out.push_str("xref\n0 5\n0000000000 65535 f \n")
+    push_xref_entry(mut out, o1)
+    push_xref_entry(mut out, o2)
+    push_xref_entry(mut out, o3)
+    push_xref_entry(mut out, o4)
+    out.push_str("trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn make_links_pdf() -> Vec<u8> {
+    let stream = "BT /F1 24 Tf 72 700 Td (Links PDF Test) Tj ET\n"
+    let out = std.bytes.Bytes.new()
+    out.push_str("%PDF-1.4\n")
+    let o1 = out.len()
+    out.push_str("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
+    let o2 = out.len()
+    out.push_str("2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n")
+    let o3 = out.len()
+    out.push_str("3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [6 0 R 7 0 R] >>\nendobj\n")
+    let o4 = out.len()
+    out.push_str("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n")
+    let o5 = out.len()
+    out.push_str("5 0 obj\n<< /Length ${stream.len()} >>\nstream\n")
+    out.push_str(stream)
+    out.push_str("endstream\nendobj\n")
+    let o6 = out.len()
+    out.push_str("6 0 obj\n<< /Type /Annot /Subtype /Link /Rect [72 690 300 720] /Border [0 0 0] /A << /S /URI /URI (https://hoofy.example/docs) >> >>\nendobj\n")
+    let o7 = out.len()
+    out.push_str("7 0 obj\n<< /Type /Annot /Subtype /Link /Rect [72 650 300 680] /Border [0 0 0] /Dest [3 0 R /Fit] >>\nendobj\n")
+    let xref = out.len()
+    out.push_str("xref\n0 8\n0000000000 65535 f \n")
+    push_xref_entry(mut out, o1)
+    push_xref_entry(mut out, o2)
+    push_xref_entry(mut out, o3)
+    push_xref_entry(mut out, o4)
+    push_xref_entry(mut out, o5)
+    push_xref_entry(mut out, o6)
+    push_xref_entry(mut out, o7)
+    out.push_str("trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n")
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn append_hex_bytes(mut out: Vec<u8>, hex: str) {
+    let n = hex.len()
+    let i: u64 = 0u64
+    while i + 1u64 < n {
+        let hi = hex_nibble(hex.byte(i))
+        let lo = hex_nibble(hex.byte(i + 1u64))
+        out.push((hi * 16u8) + lo)
+        i += 2u64
+    }
+}
+
+priv fn hex_nibble(b: u8) -> u8 {
+    if b >= 48u8 && b <= 57u8 { return b - 48u8 }
+    if b >= 97u8 && b <= 102u8 { return b - 87u8 }
+    if b >= 65u8 && b <= 70u8 { return b - 55u8 }
+    return 0u8
+}
+
+/// Password-protected PDF fixture (user password: hoofy123) generated with qpdf AES-256.
+priv fn locked_pdf_bytes() -> Vec<u8> {
+    let hex = std.bytes.Bytes.new()
+    hex.push_str("255044462d312e370a25bff7a2fe0a312030206f626a0a3c3c202f457874656e73696f6e73203c3c202f41444245203c3c202f426173655665727369")
+    hex.push_str("6f6e202f312e37202f457874656e73696f6e4c6576656c2038203e3e203e3e202f5061676573203220302052202f54797065202f436174616c6f6720")
+    hex.push_str("3e3e0a656e646f626a0a322030206f626a0a3c3c202f436f756e742031202f4b696473205b203320302052205d202f54797065202f5061676573203e")
+    hex.push_str("3e0a656e646f626a0a332030206f626a0a3c3c202f436f6e74656e7473203420302052202f4d65646961426f78205b20302030203631322037393220")
+    hex.push_str("5d202f506172656e74203220302052202f5265736f7572636573203c3c202f466f6e74203c3c202f4631203520302052203e3e203e3e202f54797065")
+    hex.push_str("202f50616765203e3e0a656e646f626a0a342030206f626a0a3c3c202f4c656e677468203830202f46696c746572202f466c6174654465636f646520")
+    hex.push_str("3e3e0a73747265616d0a5adfb67c8eee31ae65f2d891023c4226d9b25992035b70cf1bdbd387ac9a1bb944b5ffa88a5265383fc3b40b06ad97f5f36b")
+    hex.push_str("4c9ea6b004c52a898e1a5f5ddd1138f08e28cf464445dfbc20df233eecb9656e6473747265616d0a656e646f626a0a352030206f626a0a3c3c202f42")
+    hex.push_str("617365466f6e74202f48656c766574696361202f53756274797065202f5479706531202f54797065202f466f6e74203e3e0a656e646f626a0a362030")
+    hex.push_str("206f626a0a3c3c202f4346203c3c202f5374644346203c3c202f417574684576656e74202f446f634f70656e202f43464d202f4145535633202f4c65")
+    hex.push_str("6e677468203332203e3e203e3e202f46696c746572202f5374616e64617264202f4c656e67746820323536202f4f203c383965373864376538353264")
+    hex.push_str("306232336633333539336461343162353663313536633630346263343530623635653562656632346363653166333632663563376639646232393331")
+    hex.push_str("3365303761396437636163363366663236613239646563643e202f4f45203c6639373536316430353530663962373338613636666630323136393762")
+    hex.push_str("34643838366532363637333535323935303663393262373563316438623834353730613e202f50202d34202f5065726d73203c323961646533396130")
+    hex.push_str("34313666323865313530633862643365656662666634663e202f522036202f53746d46202f5374644346202f53747246202f5374644346202f55203c")
+    hex.push_str("353562643561326365363833353265333062376633333732613738353261303861616336343436626563656136343234336331386538323237633938")
+    hex.push_str("3538633831626431343038323661633764623431333363376331376237383664353564623e202f5545203c6335633931656132353262396464633066")
+    hex.push_str("62323639343365643630666436623835353635303165376431393234396561346663306263653966373234633663383e202f562035203e3e0a656e64")
+    hex.push_str("6f626a0a787265660a3020370a303030303030303030302036353533352066200a30303030303030303135203030303030206e200a30303030303030")
+    hex.push_str("313330203030303030206e200a30303030303030313839203030303030206e200a30303030303030333137203030303030206e200a30303030303030")
+    hex.push_str("343637203030303030206e200a30303030303030353337203030303030206e200a747261696c6572203c3c202f526f6f74203120302052202f53697a")
+    hex.push_str("652037202f4944205b3c35636532663631303261363536306536643532373333326133356462323434613e3c35636532663631303261363536306536")
+    hex.push_str("643532373333326133356462323434613e5d202f456e6372797074203620302052203e3e0a7374617274787265660a313038340a2525454f460a")
+    let s = (hex.to_str() catch { std.Malformed { .. } => "" }).trim()
+    let out: Vec<u8> = []
+    append_hex_bytes(mut out, s)
+    out
+}
+
+priv fn mk_test_quad(start: u32, x: f32, y: f32, w: f32, h: f32, text: str) -> hoofy.doc.TextQuad {
+    hoofy.doc.TextQuad {
+        start_char: start
+        end_char: start + text.len().to_u32()
+        rect: hoofy.core.NormRect { x, y, w, h }
+        text: text.clone()
+    }
+}
+
+test "PdfDoc.search_text finds case-insensitive hits across all pages without rasterizing" {
+    provide { PdfiumC } {
+        let bytes = make_multipage_pdf()
+        let doc = PdfDoc.open_bytes("Search Fixture", bytes.view_of())?
+        defer doc.close()
+        assert doc.pages == 2u32
+
+        let hits = doc.search_text("needle", 10u64)
+        assert hits.len() == 2u64
+        assert hits[0u64].spine_index == 0u32
+        assert hits[1u64].spine_index == 1u32
+        assert hits[0u64].chapter_title == "Pág. 1"
+        assert hits[1u64].chapter_title == "Pág. 2"
+        assert hits[0u64].match_len == 6u32
+        assert hits[1u64].match_len == 6u32
+        assert hits[0u64].snippet.contains("needle")
+        assert hits[1u64].snippet.contains("NEEDLE")
+
+        let capped = doc.search_text("needle", 1u64)
+        assert capped.len() == 1u64
+        assert capped[0u64].spine_index == 0u32
+        let none = doc.search_text("absent-token", 10u64)
+        assert none.is_empty()
+        let blank = doc.search_text("   ", 10u64)
+        assert blank.is_empty()
+    }
+}
+
+test "PDF text extraction preserves supplementary Unicode planes and accented search" {
+    provide { PdfiumC } {
+        let bytes = make_unicode_pdf()
+        let doc = PdfDoc.open_bytes("Unicode Fixture", bytes.view_of())?
+        defer doc.close()
+
+        let page = doc.render_page(0u32, 200u32, false)?
+        assert !page.text_quads.is_empty()
+        let combined = std.bytes.Bytes.new()
+        for i in 0..page.text_quads.len() {
+            combined.push_str(page.text_quads[i].text.clone())
+        }
+        let txt = combined.to_str() catch { std.Malformed { .. } => "" }
+        let expected_bytes = std.bytes.Bytes.new()
+        expected_bytes.push_byte(0xF0u8)
+        expected_bytes.push_byte(0x9Du8)
+        expected_bytes.push_byte(0x90u8)
+        expected_bytes.push_byte(0x80u8)
+        expected_bytes.push_str("búsqueda")
+        let expected = expected_bytes.to_str() catch { std.Malformed { .. } => "" }
+        assert txt == expected
+        assert txt.len() == 13u64
+        assert txt.byte(0u64) == 0xF0u8
+        assert txt.byte(1u64) == 0x9Du8
+        assert txt.byte(2u64) == 0x90u8
+        assert txt.byte(3u64) == 0x80u8
+        assert txt.contains("búsqueda")
+
+        let hits = doc.search_text("búsqueda", 5u64)
+        assert hits.len() == 1u64
+        assert hits[0u64].spine_index == 0u32
+        assert hits[0u64].snippet.contains("búsqueda")
+    }
+}
+
+test "dark ink rendering preserves hue while inverting luminance into archival range" {
+    provide { PdfiumC } {
+        let bytes = make_color_pdf()
+        let doc = PdfDoc.open_bytes("Color Fixture", bytes.view_of())?
+        defer doc.close()
+
+        let page = doc.render_page(0u32, 612u32, true)?
+        assert page.width == 612u32
+        assert page.height == 792u32
+
+        // Paper background top-left becomes warm dark paper near [18..236]
+        assert page.rgba[0u64] < 40u8
+        assert page.rgba[1u64] < 40u8
+        assert page.rgba[2u64] < 40u8
+
+        // Red square (page x=175, y=650 -> pixel row 792-650=142) stays red-dominant
+        let red_off = (142u64 * 612u64 + 175u64) * 4u64
+        let rr = page.rgba[red_off].to_u32()
+        let rg = page.rgba[red_off + 1u64].to_u32()
+        let rb = page.rgba[red_off + 2u64].to_u32()
+        assert rr > rg + 30u32
+        assert rr > rb + 30u32
+
+        // Blue square (page x=375, y=650) stays blue-dominant instead of yellow
+        let blue_off = (142u64 * 612u64 + 375u64) * 4u64
+        let br = page.rgba[blue_off].to_u32()
+        let bg = page.rgba[blue_off + 1u64].to_u32()
+        let bb = page.rgba[blue_off + 2u64].to_u32()
+        assert bb > br + 30u32
+        assert bb > bg + 30u32
+
+        // Black square (page x=540, y=650) becomes light ink in dark mode
+        let black_off = (142u64 * 612u64 + 540u64) * 4u64
+        assert page.rgba[black_off] > 200u8
+        assert page.rgba[black_off + 1u64] > 200u8
+        assert page.rgba[black_off + 2u64] > 200u8
+    }
+}
+
+test "PdfDoc.extract_links extracts URI and internal GOTO links with normalized rects" {
+    provide { PdfiumC } {
+        let bytes = make_links_pdf()
+        let doc = PdfDoc.open_bytes("Links Fixture", bytes.view_of())?
+        defer doc.close()
+
+        let links = doc.extract_links(0u32)
+        assert links.len() == 2u64
+
+        assert links[0u64].uri == "https://hoofy.example/docs"
+        assert links[0u64].target_page == .None
+        assert links[0u64].rect.x > 0.10 && links[0u64].rect.x < 0.13
+        assert links[0u64].rect.y > 0.08 && links[0u64].rect.y < 0.11
+        assert links[0u64].rect.w > 0.35 && links[0u64].rect.w < 0.40
+        assert links[0u64].rect.h > 0.03 && links[0u64].rect.h < 0.05
+
+        assert links[1u64].uri == ""
+        assert links[1u64].target_page == .Some(0u32)
+
+        let none = doc.extract_links(5u32)
+        assert none.is_empty()
+    }
+}
+
+test "password-protected PDFs emit PASSWORD_REQUIRED and open with the correct password" {
+    let tmp_path = "/tmp/hoofy_test_locked.pdf"
+    provide { PdfiumC, std.sys.Host } {
+        let locked = locked_pdf_bytes()
+        std.sys.Fs.write(tmp_path, locked)?
+        defer { let _ = try { std.sys.Fs.remove(tmp_path)?; true } catch { _ => false } }
+
+        let missing_pw: Option<hoofy.doc.DocError> = try {
+            let d = PdfDoc.open_path(tmp_path)?
+            d.close()
+            .None
+        } catch { e => .Some(e) }
+        let missing_ok = match missing_pw {
+            .Some(e) => is_password_error(e)
+            .None => false
+        }
+        assert missing_ok
+        assert is_password_error(hoofy.doc.DocError.Malformed { msg: "PASSWORD_REQUIRED: test" })
+        assert !is_password_error(hoofy.doc.DocError.Malformed { msg: "other" })
+
+        let wrong_pw: Option<hoofy.doc.DocError> = try {
+            let d = PdfDoc.open_path_with_password(tmp_path, "wrong")?
+            d.close()
+            .None
+        } catch { e => .Some(e) }
+        let wrong_ok = match wrong_pw {
+            .Some(e) => is_password_error(e)
+            .None => false
+        }
+        assert wrong_ok
+
+        let good = PdfDoc.open_path_with_password(tmp_path, "hoofy123")?
+        defer good.close()
+        assert good.pages == 1u32
+        let page = good.render_page(0u32, 200u32, false)?
+        assert !page.text_quads.is_empty()
+        assert page.text_quads[0u64].text.contains("Locked PDF Test")
+    }
+}
+
+test "hit_test_pdf_quads returns intersecting TextQuads in reading order" {
+    let quads: Vec<hoofy.doc.TextQuad> = [
+        mk_test_quad(60u32, 0.52, 0.24, 0.40, 0.02, "Right 1"),
+        mk_test_quad(0u32, 0.10, 0.08, 0.80, 0.04, "Title"),
+        mk_test_quad(20u32, 0.08, 0.24, 0.40, 0.02, "Left 1"),
+        mk_test_quad(40u32, 0.08, 0.30, 0.40, 0.02, "Left 2"),
+        mk_test_quad(80u32, 0.52, 0.30, 0.40, 0.02, "Right 2"),
+    ]
+
+    let hits = hit_test_pdf_quads(quads.view_of(), 0.05, 0.20, 0.95, 0.27)
+    assert hits.len() == 2u64
+    assert hits[0u64] == 2u32
+    assert hits[1u64] == 0u32
+
+    let reversed = hit_test_pdf_quads(quads.view_of(), 0.95, 0.27, 0.05, 0.20)
+    assert reversed.len() == 2u64
+    assert reversed[0u64] == 2u32
+    assert reversed[1u64] == 0u32
+
+    let all = hit_test_pdf_quads(quads.view_of(), 0.0, 0.0, 1.0, 1.0)
+    assert all.len() == 5u64
+    assert all[0u64] == 1u32
+    assert all[1u64] == 2u32
+    assert all[2u64] == 3u32
+    assert all[3u64] == 0u32
+    assert all[4u64] == 4u32
+
+    let empty: Vec<hoofy.doc.TextQuad> = []
+    assert hit_test_pdf_quads(empty.view_of(), 0.0, 0.0, 1.0, 1.0).is_empty()
+}

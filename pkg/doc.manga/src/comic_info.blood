@@ -1,0 +1,174 @@
+/// ComicInfo.xml metadata parser for CBZ/CBR/CB7 manga and comic volumes.
+namespace hoofy.doc.manga
+
+pub struct ComicInfo {
+    pub title: str = ""
+    pub series: str = ""
+    pub number: u32 = 0u32
+    pub writer: str = ""
+    pub summary: str = ""
+    pub manga_rtl: bool = false
+    pub language_iso: str = ""
+}
+
+priv fn is_xml_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn strip_xml_prefix(name: str) -> str {
+    let col = try { name.find(":")? } catch { NotFound {} => return name.clone() }
+    if col + 1u64 < name.len() { name[(col + 1u64)..name.len()].clone() } else { name.clone() }
+}
+
+/// Extract the trimmed, entity-decoded text of the first matching XML element (case-insensitive).
+priv fn xml_first_text(xml: str, tag_local: str) -> Option<str> {
+    let lower = hoofy.core.to_ascii_lower(xml)
+    let needle_local = hoofy.core.to_ascii_lower(tag_local)
+    let n = lower.len()
+    let i: u64 = 0u64
+    while i < n {
+        let lt = try { lower.find_from("<", i)? } catch { NotFound {} => return .None }
+        let gt = try { lower.find_from(">", lt + 1u64)? } catch { NotFound {} => return .None }
+        let raw = lower[(lt + 1u64)..gt].trim()
+        if !raw.starts_with("/") && !raw.starts_with("!") && !raw.starts_with("?") {
+            let name_end: u64 = 0u64
+            while name_end < raw.len() && !is_xml_ws(raw.byte(name_end)) && raw.byte(name_end) != 47u8 {
+                name_end += 1u64
+            }
+            let full_name = raw[0u64..name_end].clone()
+            let local = strip_xml_prefix(full_name)
+            if local == needle_local {
+                if raw.ends_with("/") {
+                    return .Some("")
+                }
+                let close_tag = "</${full_name}"
+                let close_pos = try { lower.find_from(close_tag, gt + 1u64)? } catch { NotFound {} => return .None }
+                let inner = xml[(gt + 1u64)..close_pos].trim()
+                return .Some(hoofy.doc.decode_html_entities(inner))
+            }
+        }
+        i = gt + 1u64
+    }
+    .None
+}
+
+priv fn parse_leading_u32(raw: str) -> u32 {
+    let s = raw.trim()
+    let n = s.len()
+    let i: u64 = 0u64
+    while i < n && is_xml_ws(s.byte(i)) {
+        i += 1u64
+    }
+    if i < n && s.byte(i) == 35u8 {
+        i += 1u64
+    }
+    let start = i
+    while i < n {
+        let b = s.byte(i)
+        if b < 48u8 || b > 57u8 { break }
+        i += 1u64
+    }
+    if i == start {
+        return 0u32
+    }
+    let digits = s[start..i].clone()
+    let value = try { std.num.parse_u64(digits)? } catch {
+        std.Malformed { .. } | std.Overflow { .. } => return 0u32
+    }
+    if value > 0xFFFFFFFFu64 {
+        return 0u32
+    }
+    value.to_u32()
+}
+
+/// Parse a `ComicInfo.xml` document into normalized metadata fields.
+pub fn parse_comic_info_xml(xml: str) -> ComicInfo {
+    let title = (xml_first_text(xml, "Title") ?? "").trim().clone()
+    let series = (xml_first_text(xml, "Series") ?? "").trim().clone()
+    let number = parse_leading_u32(xml_first_text(xml, "Number") ?? "")
+
+    let writer_raw = (xml_first_text(xml, "Writer") ?? "").trim().clone()
+    let writer = writer_raw
+    if writer.is_empty() {
+        let penciller = (xml_first_text(xml, "Penciller") ?? "").trim().clone()
+        writer = if penciller.is_empty() {
+            (xml_first_text(xml, "Author") ?? "").trim().clone()
+        } else {
+            penciller
+        }
+    }
+
+    let summary = (xml_first_text(xml, "Summary") ?? "").trim().clone()
+    let manga = hoofy.core.to_ascii_lower((xml_first_text(xml, "Manga") ?? "").trim())
+    let manga_rtl = manga == "yes" || manga == "yesandrighttoleft"
+    let language_iso = (xml_first_text(xml, "LanguageISO") ?? "").trim().clone()
+
+    ComicInfo {
+        title
+        series
+        number
+        writer
+        summary
+        manga_rtl
+        language_iso
+    }
+}
+
+test "parse_comic_info_xml parses fields, YesAndRightToLeft, and XML entities" {
+    let xml = r##"<?xml version="1.0" encoding="utf-8"?>
+<ComicInfo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <Title>Tom &amp; Jerry &lt;Vol. 1&gt;</Title>
+  <Series>Berserk</Series>
+  <Number>07.5</Number>
+  <Writer>Kentaro &quot;Miura&quot;</Writer>
+  <Summary>Línea uno &amp; ma&#241;ana &#x2014; final</Summary>
+  <Manga>YesAndRightToLeft</Manga>
+  <LanguageISO>ja</LanguageISO>
+</ComicInfo>"##
+    let info = parse_comic_info_xml(xml)
+    assert info.title == "Tom & Jerry <Vol. 1>"
+    assert info.series == "Berserk"
+    assert info.number == 7u32
+    assert info.writer == "Kentaro \"Miura\""
+    assert info.summary == "Línea uno & mañana — final"
+    assert info.manga_rtl
+    assert info.language_iso == "ja"
+}
+
+test "parse_comic_info_xml falls back to Penciller/Author and defaults missing tags" {
+    let penciller_xml = r##"<comicinfo>
+  <title>Fallback Volume</title>
+  <Number>#12</Number>
+  <Penciller>Ana &amp; Co</Penciller>
+  <Manga>Yes</Manga>
+</comicinfo>"##
+    let p = parse_comic_info_xml(penciller_xml)
+    assert p.title == "Fallback Volume"
+    assert p.number == 12u32
+    assert p.writer == "Ana & Co"
+    assert p.manga_rtl
+    assert p.series == ""
+    assert p.summary == ""
+    assert p.language_iso == ""
+
+    let author_xml = r##"<ComicInfo>
+  <Author>Solo Author</Author>
+  <Manga>No</Manga>
+  <Number>not-a-number</Number>
+  <Title/>
+</ComicInfo>"##
+    let a = parse_comic_info_xml(author_xml)
+    assert a.writer == "Solo Author"
+    assert !a.manga_rtl
+    assert a.number == 0u32
+    assert a.title == ""
+
+    let empty = parse_comic_info_xml("")
+    assert empty.title == ""
+    assert empty.series == ""
+    assert empty.number == 0u32
+    assert empty.writer == ""
+    assert empty.summary == ""
+    assert !empty.manga_rtl
+    assert empty.language_iso == ""
+}

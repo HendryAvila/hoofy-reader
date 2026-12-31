@@ -1,0 +1,419 @@
+/// Bilingual UI strings (Spanish default, English) for Hoofy Reader.
+namespace hoofy.core
+
+/// Interface language selector.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum UiLang {
+    Es,
+    En,
+}
+
+pub fn UiLang.as_str(l: UiLang) -> str {
+    match l {
+        .Es => "es"
+        .En => "en"
+    }
+}
+
+pub fn UiLang.label(l: UiLang) -> str {
+    match l {
+        .Es => "Español"
+        .En => "English"
+    }
+}
+
+pub fn UiLang.from_str(s: str) -> UiLang {
+    let lower = to_ascii_lower(s.trim())
+    if lower == "en" || lower == "english" || lower == "en-us" || lower == "en-gb" || lower == "inglés" || lower == "ingles" {
+        return .En
+    }
+    .Es
+}
+
+pub fn UiLang.next(l: UiLang) -> UiLang {
+    match l {
+        .Es => .En
+        .En => .Es
+    }
+}
+
+/// Translate a UI key into the requested language, falling back to the key itself when unknown.
+pub fn tr(lang: UiLang, key: str) -> str {
+    match lang {
+        .Es => tr_es(key)
+        .En => tr_en(key)
+    }
+}
+
+/// All registered UI translation keys, in stable order.
+pub fn ui_keys() -> [str; 100] {
+    [
+        "app.name",
+        "app.tagline",
+        "nav.library",
+        "nav.reader",
+        "nav.settings",
+        "nav.themes",
+        "nav.statistics",
+        "nav.review",
+        "nav.sync",
+        "nav.digest",
+        "nav.portal",
+        "nav.xray",
+        "nav.notes",
+        "nav.highlights",
+        "nav.bookmarks",
+        "nav.search",
+        "nav.global_search",
+        "nav.export",
+        "action.open",
+        "action.open_book",
+        "action.import_folder",
+        "action.delete",
+        "action.cancel",
+        "action.save",
+        "action.relocate",
+        "action.close",
+        "action.back",
+        "action.add",
+        "action.edit",
+        "action.confirm",
+        "action.undo",
+        "action.retry",
+        "library.title",
+        "library.empty",
+        "library.sort",
+        "library.sort.recent",
+        "library.sort.title",
+        "library.sort.author",
+        "library.sort.added",
+        "library.sort.progress",
+        "status.to_read",
+        "status.reading",
+        "status.finished",
+        "reader.zen_mode",
+        "reader.read_aloud",
+        "reader.go_to_page",
+        "reader.password_required",
+        "reader.page_of",
+        "reader.chapter",
+        "reader.next_page",
+        "reader.prev_page",
+        "reader.zoom_in",
+        "reader.zoom_out",
+        "reader.fit_width",
+        "reader.fit_page",
+        "reader.search_in_book",
+        "reader.single_page",
+        "reader.spread",
+        "reader.webtoon",
+        "reader.direction_ltr",
+        "reader.direction_rtl",
+        "notes.title",
+        "notes.new",
+        "notes.empty",
+        "notes.placeholder",
+        "highlights.title",
+        "bookmarks.title",
+        "xray.title",
+        "portal.title",
+        "digest.title",
+        "search.placeholder",
+        "search.no_results",
+        "settings.title",
+        "settings.language",
+        "settings.typography",
+        "settings.font_family",
+        "settings.font_size",
+        "settings.line_height",
+        "settings.theme",
+        "theme.light",
+        "theme.dark",
+        "export.markdown",
+        "export.obsidian",
+        "export.json",
+        "export.pdf_annotated",
+        "export.anki",
+        "sync.local_first",
+        "review.title",
+        "statistics.title",
+        "relocate.title",
+        "relocate.prompt",
+        "relocate.success",
+        "error.generic",
+        "toast.saved",
+        "toast.deleted",
+        "language.es",
+        "language.en",
+        "search.scope",
+        "shelf.title",
+        "books.untitled",
+    ]
+}
+
+priv fn tr_es(key: str) -> str {
+    match key {
+        "app.name" => "Hoofy Reader"
+        "app.tagline" => "Lector editorial nativo"
+        "nav.library" => "Biblioteca"
+        "nav.reader" => "Lector"
+        "nav.settings" => "Configuración"
+        "nav.themes" => "Temas"
+        "nav.statistics" => "Estadísticas"
+        "nav.review" => "Repaso"
+        "nav.sync" => "Sincronización"
+        "nav.digest" => "Resumen"
+        "nav.portal" => "Portales"
+        "nav.xray" => "Rayos X"
+        "nav.notes" => "Notas"
+        "nav.highlights" => "Subrayados"
+        "nav.bookmarks" => "Marcadores"
+        "nav.search" => "Búsqueda"
+        "nav.global_search" => "Búsqueda global"
+        "nav.export" => "Exportar"
+        "action.open" => "Abrir"
+        "action.open_book" => "Abrir libro"
+        "action.import_folder" => "Importar carpeta"
+        "action.delete" => "Eliminar"
+        "action.cancel" => "Cancelar"
+        "action.save" => "Guardar"
+        "action.relocate" => "Reubicar"
+        "action.close" => "Cerrar"
+        "action.back" => "Volver"
+        "action.add" => "Añadir"
+        "action.edit" => "Editar"
+        "action.confirm" => "Confirmar"
+        "action.undo" => "Deshacer"
+        "action.retry" => "Reintentar"
+        "library.title" => "Biblioteca"
+        "library.empty" => "No hay libros en la biblioteca"
+        "library.sort" => "Ordenar"
+        "library.sort.recent" => "Recientes"
+        "library.sort.title" => "Título"
+        "library.sort.author" => "Autor"
+        "library.sort.added" => "Añadidos"
+        "library.sort.progress" => "Progreso"
+        "status.to_read" => "Por leer"
+        "status.reading" => "Leyendo"
+        "status.finished" => "Terminado"
+        "reader.zen_mode" => "Modo Zen"
+        "reader.read_aloud" => "Leer en voz alta"
+        "reader.go_to_page" => "Ir a página"
+        "reader.password_required" => "Se requiere contraseña"
+        "reader.page_of" => "Página {current} de {total}"
+        "reader.chapter" => "Capítulo"
+        "reader.next_page" => "Página siguiente"
+        "reader.prev_page" => "Página anterior"
+        "reader.zoom_in" => "Acercar"
+        "reader.zoom_out" => "Alejar"
+        "reader.fit_width" => "Ajustar ancho"
+        "reader.fit_page" => "Ajustar página"
+        "reader.search_in_book" => "Buscar en el libro"
+        "reader.single_page" => "Página única"
+        "reader.spread" => "Doble página"
+        "reader.webtoon" => "Webtoon"
+        "reader.direction_ltr" => "Izquierda a derecha"
+        "reader.direction_rtl" => "Derecha a izquierda"
+        "notes.title" => "Notas"
+        "notes.new" => "Nueva nota"
+        "notes.empty" => "Sin notas"
+        "notes.placeholder" => "Escribe una nota en Markdown…"
+        "highlights.title" => "Subrayados"
+        "bookmarks.title" => "Marcadores"
+        "xray.title" => "Glosario local (Rayos X)"
+        "portal.title" => "Portales de referencia"
+        "digest.title" => "Vista resumen"
+        "search.placeholder" => "Buscar libros, notas y subrayados…"
+        "search.no_results" => "Sin resultados"
+        "settings.title" => "Configuración"
+        "settings.language" => "Idioma"
+        "settings.typography" => "Tipografía"
+        "settings.font_family" => "Fuente"
+        "settings.font_size" => "Tamaño de fuente"
+        "settings.line_height" => "Interlineado"
+        "settings.theme" => "Tema"
+        "theme.light" => "Claro"
+        "theme.dark" => "Oscuro"
+        "export.markdown" => "Markdown"
+        "export.obsidian" => "Obsidian"
+        "export.json" => "JSON"
+        "export.pdf_annotated" => "PDF anotado"
+        "export.anki" => "Anki"
+        "sync.local_first" => "Sincronización local-first"
+        "review.title" => "Repaso espaciado"
+        "statistics.title" => "Estadísticas de lectura"
+        "relocate.title" => "Reubicar archivo del libro"
+        "relocate.prompt" => "Selecciona la nueva ubicación del archivo"
+        "relocate.success" => "Ruta del libro actualizada"
+        "error.generic" => "Ocurrió un error"
+        "toast.saved" => "Guardado"
+        "toast.deleted" => "Eliminado"
+        "language.es" => "Español"
+        "language.en" => "Inglés"
+        "search.scope" => "Ámbito"
+        "shelf.title" => "Estantería"
+        "books.untitled" => "Sin título"
+        _ => key.clone()
+    }
+}
+
+priv fn tr_en(key: str) -> str {
+    match key {
+        "app.name" => "Hoofy Reader"
+        "app.tagline" => "Native editorial reader"
+        "nav.library" => "Library"
+        "nav.reader" => "Reader"
+        "nav.settings" => "Settings"
+        "nav.themes" => "Themes"
+        "nav.statistics" => "Statistics"
+        "nav.review" => "Review"
+        "nav.sync" => "Sync"
+        "nav.digest" => "Digest"
+        "nav.portal" => "Portals"
+        "nav.xray" => "X-Ray"
+        "nav.notes" => "Notes"
+        "nav.highlights" => "Highlights"
+        "nav.bookmarks" => "Bookmarks"
+        "nav.search" => "Search"
+        "nav.global_search" => "Global search"
+        "nav.export" => "Export"
+        "action.open" => "Open"
+        "action.open_book" => "Open Book"
+        "action.import_folder" => "Import Folder"
+        "action.delete" => "Delete"
+        "action.cancel" => "Cancel"
+        "action.save" => "Save"
+        "action.relocate" => "Relocate"
+        "action.close" => "Close"
+        "action.back" => "Back"
+        "action.add" => "Add"
+        "action.edit" => "Edit"
+        "action.confirm" => "Confirm"
+        "action.undo" => "Undo"
+        "action.retry" => "Retry"
+        "library.title" => "Library"
+        "library.empty" => "No books in the library"
+        "library.sort" => "Sort"
+        "library.sort.recent" => "Recent"
+        "library.sort.title" => "Title"
+        "library.sort.author" => "Author"
+        "library.sort.added" => "Added"
+        "library.sort.progress" => "Progress"
+        "status.to_read" => "To read"
+        "status.reading" => "Reading"
+        "status.finished" => "Finished"
+        "reader.zen_mode" => "Zen Mode"
+        "reader.read_aloud" => "Read Aloud"
+        "reader.go_to_page" => "Go to Page"
+        "reader.password_required" => "Password Required"
+        "reader.page_of" => "Page {current} of {total}"
+        "reader.chapter" => "Chapter"
+        "reader.next_page" => "Next page"
+        "reader.prev_page" => "Previous page"
+        "reader.zoom_in" => "Zoom in"
+        "reader.zoom_out" => "Zoom out"
+        "reader.fit_width" => "Fit width"
+        "reader.fit_page" => "Fit page"
+        "reader.search_in_book" => "Search in book"
+        "reader.single_page" => "Single page"
+        "reader.spread" => "Spread"
+        "reader.webtoon" => "Webtoon"
+        "reader.direction_ltr" => "Left to right"
+        "reader.direction_rtl" => "Right to left"
+        "notes.title" => "Notes"
+        "notes.new" => "New note"
+        "notes.empty" => "No notes"
+        "notes.placeholder" => "Write a note in Markdown…"
+        "highlights.title" => "Highlights"
+        "bookmarks.title" => "Bookmarks"
+        "xray.title" => "Local glossary (X-Ray)"
+        "portal.title" => "Reference portals"
+        "digest.title" => "Book digest"
+        "search.placeholder" => "Search books, notes, and highlights…"
+        "search.no_results" => "No results"
+        "settings.title" => "Settings"
+        "settings.language" => "Language"
+        "settings.typography" => "Typography"
+        "settings.font_family" => "Font family"
+        "settings.font_size" => "Font size"
+        "settings.line_height" => "Line height"
+        "settings.theme" => "Theme"
+        "theme.light" => "Light"
+        "theme.dark" => "Dark"
+        "export.markdown" => "Markdown"
+        "export.obsidian" => "Obsidian"
+        "export.json" => "JSON"
+        "export.pdf_annotated" => "Annotated PDF"
+        "export.anki" => "Anki"
+        "sync.local_first" => "Local-first sync"
+        "review.title" => "Spaced review"
+        "statistics.title" => "Reading statistics"
+        "relocate.title" => "Relocate book file"
+        "relocate.prompt" => "Select the new location of the file"
+        "relocate.success" => "Book path updated"
+        "error.generic" => "An error occurred"
+        "toast.saved" => "Saved"
+        "toast.deleted" => "Deleted"
+        "language.es" => "Spanish"
+        "language.en" => "English"
+        "search.scope" => "Scope"
+        "shelf.title" => "Shelf"
+        "books.untitled" => "Untitled"
+        _ => key.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+test "UiLang parsing, labels, and cycle transitions" {
+    assert UiLang.Es.as_str() == "es"
+    assert UiLang.En.as_str() == "en"
+    assert UiLang.Es.label() == "Español"
+    assert UiLang.En.label() == "English"
+
+    assert UiLang.from_str("es") == .Es
+    assert UiLang.from_str("Spanish") == .Es
+    assert UiLang.from_str("en") == .En
+    assert UiLang.from_str("English") == .En
+    assert UiLang.from_str("en-US") == .En
+    assert UiLang.from_str("  inglés ") == .En
+    assert UiLang.from_str("unknown") == .Es
+
+    assert UiLang.Es.next() == .En
+    assert UiLang.En.next() == .Es
+}
+
+test "every UI key resolves non-empty in Spanish and English" {
+    let keys = ui_keys()
+    assert keys.len() == 100u64
+    for k in keys {
+        let es = tr(.Es, k)
+        let en = tr(.En, k)
+        assert !es.is_empty()
+        assert !en.is_empty()
+        assert es != k
+        assert en != k
+    }
+
+    assert tr(.Es, "nav.library") == "Biblioteca"
+    assert tr(.En, "nav.library") == "Library"
+    assert tr(.Es, "action.open_book") == "Abrir libro"
+    assert tr(.En, "action.open_book") == "Open Book"
+    assert tr(.Es, "action.import_folder") == "Importar carpeta"
+    assert tr(.En, "action.import_folder") == "Import Folder"
+    assert tr(.Es, "status.to_read") == "Por leer"
+    assert tr(.En, "status.to_read") == "To read"
+    assert tr(.Es, "library.sort.progress") == "Progreso"
+    assert tr(.En, "library.sort.progress") == "Progress"
+    assert tr(.Es, "reader.read_aloud") == "Leer en voz alta"
+    assert tr(.En, "reader.read_aloud") == "Read Aloud"
+    assert tr(.Es, "reader.password_required") == "Se requiere contraseña"
+    assert tr(.En, "reader.password_required") == "Password Required"
+
+    // Unknown keys fall back cleanly to the key itself.
+    assert tr(.Es, "missing.key") == "missing.key"
+    assert tr(.En, "missing.key") == "missing.key"
+    assert tr(.Es, "") == ""
+}

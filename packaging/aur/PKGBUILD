@@ -1,0 +1,62 @@
+# Maintainer: Hendry Avila <hduarteyt@gmail.com>
+pkgname=hoofy-reader-bin
+_name=hoofy-reader
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Native GPU-accelerated desktop reader for PDF, EPUB, MOBI, and Manga"
+arch=('x86_64' 'aarch64')
+url="https://github.com/HendryAvila/hoofy-reader"
+license=('MIT')
+provides=('hoofy-reader')
+conflicts=('hoofy-reader')
+depends=(
+    'glibc'
+    'gcc-libs'
+    'freetype2'
+    'harfbuzz'
+    'fontconfig'
+    'libxkbcommon'
+    'wayland'
+    'vulkan-icd-loader'
+)
+makedepends=('tar')
+install=hoofy-reader-bin.install
+source=('hoofy-reader.xml')
+source_x86_64=("${_name}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/${_name}-${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("${_name}-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/${_name}-${pkgver}-linux-arm64.tar.gz")
+noextract=("${_name}-${pkgver}-linux-x86_64.tar.gz" "${_name}-${pkgver}-linux-aarch64.tar.gz")
+# Replace SKIP with the SHA-256 values from the release SHA256SUMS.txt before publishing.
+sha256sums=('SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+    local _archive="${srcdir}/${_name}-${pkgver}-linux-${CARCH}.tar.gz"
+    local _stage="${srcdir}/stage"
+
+    mkdir -p "$_stage"
+    tar -xzf "$_archive" -C "$_stage" --strip-components=1
+
+    install -d \
+        "$pkgdir/opt/${_name}/bin" \
+        "$pkgdir/opt/${_name}/lib" \
+        "$pkgdir/opt/${_name}/share" \
+        "$pkgdir/usr/bin" \
+        "$pkgdir/usr/share/applications" \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps" \
+        "$pkgdir/usr/share/mime/packages" \
+        "$pkgdir/usr/share/licenses/${_name}"
+
+    install -Dm755 "$_stage/bin/${_name}" "$pkgdir/opt/${_name}/bin/${_name}"
+    install -Dm755 "$_stage/lib/libpdfium.so" "$pkgdir/opt/${_name}/lib/libpdfium.so"
+    install -Dm755 "$_stage/lib/libwgpu_native.so" "$pkgdir/opt/${_name}/lib/libwgpu_native.so"
+    install -Dm644 "$_stage/LICENSE" "$pkgdir/usr/share/licenses/${_name}/LICENSE"
+    install -Dm644 "$_stage/share/${_name}.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/${_name}.svg"
+    install -Dm644 "$srcdir/hoofy-reader.xml" "$pkgdir/usr/share/mime/packages/hoofy-reader.xml"
+
+    sed -e "s|^Exec=.*|Exec=/usr/bin/${_name} %U|" -e "s|^Icon=.*|Icon=${_name}|" \
+        "$_stage/share/${_name}.desktop" > "${srcdir}/${_name}.desktop"
+    install -Dm644 "${srcdir}/${_name}.desktop" "$pkgdir/usr/share/applications/${_name}.desktop"
+
+    ln -s "/opt/${_name}/bin/${_name}" "$pkgdir/usr/bin/${_name}"
+}

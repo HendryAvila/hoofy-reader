@@ -9,6 +9,7 @@ pub enum ActiveDoc {
     Epub { doc: hoofy.doc.epub.EpubDoc },
     Mobi { doc: hoofy.doc.mobi.MobiDoc },
     BuiltInSample { chapters: Vec<hoofy.doc.ReflowChapter>, toc: Vec<hoofy.doc.TocEntry> },
+    ReflowText { chapters: Vec<hoofy.doc.ReflowChapter>, toc: Vec<hoofy.doc.TocEntry> },
 }
 
 pub fn ActiveDoc.close(mut d: ActiveDoc) needs { hoofy.doc.pdf.PdfiumC } {
@@ -19,39 +20,67 @@ pub fn ActiveDoc.close(mut d: ActiveDoc) needs { hoofy.doc.pdf.PdfiumC } {
     }
 }
 
-/// Compute a move/rename-resilient BLAKE3 fingerprint for any file (or directory path for Manga).
+/// Compute a move/rename-resilient BLAKE3 fingerprint without loading large files into RAM.
 pub fn fingerprint_path(path: str) -> str needs { std.sys.Fs } {
-    let bytes = try { std.sys.Fs.read(path)? } catch {
-        std.sys.IoError { .. } => {
-            // Directory manga fallback: fingerprint sorted image names
-            let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => return hoofy.core.hash_bytes_hex(std.bytes.of_str(path).view_of()) }
-            let buf = std.bytes.Bytes.new()
-            for de in entries {
-                buf.push_str(de.name)
-                buf.push_byte(10u8)
-            }
-            return hoofy.core.hash_bytes_hex(buf.view_of())
-        }
-    }
-    let n = bytes.len()
-    let cap: u64 = 65536u64
-    let head_len = std.num.min<u64>(n, cap)
-    let tail_start = if n > cap { n - cap } else { 0u64 }
-    hoofy.core.fingerprint_book(n, bytes.view_of()[0u64..head_len], bytes.view_of()[tail_start..n])
+    hoofy.platform.fingerprint_file_fast(path)
 }
 
-/// Open any supported book file (PDF, EPUB, MOBI, CBZ/CBR/CB7/ZIP, or Manga folder) from disk.
-pub fn open_document_from_path(
+/// Result of opening any supported document, including optional embedded metadata.
+pub struct OpenedDocument {
+    pub active: ActiveDoc
+    pub book: hoofy.core.Book
+    pub meta: hoofy.doc.DocumentMeta
+    pub auto_series: str = ""
+    pub auto_series_index: u32 = 0u32
+    pub auto_rtl: bool = false
+    pub language: str = ""
+}
+
+priv fn is_reflow_text_path(path: str) -> bool {
+    let lower = hoofy.core.to_ascii_lower(path.trim())
+    lower.ends_with(".md")
+        || lower.ends_with(".markdown")
+        || lower.ends_with(".txt")
+        || lower.ends_with(".html")
+        || lower.ends_with(".htm")
+        || lower.ends_with(".fb2")
+}
+
+/// Open a document from disk with optional PDF password and full embedded metadata.
+pub fn open_document_from_path_detailed(
     path: str,
     cache_dir: str,
     now_s: i64,
-) -> (ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentMeta) needs { std.sys.Fs, std.sys.Process, hoofy.doc.pdf.PdfiumC } fails { hoofy.doc.DocError } {
-    let fmt = hoofy.core.Format.detect_from_path(path) ?? .Manga
+    password: str,
+) -> OpenedDocument needs { std.sys.Fs, std.sys.Process, hoofy.doc.pdf.PdfiumC } fails { hoofy.doc.DocError } {
     let book_id = fingerprint_path(path)
-
+    if is_reflow_text_path(path) {
+        let (meta, chapters) = hoofy.doc.open_reflow_text_path(path)?
+        let toc = meta.toc.clone()
+        let book = hoofy.core.Book {
+            id: book_id
+            file_path: path.clone()
+            title: meta.title.clone()
+            author: meta.author.clone()
+            format: meta.format
+            total_units: meta.total_units
+            added_at: now_s
+            last_opened_at: now_s
+        }
+        return OpenedDocument {
+            active: ActiveDoc.ReflowText { chapters, toc }
+            book
+            meta
+        }
+    }
+    let fmt = hoofy.core.Format.detect_from_path(path) ?? .Manga
     match fmt {
         .Pdf => {
-            let doc = hoofy.doc.pdf.PdfDoc.open_path(path)?
+            let doc = if !password.is_empty() {
+                hoofy.doc.pdf.PdfDoc.open_path_with_password(path, password)?
+            } else {
+                hoofy.doc.pdf.PdfDoc.open_path(path)?
+            }
             let meta = doc.meta()
             let book = hoofy.core.Book {
                 id: book_id
@@ -63,26 +92,41 @@ pub fn open_document_from_path(
                 added_at: now_s
                 last_opened_at: now_s
             }
-            (ActiveDoc.Pdf { doc: move doc }, move book, move meta)
+            OpenedDocument { active: ActiveDoc.Pdf { doc: move doc }, book, meta: move meta }
         }
         .Manga => {
             let doc = hoofy.doc.manga.open_manga_extended_path(path, cache_dir)?
             let meta = doc.meta()
+            let auto_series = doc.series.clone()
+            let auto_series_index = doc.series_index
+            let auto_rtl = doc.is_rtl
+            let author = if !doc.author.trim().is_empty() { doc.author.clone() } else { meta.author.clone() }
             let book = hoofy.core.Book {
                 id: book_id
                 file_path: path.clone()
                 title: meta.title.clone()
-                author: meta.author.clone()
+                author
                 format: .Manga
                 total_units: meta.total_units
                 added_at: now_s
                 last_opened_at: now_s
             }
-            (ActiveDoc.Manga { doc: move doc }, move book, move meta)
+            OpenedDocument {
+                active: ActiveDoc.Manga { doc: move doc }
+                book
+                meta: move meta
+                auto_series
+                auto_series_index
+                auto_rtl
+            }
         }
         .Epub => {
             let doc = hoofy.doc.epub.EpubDoc.open_path(path)?
             let meta = doc.meta()
+            let auto_series = doc.series.clone()
+            let auto_series_index = doc.series_index
+            let auto_rtl = doc.is_rtl
+            let language = doc.language.clone()
             let book = hoofy.core.Book {
                 id: book_id
                 file_path: path.clone()
@@ -93,7 +137,15 @@ pub fn open_document_from_path(
                 added_at: now_s
                 last_opened_at: now_s
             }
-            (ActiveDoc.Epub { doc: move doc }, move book, move meta)
+            OpenedDocument {
+                active: ActiveDoc.Epub { doc: move doc }
+                book
+                meta: move meta
+                auto_series
+                auto_series_index
+                auto_rtl
+                language
+            }
         }
         .Mobi => {
             let doc = hoofy.doc.mobi.MobiDoc.open_path(path)?
@@ -108,9 +160,32 @@ pub fn open_document_from_path(
                 added_at: now_s
                 last_opened_at: now_s
             }
-            (ActiveDoc.Mobi { doc: move doc }, move book, move meta)
+            OpenedDocument { active: ActiveDoc.Mobi { doc: move doc }, book, meta: move meta }
         }
     }
+}
+
+/// Open any supported book file (PDF, EPUB, MOBI, CBZ/CBR/CB7/ZIP, text/Markdown/HTML/FB2, or Manga folder).
+pub fn open_document_from_path(
+    path: str,
+    cache_dir: str,
+    now_s: i64,
+) -> (ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentMeta) needs { std.sys.Fs, std.sys.Process, hoofy.doc.pdf.PdfiumC } fails { hoofy.doc.DocError } {
+    let opened = open_document_from_path_detailed(path, cache_dir, now_s, "")?
+    let OpenedDocument { active, book, meta, auto_series: _, auto_series_index: _, auto_rtl: _, language: _ } = opened
+    (active, book, meta)
+}
+
+/// Open any supported book file, supplying a password for encrypted PDF documents.
+pub fn open_document_from_path_with_password(
+    path: str,
+    cache_dir: str,
+    now_s: i64,
+    password: str,
+) -> (ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentMeta) needs { std.sys.Fs, std.sys.Process, hoofy.doc.pdf.PdfiumC } fails { hoofy.doc.DocError } {
+    let opened = open_document_from_path_detailed(path, cache_dir, now_s, password)?
+    let OpenedDocument { active, book, meta, auto_series: _, auto_series_index: _, auto_rtl: _, language: _ } = opened
+    (active, book, meta)
 }
 
 /// Built-in Spanish Atelier Editorial sample book so first-run launch is immediately interactive.
@@ -153,7 +228,7 @@ pub fn make_welcome_sample() -> (ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentM
             hoofy.doc.ReflowBlock {
                 block_index: 1u32
                 kind: .ListItem
-                text: "Flechas ← / → para cambiar de página o capítulo. Pulsa Z para activar el Modo Zen sin distracciones."
+                text: "Flechas ← / → para cambiar de página o capítulo. Pulsa Ctrl+Shift+Z para activar el Modo Zen sin distracciones."
             },
             hoofy.doc.ReflowBlock {
                 block_index: 2u32

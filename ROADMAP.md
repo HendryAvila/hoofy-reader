@@ -49,7 +49,32 @@ Este documento rastrea la evolución pública de **Hoofy Reader** desde su funda
 
 ---
 
+## v0.3 — Integración de Escritorio, Búsqueda y Sincronización Local-First (Completado)
+
+### PDF y EPUB de nueva generación
+- [x] Búsqueda multipágina en PDF y selección directa de texto para subrayar
+- [x] Enlaces PDF internos/externos y apertura de PDFs protegidos con contraseña
+- [x] Modo tinta oscura que preserva el matiz y apertura UTF-8 de rutas PDF en Windows
+- [x] Soporte EPUB3 `nav.xhtml`, spans inline y popovers de notas al pie
+- [x] Búsqueda insensible a acentos en libros, PDF, EPUB y formatos de texto
+- [x] Apertura nativa de `.md`, `.txt`, `.html` y `.fb2` con capítulos y TOC automáticos
+
+### Manga, Biblioteca y Estudio
+- [x] Manga: metadatos `ComicInfo.xml`, corrección de `.cbr`/`.cb7` anidados y poda de caché LRU
+- [x] Importación por lotes de carpetas y carpetas vigiladas
+- [x] Ordenación de biblioteca (`Recientes / Título / Autor / Añadidos / Progreso`), barras de progreso, reubicación y borrado con confirmación y cascada
+- [x] Exportación de *Book Digest* a Markdown y envío de tarjetas a AnkiConnect
+- [x] Sincronización LWW de biblioteca completa con tombstones de borrado y promoción de ediciones Obsidian
+
+### Escritorio, Accesibilidad y Empaquetado
+- [x] Instancia única con IPC `hoofy://` y carga progresiva de portadas/páginas PDF
+- [x] Lectura en voz alta TTS offline e interfaz bilingüe **ES / EN**
+- [x] Manifiestos de empaquetado AUR (`hoofy-reader-bin`), Homebrew Tap y WinGet en [`packaging/`](packaging/)
+
+---
+
 ## v1.0 — Expansión Multiplataforma
-- [ ] Empaquetado nativo macOS (`.app` / Metal) y Windows (`.exe` / Direct3D 12)
-- [ ] Instalador AUR (`hoofy-reader-bin` / `hoofy-reader-git`) y AppImage Linux
+- [x] Soporte nativo macOS (Metal / AppKit / `.app`) y Windows (Direct3D 12 / DirectWrite / `.exe`)
+- [x] Instaladores de un solo comando para Linux, macOS (`install.sh`) y Windows (`install.ps1`) + pipeline automático multiplataforma en GitHub Actions (`release.yml`)
+- [x] Paquetes nativos AUR (`hoofy-reader-bin`), Homebrew Tap y WinGet (manifiestos completados en [`packaging/`](packaging/))
 - [ ] Plugins comunitarios y sincronización móvil compañera

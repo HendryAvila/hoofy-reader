@@ -60,6 +60,80 @@ priv fn validate_listing_lines(stdout: str) -> bool {
     true
 }
 
+priv fn is_dash_run(line: str) -> bool {
+    if line.is_empty() { return false }
+    for i in 0..line.len() {
+        if line.byte(i) != 45u8 { return false }
+    }
+    true
+}
+
+/// Parse member paths from `7z l -slt` output (`Path = ...` records after the header separator).
+pub fn parse_7z_slt_paths(stdout: str) -> Vec<str> {
+    let lines = stdout.split("\n")
+    let start: u64 = 0u64
+    for i in 0..lines.len() {
+        let trimmed = lines[i].trim()
+        if trimmed.len() >= 4u64 && is_dash_run(trimmed) {
+            start = i + 1u64
+        }
+    }
+    let out: Vec<str> = []
+    let i: u64 = start
+    while i < lines.len() {
+        let trimmed = lines[i].trim()
+        if trimmed.starts_with("Path =") {
+            let next_i = i + 1u64
+            while next_i < lines.len() && lines[next_i].trim().is_empty() {
+                next_i += 1u64
+            }
+            let header_record = next_i < lines.len() && lines[next_i].trim().starts_with("Type =")
+            if !header_record {
+                let value = trimmed[6u64..trimmed.len()].trim()
+                out.push(value.clone())
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Validate `7z l -slt` listing paths against Zip-Slip traversal.
+pub fn validate_7z_slt_listing(stdout: str) -> bool {
+    let paths = parse_7z_slt_paths(stdout)
+    if paths.is_empty() && !stdout.trim().is_empty() {
+        return false
+    }
+    for p in paths {
+        if !is_safe_archive_relpath(p) {
+            return false
+        }
+    }
+    true
+}
+
+/// Parse member paths from `unrar lb` output (one relative path per line).
+pub fn parse_unrar_lb_paths(stdout: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in stdout.split("\n") {
+        let trimmed = line.trim()
+        if trimmed.is_empty() { continue }
+        out.push(trimmed.clone())
+    }
+    out
+}
+
+/// Validate `unrar lb` listing paths against Zip-Slip traversal.
+pub fn validate_unrar_lb_listing(stdout: str) -> bool {
+    let paths = parse_unrar_lb_paths(stdout)
+    for p in paths {
+        if !is_safe_archive_relpath(p) {
+            return false
+        }
+    }
+    true
+}
+
 priv fn try_run_cmd(cmd: std.sys.Command) -> bool needs { std.sys.Process } {
     try {
         let _res = std.sys.Process.run(cmd)?
@@ -74,7 +148,7 @@ priv fn collect_manga_images_rec(
     mut out: Vec<str>,
 ) needs { std.sys.Fs } {
     let dir = if rel_dir.is_empty() { root.clone() } else { std.path.join(root, rel_dir) }
-    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    let entries = try { std.sys.Fs.list(dir.clone())? } catch { std.sys.IoError { .. } => return }
     for de in entries {
         if !is_safe_archive_relpath(de.name) {
             continue
@@ -83,19 +157,19 @@ priv fn collect_manga_images_rec(
         if lower_name == "__macosx" || de.name.starts_with(".") {
             continue
         }
-        let rel_path = if rel_dir.is_empty() { de.name.clone() } else { std.path.join(rel_dir, de.name) }
+        let rel_path = if rel_dir.is_empty() { de.name.clone() } else { std.path.join(rel_dir, de.name.clone()) }
         if !is_safe_archive_relpath(rel_path) {
             continue
         }
         match de.kind {
             .Dir => {
-                if depth < 2u8 {
+                if depth < 3u8 {
                     collect_manga_images_rec(root, rel_path, depth + 1u8, mut out)
                 }
             }
             .File => {
                 if is_manga_image_name(rel_path) {
-                    out.push(std.path.join(dir, de.name))
+                    out.push(std.path.join(dir.clone(), de.name.clone()))
                 }
             }
             _ => {}
@@ -103,42 +177,8 @@ priv fn collect_manga_images_rec(
     }
 }
 
-priv fn collect_direct_manga_images(dir: str) -> Vec<str> needs { std.sys.Fs } {
-    let out: Vec<str> = []
-    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return out }
-    for de in entries {
-        if !is_safe_archive_relpath(de.name) {
-            continue
-        }
-        if de.kind == .File && is_manga_image_name(de.name) {
-            out.push(std.path.join(dir, de.name))
-        }
-    }
-    out
-}
-
-priv fn parent_dir(path: str) -> str {
-    let clean = path.trim()
-    let last_sep: u64 = 0u64
-    let found = false
-    for i in 0..clean.len() {
-        let b = clean.byte(i)
-        if b == 47u8 || b == 92u8 {
-            last_sep = i
-            found = true
-        }
-    }
-    if found && last_sep > 0u64 {
-        clean[0u64..last_sep].clone()
-    } else if found {
-        "/"
-    } else {
-        "."
-    }
-}
-
 /// Extract a `.cbr` or `.cb7` archive into `out_dir` using direct argv invocation (no shell).
-/// Tries `bsdtar`, then `7z`, then `unrar`, validates relative paths, and returns sorted image paths.
+/// Each backend is validated with its own listing before extraction; tries `bsdtar`, `tar`, `7z`, then `unrar`.
 pub fn extract_comic_archive_to_dir(
     archive_path: str,
     out_dir: str,
@@ -150,47 +190,107 @@ pub fn extract_comic_archive_to_dir(
         std.sys.IoError { .. } => fail hoofy.doc.DocError.Io { msg: "No se pudo crear la carpeta $out_dir" }
     }
 
-    // If bsdtar can list the archive, reject unsafe Zip-Slip entries before extracting.
-    let list_cmd = std.sys.command("bsdtar")
-    std.sys.arg(mut list_cmd, "-tf")
-    std.sys.arg(mut list_cmd, archive_path)
-    let unsafe_entry = try {
-        let listed = std.sys.Process.run(list_cmd)?
-        !validate_listing_lines(listed.stdout)
-    } catch { _ => false }
-    if unsafe_entry {
-        fail hoofy.doc.DocError.Malformed { msg: "El archivo contiene rutas inseguras (traversal)" }
+    let extracted = false
+
+    // 1. bsdtar: list and validate before extracting
+    let bsdtar_list = std.sys.command("bsdtar")
+    std.sys.arg(mut bsdtar_list, "-tf")
+    std.sys.arg(mut bsdtar_list, archive_path)
+    let bsdtar_listing: Option<str> = try {
+        let out = std.sys.Process.run(bsdtar_list)?
+        .Some(out.stdout.clone())
+    } catch { _ => .None }
+    if bsdtar_listing is .Some(listing) {
+        if !validate_listing_lines(listing) {
+            fail hoofy.doc.DocError.Malformed { msg: "El archivo contiene rutas inseguras (traversal)" }
+        }
+        let c_bsdtar = std.sys.command("bsdtar")
+        std.sys.arg(mut c_bsdtar, "-xf")
+        std.sys.arg(mut c_bsdtar, archive_path)
+        std.sys.arg(mut c_bsdtar, "-C")
+        std.sys.arg(mut c_bsdtar, out_dir)
+        if try_run_cmd(c_bsdtar) {
+            extracted = true
+        }
     }
 
-    let c_bsdtar = std.sys.command("bsdtar")
-    std.sys.arg(mut c_bsdtar, "-xf")
-    std.sys.arg(mut c_bsdtar, archive_path)
-    std.sys.arg(mut c_bsdtar, "-C")
-    std.sys.arg(mut c_bsdtar, out_dir)
-    let ok = try_run_cmd(c_bsdtar)
-
-    if !ok {
-        let c_7z = std.sys.command("7z")
-        std.sys.arg(mut c_7z, "x")
-        std.sys.arg(mut c_7z, "-y")
-        std.sys.arg(mut c_7z, "-o${out_dir}")
-        std.sys.arg(mut c_7z, archive_path)
-        ok = try_run_cmd(c_7z)
+    // 2. tar: list and validate before extracting
+    if !extracted {
+        let tar_list = std.sys.command("tar")
+        std.sys.arg(mut tar_list, "-tf")
+        std.sys.arg(mut tar_list, archive_path)
+        let tar_listing: Option<str> = try {
+            let out = std.sys.Process.run(tar_list)?
+            .Some(out.stdout.clone())
+        } catch { _ => .None }
+        if tar_listing is .Some(listing) {
+            if !validate_listing_lines(listing) {
+                fail hoofy.doc.DocError.Malformed { msg: "El archivo contiene rutas inseguras (traversal)" }
+            }
+            let c_tar = std.sys.command("tar")
+            std.sys.arg(mut c_tar, "-xf")
+            std.sys.arg(mut c_tar, archive_path)
+            std.sys.arg(mut c_tar, "-C")
+            std.sys.arg(mut c_tar, out_dir)
+            if try_run_cmd(c_tar) {
+                extracted = true
+            }
+        }
     }
 
-    if !ok {
-        let dest = if out_dir.ends_with("/") { out_dir.clone() } else { "${out_dir}/" }
-        let c_unrar = std.sys.command("unrar")
-        std.sys.arg(mut c_unrar, "x")
-        std.sys.arg(mut c_unrar, "-o+")
-        std.sys.arg(mut c_unrar, archive_path)
-        std.sys.arg(mut c_unrar, dest)
-        ok = try_run_cmd(c_unrar)
+    // 3. 7z: list with -slt and validate `Path = ...` records before extracting
+    if !extracted {
+        let list_7z = std.sys.command("7z")
+        std.sys.arg(mut list_7z, "l")
+        std.sys.arg(mut list_7z, "-slt")
+        std.sys.arg(mut list_7z, archive_path)
+        let seven_listing: Option<str> = try {
+            let out = std.sys.Process.run(list_7z)?
+            .Some(out.stdout.clone())
+        } catch { _ => .None }
+        if seven_listing is .Some(listing) {
+            if !validate_7z_slt_listing(listing) {
+                fail hoofy.doc.DocError.Malformed { msg: "El archivo contiene rutas inseguras (traversal)" }
+            }
+            let c_7z = std.sys.command("7z")
+            std.sys.arg(mut c_7z, "x")
+            std.sys.arg(mut c_7z, "-y")
+            std.sys.arg(mut c_7z, "-o${out_dir}")
+            std.sys.arg(mut c_7z, archive_path)
+            if try_run_cmd(c_7z) {
+                extracted = true
+            }
+        }
     }
 
-    if !ok {
+    // 4. unrar: list with `lb` and validate before extracting
+    if !extracted {
+        let unrar_list = std.sys.command("unrar")
+        std.sys.arg(mut unrar_list, "lb")
+        std.sys.arg(mut unrar_list, archive_path)
+        let unrar_listing: Option<str> = try {
+            let out = std.sys.Process.run(unrar_list)?
+            .Some(out.stdout.clone())
+        } catch { _ => .None }
+        if unrar_listing is .Some(listing) {
+            if !validate_unrar_lb_listing(listing) {
+                fail hoofy.doc.DocError.Malformed { msg: "El archivo contiene rutas inseguras (traversal)" }
+            }
+            let dest = if out_dir.ends_with("/") || out_dir.ends_with("\\") { out_dir.clone() } else { "${out_dir}/" }
+            let c_unrar = std.sys.command("unrar")
+            std.sys.arg(mut c_unrar, "x")
+            std.sys.arg(mut c_unrar, "-o+")
+            std.sys.arg(mut c_unrar, archive_path)
+            std.sys.arg(mut c_unrar, dest)
+            if try_run_cmd(c_unrar) {
+                extracted = true
+            }
+        }
+    }
+
+    if !extracted {
         fail hoofy.doc.DocError.Unsupported {
-            msg: "No se pudo extraer el archivo .cbr/.cb7 (requiere bsdtar, 7z o unrar): $archive_path"
+            msg: "No se pudo validar y extraer el archivo .cbr/.cb7 (requiere bsdtar, tar, 7z o unrar): $archive_path"
         }
     }
 
@@ -203,7 +303,66 @@ pub fn extract_comic_archive_to_dir(
     images
 }
 
-/// Open `.cbr`/`.cb7` archives by caching extraction under `<cache_dir>/manga_ext/<blake3_prefix>`,
+priv struct ExtCacheEntry {
+    name: str
+    mtime_ns: i64
+}
+
+priv fn cmp_ext_cache_entry(a: ExtCacheEntry, b: ExtCacheEntry) -> std.Ordering {
+    if a.mtime_ns < b.mtime_ns {
+        .Less
+    } else if a.mtime_ns > b.mtime_ns {
+        .Greater
+    } else {
+        hoofy.doc.natural_cmp(a.name, b.name)
+    }
+}
+
+/// Remove oldest extracted `.cbr`/`.cb7` folders under `<cache_dir>/manga_ext` when count exceeds `max_entries`.
+pub fn prune_manga_ext_cache(cache_dir: str, max_entries: u64) -> u64 needs { std.sys.Fs } {
+    let clean = cache_dir.trim()
+    let lower = hoofy.core.to_ascii_lower(clean)
+    let direct = lower == "manga_ext" || lower.ends_with("/manga_ext") || lower.ends_with("\\manga_ext")
+    let manga_ext_dir = if direct { clean.clone() } else { std.path.join(clean, "manga_ext") }
+    let entries = try { std.sys.Fs.list(manga_ext_dir.clone())? } catch { std.sys.IoError { .. } => return 0u64 }
+    let dirs: Vec<ExtCacheEntry> = []
+    for de in entries {
+        if de.kind != .Dir {
+            continue
+        }
+        let full = std.path.join(manga_ext_dir.clone(), de.name.clone())
+        let st = try { std.sys.Fs.stat(full)? } catch { std.sys.IoError { .. } => continue }
+        dirs.push(ExtCacheEntry {
+            name: de.name.clone()
+            mtime_ns: st.modified.ns
+        })
+    }
+    if dirs.len() <= max_entries {
+        return 0u64
+    }
+    dirs.sort_by { (a: ExtCacheEntry, b: ExtCacheEntry) -> std.Ordering => cmp_ext_cache_entry(a, b) }
+    let to_remove = dirs.len() - max_entries
+    let removed: u64 = 0u64
+    for i in 0..to_remove {
+        let full = std.path.join(manga_ext_dir.clone(), dirs[i].name.clone())
+        let ok = try { std.sys.Fs.remove_tree(full)?; true } catch { std.sys.IoError { .. } => false }
+        if ok {
+            removed += 1u64
+        }
+    }
+    removed
+}
+
+priv fn extended_archive_fingerprint(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return .None }
+    let n = bytes.len()
+    let cap: u64 = 65536u64
+    let head_len = std.num.min<u64>(n, cap)
+    let tail_start = if n > cap { n - cap } else { 0u64 }
+    .Some(hoofy.core.fingerprint_book(n, bytes.view_of()[0u64..head_len], bytes.view_of()[tail_start..n]))
+}
+
+/// Open `.cbr`/`.cb7` archives by caching extraction under `<cache_dir>/manga_ext/<fingerprint_prefix>`,
 /// or delegate directly to `MangaDoc.open_path` for `.cbz`/`.zip`/folders.
 pub fn open_manga_extended_path(
     path: str,
@@ -213,23 +372,32 @@ pub fn open_manga_extended_path(
         return MangaDoc.open_path(path)?
     }
 
-    let full_hash = hoofy.core.hash_bytes_hex(std.bytes.of_str(path).view_of())
+    let full_hash = match extended_archive_fingerprint(path) {
+        .Some(fp) => fp
+        .None => fail hoofy.doc.DocError.Io { msg: "No se pudo leer $path" }
+    }
     let prefix = if full_hash.len() >= 16u64 { full_hash[0u64..16u64].clone() } else { full_hash }
     let extract_dir = std.path.join(std.path.join(cache_dir, "manga_ext"), prefix)
 
     let cached_images: Vec<str> = []
     collect_manga_images_rec(extract_dir, "", 0u8, mut cached_images)
-    let images = if !cached_images.is_empty() {
-        cached_images.sort_by { (a: str, b: str) -> std.Ordering => hoofy.doc.natural_cmp(a, b) }
-        move cached_images
-    } else {
-        extract_comic_archive_to_dir(path, extract_dir)?
+    if cached_images.is_empty() {
+        let _extracted = extract_comic_archive_to_dir(path, extract_dir)?
+        let _pruned = prune_manga_ext_cache(cache_dir, 12u64)
     }
 
-    let direct = collect_direct_manga_images(extract_dir)
-    let target_dir = if !direct.is_empty() { extract_dir } else { parent_dir(images[0u64]) }
-    let doc = MangaDoc.open_path(target_dir)?
-    doc.title = hoofy.doc.title_from_path(path)
+    let doc = MangaDoc.open_path(extract_dir)?
+    let fallback_title = hoofy.doc.title_from_path(path)
+    match doc.comic_info {
+        .Some(ci) => {
+            if ci.title.is_empty() {
+                doc.title = fallback_title
+            }
+        }
+        .None => {
+            doc.title = fallback_title
+        }
+    }
     doc
 }
 
