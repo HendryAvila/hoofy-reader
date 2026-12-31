@@ -1,5 +1,29 @@
 /// Library overview: scope filters, shelf grid/panel, cover cards, drag/drop targets and metadata actions.
 namespace hoofy.desktop
+
+priv fn lib_tr(s: AppState, es: str, en: str) -> str {
+    if s.ui_lang == .En { en.clone() } else { es.clone() }
+}
+
+priv fn book_sort_key(order: hoofy.storage.BookSortOrder) -> str {
+    match order {
+        .Recent => "library.sort.recent"
+        .TitleAsc => "library.sort.title"
+        .AuthorAsc => "library.sort.author"
+        .AddedDesc => "library.sort.added"
+        .ProgressDesc => "library.sort.progress"
+    }
+}
+
+priv fn status_label(s: AppState, st: hoofy.storage.ReadingStatus) -> str {
+    let key = match st {
+        .ToRead => "status.to_read"
+        .Reading => "status.reading"
+        .Finished => "status.finished"
+    }
+    hoofy.core.tr(s.ui_lang, key)
+}
+
 /// Deterministic `ui.Id` for the `ix`-th compact shelf card in the library overview.
 pub fn library_shelf_card_id(ix: u64) -> ui.Id {
     ui.Id.root()
@@ -106,8 +130,9 @@ pub fn draw_series_groups(s: AppState, t: hoofy.theme.AtelierTheme, books: [hoof
     v.col("series_groups", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
         for gi in 0..groups.len() {
             let g = groups[gi]
+            let vol_lbl = lib_tr(s, "volúmenes", "volumes")
             v.row_at("sg", gi, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0, style: ser_box_st }) { mut v =>
-                v.text("sg_t", "${g.series_name} · ${g.total_volumes} volúmenes", ser_hdr_st)
+                v.text("sg_t", "${g.series_name} · ${g.total_volumes} ${vol_lbl}", ser_hdr_st)
                 v.row("sg_vols", ui.Box { w: .Hug, h: .Hug, gap: 5.0 }) { mut v =>
                     let lim = std.num.min<u64>(g.book_ids.len(), 6u64)
                     for vi in 0..lim {
@@ -182,6 +207,59 @@ pub fn draw_book_cards(
         color: .Some(rgb(t.text_muted, 1.0))
         font: ui.Font.sized(11.5, ui_face_regular(s))
     })
+    let prog_badge_st = v.style(ui.Style {
+        pad: ui.Insets.xy(5.0, 1.0)
+        radius: 4.0
+        bg: .Some(rgb(t.accent, 0.12))
+        color: .Some(rgb(t.accent, 1.0))
+        font: ui.Font.sized(10.0, ui_face_mono(s))
+    })
+    let prog_track_st = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(rgb(t.border, 0.9))
+        clip_children: true
+    })
+    let prog_fill_st = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(rgb(t.accent, 0.95))
+    })
+    let missing_badge_st = v.style(ui.Style {
+        pad: ui.Insets.xy(7.0, 3.0)
+        radius: 4.0
+        border_w: 1.0
+        bg: .Some(rgb(t.hl_rose, 0.12))
+        border: .Some(rgb(t.hl_rose, 0.65))
+    })
+    let missing_txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.hl_rose, 1.0))
+        font: ui.Font.sized(10.0, ui_face_semibold(s))
+    })
+    let relocate_chip_st = v.style(ui.Style {
+        pad: ui.Insets.xy(7.0, 2.0)
+        radius: 4.0
+        border_w: 1.0
+        bg: .Some(rgb(t.hl_rose, 0.14))
+        hover_bg: .Some(rgb(t.hl_rose, 0.22))
+        pressed_bg: .Some(rgb(t.hl_rose, 0.28))
+        border: .Some(rgb(t.hl_rose, 0.65))
+        hover_border: .Some(rgb(t.hl_rose, 1.0))
+        color: .Some(rgb(t.hl_rose, 1.0))
+        hover_color: .Some(rgb(t.hl_rose, 1.0))
+        font: ui.Font.sized(10.5, ui_face_semibold(s))
+    })
+    let delete_chip_st = v.style(ui.Style {
+        pad: ui.Insets.xy(7.0, 2.0)
+        radius: 4.0
+        border_w: 1.0
+        bg: .Some(rgb(t.bg_subtle, 1.0))
+        hover_bg: .Some(rgb(t.hl_rose, 0.14))
+        pressed_bg: .Some(rgb(t.hl_rose, 0.22))
+        border: .Some(rgb(t.border, 1.0))
+        hover_border: .Some(rgb(t.hl_rose, 0.75))
+        color: .Some(rgb(t.text_muted, 1.0))
+        hover_color: .Some(rgb(t.hl_rose, 1.0))
+        font: ui.Font.sized(10.5, ui_face_mono(s))
+    })
 
     let drag_active = !s.drag_book_id.is_empty()
     let drop_shelf_id = ""
@@ -211,9 +289,10 @@ pub fn draw_book_cards(
         for i in 0..book_indices.len() {
             let b = s.books[book_indices[i]]
             let bid = b.id.clone()
+            let is_missing = s.missing_book_ids.contains(b.id.clone())
             let unit_word = match b.format {
-                .Pdf | .Manga => "págs."
-                .Epub | .Mobi => "caps."
+                .Pdf | .Manga => lib_tr(s, "págs.", "pgs.")
+                .Epub | .Mobi => lib_tr(s, "caps.", "chs.")
             }
             let dragged = !s.drag_book_id.is_empty() && s.drag_book_id == b.id
             let card_style = if dragged { card_drag_st } else { card_st }
@@ -273,45 +352,82 @@ pub fn draw_book_cards(
                     }
                 }
 
+                if is_missing {
+                    v.col("missing_box", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                        v.row("missing_badge", ui.Box { w: .Fill, h: .Hug, style: missing_badge_st }) { mut v =>
+                            v.text("missing_txt", lib_tr(s, "Archivo no encontrado", "Missing file"), missing_txt_st)
+                        }
+                        v.button_styled("relocate", hoofy.core.tr(s.ui_lang, "action.relocate"), relocate_chip_st, .RelocateBook { book_id: b.id.clone() })
+                    }
+                }
+
                 v.row("meta_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                     v.text("fmt", b.format.display_label(), fmt_badge)
                     v.row("meta_actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
                         v.button_styled("edit_meta", "✎", shelf_chip_st, .OpenEditBook { book_id: b.id.clone() })
+                        v.describe(0u8, hoofy.core.tr(s.ui_lang, "action.edit"))
+                        v.button_styled("delete_meta", "🗑", delete_chip_st, .RequestDeleteBook { book_id: b.id.clone() })
+                        v.describe(0u8, hoofy.core.tr(s.ui_lang, "action.delete"))
                         v.text("units", "${b.total_units} ${unit_word}", meta_badge)
                     }
                 }
-                v.text("ttl", truncate_label(b.title, 44u64), card_ttl_st)
+                let card_title = if b.title.trim().is_empty() {
+                    hoofy.core.tr(s.ui_lang, "books.untitled")
+                } else {
+                    truncate_label(b.title, 44u64)
+                }
+                v.text("ttl", card_title, card_ttl_st)
                 v.text("auth", truncate_label(b.author, 28u64), card_auth_st)
+                let prog_bp: u16 = s.book_progress_bp.lookup(b.id) ?? 0u16
+                if prog_bp > 0u16 {
+                    let pct: u64 = std.num.max<u64>(1u64, prog_bp.to_u64() / 100u64)
+                    let ratio = prog_bp.to_u64().to_f32() / 10000.0
+                    let rest = 1.0 - ratio
+                    let prog_tracks: Vec<ui.GridTrack> = []
+                    prog_tracks.push(ui.GridTrack.Fr { n: ratio })
+                    prog_tracks.push(ui.GridTrack.Fr { n: rest })
+                    v.row("prog_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                        v.grid("prog_bar", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 }, style: prog_track_st }, prog_tracks.view_of()) { mut v =>
+                            v.col("prog_fill", ui.Box { w: .Fill, h: .Fixed { pt: 3.0 }, style: prog_fill_st }) { mut _v => }
+                            v.spacer("prog_rest", .Fill, .Fixed { pt: 3.0 })
+                        }
+                        v.text("prog_pct", "${pct}%", prog_badge_st)
+                    }
+                }
                 let bmeta = match s.book_metas.lookup(b.id) {
                     .Some(m) => m
                     .None => hoofy.storage.BookLibraryMeta { book_id: b.id.clone() }
                 }
                 let st_bid = b.id.clone()
+                let st_lbl = status_label(s, bmeta.status)
 
                 if !active_shelf_id.is_empty() {
                     let rem_bid = b.id.clone()
                     let rem_sid = active_shelf_id.clone()
                     v.row("status_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 4.0 }) { mut v =>
-                        v.button_styled("st_cyc", bmeta.status.label(), meta_badge, .CycleBookStatus { book_id: st_bid })
-                        v.button_styled("shf_remove", "✕ Quitar", shelf_chip_st, .RemoveBookFromShelf { book_id: rem_bid, shelf_id: rem_sid })
+                        v.button_styled("st_cyc", st_lbl, meta_badge, .CycleBookStatus { book_id: st_bid })
+                        v.button_styled("shf_remove", lib_tr(s, "✕ Quitar", "✕ Remove"), shelf_chip_st, .RemoveBookFromShelf { book_id: rem_bid, shelf_id: rem_sid })
                     }
                 } else if all_scope {
                     let shelf_bid = b.id.clone()
                     let sh_names = book_shelf_names(s, b.id)
+                    let shelf_short = lib_tr(s, "Estante", "Shelf")
                     let shelf_lbl = if sh_names.is_empty() {
-                        "▤ Estante"
+                        "▤ ${shelf_short}"
                     } else {
                         "▤ ${truncate_label(sh_names, 12u64)}"
                     }
                     v.row("status_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 4.0 }) { mut v =>
-                        v.button_styled("st_cyc", bmeta.status.label(), meta_badge, .CycleBookStatus { book_id: st_bid })
+                        v.button_styled("st_cyc", st_lbl, meta_badge, .CycleBookStatus { book_id: st_bid })
                         v.button_styled("shf_pick", shelf_lbl, shelf_chip_st, .OpenBookShelves { book_id: shelf_bid })
                     }
                 } else {
                     let shelf_bid = b.id.clone()
+                    let shelf_short = lib_tr(s, "Estante", "Shelf")
+                    let shelf_lbl = "▤ ${shelf_short}"
                     v.row("status_row", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 4.0 }) { mut v =>
-                        v.button_styled("st_cyc", bmeta.status.label(), meta_badge, .CycleBookStatus { book_id: st_bid })
-                        v.button_styled("shf_pick", "▤ Estante", shelf_chip_st, .OpenBookShelves { book_id: shelf_bid })
+                        v.button_styled("st_cyc", st_lbl, meta_badge, .CycleBookStatus { book_id: st_bid })
+                        v.button_styled("shf_pick", shelf_lbl, shelf_chip_st, .OpenBookShelves { book_id: shelf_bid })
                     }
                 }
             }
@@ -321,6 +437,7 @@ pub fn draw_book_cards(
 
 /// Visual Bookshelf Library Grid with real book cover photos, centered inside the viewport.
 pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let lang = s.ui_lang
     // Resolve the open shelf (id + name + color); empty means the full library overview.
     let active_sid = ""
     let active_name = ""
@@ -513,23 +630,30 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
     })
 
     let search_hint = if s.lib_show_all {
-        "Buscar en toda la biblioteca..."
+        lib_tr(s, "Buscar en toda la biblioteca...", "Search the whole library...")
     } else if !active_sid.is_empty() {
-        "Buscar en esta estantería..."
+        lib_tr(s, "Buscar en esta estantería...", "Search this shelf...")
     } else {
-        "Buscar en libros sueltos..."
+        lib_tr(s, "Buscar en libros sueltos...", "Search loose books...")
     }
     v.scroll("lib_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(36.0, 28.0) }) { mut v =>
         v.col("lib_center", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
             v.col("lib_inner", ui.Box { w: .Fill, h: .Hug, max_w: 1120.0, gap: 22.0 }) { mut v =>
                 v.row("lib_head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 16.0 }) { mut v =>
                     v.col("lib_titles", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
-                        v.text("h1", "Tu Biblioteca", h1_st)
-                        v.text("sub", "PDF, EPUB, MOBI y Manga con subrayados y notas ancladas en SQLite.", sub_st)
+                        v.text("h1", hoofy.core.tr(lang, "library.title"), h1_st)
+                        v.text("sub", lib_tr(s, "PDF, EPUB, MOBI y Manga con subrayados y notas ancladas en SQLite.", "PDF, EPUB, MOBI and Manga with highlights and notes anchored in SQLite."), sub_st)
                     }
                     v.row("lib_actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
-                        v.button_styled("open_sys", "Abrir archivo...", accent_btn, .OpenFileDialog)
-                        v.button_styled("open_path", "Abrir ruta...", plain_btn, .OpenPathModal)
+                        let open_book_lbl = hoofy.core.tr(lang, "action.open_book")
+                        let open_lbl = "+ ${open_book_lbl}"
+                        v.button_styled("open_sys", open_lbl, accent_btn, .OpenFileDialog)
+                        v.button_styled("import_folder", hoofy.core.tr(lang, "action.import_folder"), plain_btn, .ImportFolderDialog)
+                        if !s.watch_folder_dir.trim().is_empty() {
+                            let scan_lbl = lib_tr(s, "Escanear carpeta", "Scan folder")
+                            v.button_styled("scan_watch", "↻ ${scan_lbl}", plain_btn, .ScanWatchFolderNow)
+                        }
+                        v.button_styled("open_path", lib_tr(s, "Abrir ruta...", "Open path..."), plain_btn, .OpenPathModal)
                     }
                 }
 
@@ -542,14 +666,22 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                         ui.FieldSpec { w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 34.0 }, style: field_st },
                     ) { move q => AppMsg.SetLibSearch { query: move q } }
 
+                    let sort_key = book_sort_key(s.book_sort)
+                    let sort_word = hoofy.core.tr(lang, "library.sort")
+                    let sort_val = hoofy.core.tr(lang, sort_key)
+                    let sort_lbl = "${sort_word}: ${sort_val}"
+                    v.button_styled("sort_btn", sort_lbl, plain_btn, .CycleBookSort)
+
                     let f_scope = make_btn_style_s(mut v, s, t.clone(), s.lib_show_all)
-                    let scope_lbl = if s.lib_show_all {
-                        "Ámbito: Todos ✓"
+                    let scope_prefix = hoofy.core.tr(lang, "search.scope")
+                    let scope_suffix = if s.lib_show_all {
+                        lib_tr(s, "Todos ✓", "All ✓")
                     } else if !active_sid.is_empty() {
-                        "Ámbito: Estantería"
+                        hoofy.core.tr(lang, "shelf.title")
                     } else {
-                        "Ámbito: Sueltos"
+                        lib_tr(s, "Sueltos", "Loose")
                     }
+                    let scope_lbl = "${scope_prefix}: ${scope_suffix}"
                     v.button_styled("flt_scope", scope_lbl, f_scope, .ToggleLibShowAll)
 
                     let f_all = make_btn_style_s(mut v, s, t.clone(), s.lib_filter.is_none())
@@ -558,12 +690,12 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                     let f_mobi = make_btn_style_s(mut v, s, t.clone(), s.lib_filter == .Some(.Mobi))
                     let f_manga = make_btn_style_s(mut v, s, t.clone(), s.lib_filter == .Some(.Manga))
                     let f_ser = make_btn_style_s(mut v, s, t.clone(), s.lib_group_series)
-                    v.button_styled("flt_all", "Todos", f_all, .SetLibFilter { format: .None })
+                    v.button_styled("flt_all", lib_tr(s, "Todos", "All"), f_all, .SetLibFilter { format: .None })
                     v.button_styled("flt_pdf", "PDF", f_pdf, .SetLibFilter { format: .Some(.Pdf) })
                     v.button_styled("flt_epub", "EPUB", f_epub, .SetLibFilter { format: .Some(.Epub) })
                     v.button_styled("flt_mobi", "MOBI", f_mobi, .SetLibFilter { format: .Some(.Mobi) })
                     v.button_styled("flt_manga", "Manga", f_manga, .SetLibFilter { format: .Some(.Manga) })
-                    v.button_styled("flt_series", "Agrupar series", f_ser, .ToggleGroupSeries)
+                    v.button_styled("flt_series", lib_tr(s, "Agrupar series", "Group series"), f_ser, .ToggleGroupSeries)
                 }
 
                 // F5: Reading status & custom Shelves row
@@ -573,45 +705,47 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                         let s_tr = make_btn_style_s(mut v, s, t.clone(), s.lib_status_filter == .Some(.ToRead))
                         let s_rd = make_btn_style_s(mut v, s, t.clone(), s.lib_status_filter == .Some(.Reading))
                         let s_fn = make_btn_style_s(mut v, s, t.clone(), s.lib_status_filter == .Some(.Finished))
-                        v.button_styled("st_all", "Todos los estados", sa, .SetLibStatusFilter { status: .None })
-                        v.button_styled("st_tr", "Por leer", s_tr, .SetLibStatusFilter { status: .Some(.ToRead) })
-                        v.button_styled("st_rd", "Leyendo", s_rd, .SetLibStatusFilter { status: .Some(.Reading) })
-                        v.button_styled("st_fn", "Terminados", s_fn, .SetLibStatusFilter { status: .Some(.Finished) })
+                        v.button_styled("st_all", lib_tr(s, "Todos los estados", "All statuses"), sa, .SetLibStatusFilter { status: .None })
+                        v.button_styled("st_tr", hoofy.core.tr(lang, "status.to_read"), s_tr, .SetLibStatusFilter { status: .Some(.ToRead) })
+                        v.button_styled("st_rd", hoofy.core.tr(lang, "status.reading"), s_rd, .SetLibStatusFilter { status: .Some(.Reading) })
+                        v.button_styled("st_fn", hoofy.core.tr(lang, "status.finished"), s_fn, .SetLibStatusFilter { status: .Some(.Finished) })
                     }
                     v.row("lib_new_shelf", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
                         v.field(
                             "new_shelf_in",
-                            "Nueva estantería...",
+                            lib_tr(s, "Nueva estantería...", "New shelf..."),
                             s.new_shelf_input,
                             ui.FieldSpec { w: .Fixed { pt: 150.0 }, h: .Fixed { pt: 30.0 }, style: field_st },
                         ) { move val => AppMsg.SetNewShelfInput { value: move val } }
                         v.on_key(ui.KeyIn.Enter, ui.Mods {}, .CreateShelfSubmit)
-                        v.button_styled("btn_add_shelf", "+ Estantería", plain_btn, .CreateShelfSubmit)
-                        v.button_styled("btn_manage_shelves", "Gestionar", plain_btn, .OpenShelfManager)
+                        let shelf_title_lbl = hoofy.core.tr(lang, "shelf.title")
+                        v.button_styled("btn_add_shelf", "+ ${shelf_title_lbl}", plain_btn, .CreateShelfSubmit)
+                        v.button_styled("btn_manage_shelves", lib_tr(s, "Gestionar", "Manage"), plain_btn, .OpenShelfManager)
                     }
                 }
                 if !s.shelves.is_empty() {
                     let shelf_hint = if s.lib_show_all {
-                        "Ámbito: todos los libros · haz clic en una estantería para abrirla"
+                        lib_tr(s, "Ámbito: todos los libros · haz clic en una estantería para abrirla", "Scope: all books · click a shelf to open it")
                     } else {
-                        "Arrastra un libro hasta una estantería para agruparlo · Haz clic en una estantería para abrirla"
+                        lib_tr(s, "Arrastra un libro hasta una estantería para agruparlo · Haz clic en una estantería para abrirla", "Drag a book onto a shelf to group it · Click a shelf to open it")
                     }
                     if !active_sid.is_empty() {
-                        shelf_hint = "Haz clic en otra estantería para cambiar · Clic en la abierta para volver"
+                        shelf_hint = lib_tr(s, "Haz clic en otra estantería para cambiar · Clic en la abierta para volver", "Click another shelf to switch · Click the open one to go back")
                     }
                     if !s.drag_book_id.is_empty() {
                         let ttl = truncate_label(drag_title.clone(), 28u64)
                         if drag_hot_name.is_empty() {
-                            shelf_hint = "Arrastra «${ttl}» sobre una estantería para agregarlo"
+                            shelf_hint = lib_tr(s, "Arrastra «${ttl}» sobre una estantería para agregarlo", "Drag «${ttl}» onto a shelf to add it")
                         } else {
-                            shelf_hint = "Suelta «${ttl}» para agregarlo a «${truncate_label(drag_hot_name.clone(), 26u64)}»"
+                            let hot_ttl = truncate_label(drag_hot_name.clone(), 26u64)
+                            shelf_hint = lib_tr(s, "Suelta «${ttl}» para agregarlo a «${hot_ttl}»", "Drop «${ttl}» to add it to «${hot_ttl}»")
                         }
                     }
                     let shelf_hint_style = if !s.drag_book_id.is_empty() { shelf_drag_hint_st } else { shelf_hint_st }
 
                     v.col("shelf_section", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
                         v.row("shelf_section_head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-                            v.text("shelf_hdr", "ESTANTERÍAS", shelf_hdr_st)
+                            v.text("shelf_hdr", lib_tr(s, "ESTANTERÍAS", "SHELVES"), shelf_hdr_st)
                             v.text_box("shelf_hint", shelf_hint, .Fill, .Hug, shelf_hint_style)
                         }
                         let vp_w = v.vp().w
@@ -628,7 +762,13 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                                     .Some(m) => m.len()
                                     .None => 0u64
                                 }
-                                let cnt_lbl = if total == 1u64 { "1 libro" } else { "${total} libros" }
+                                let cnt_lbl = if total == 1u64 {
+                                    lib_tr(s, "1 libro", "1 book")
+                                } else if lang == .En {
+                                    "${total} books"
+                                } else {
+                                    "${total} libros"
+                                }
                                 let is_hot = !drag_hot_sid.is_empty() && drag_hot_sid == sid
                                 let is_open = !active_sid.is_empty() && active_sid == sid
                                 let card_style = if is_hot {
@@ -640,11 +780,11 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                                 }
                                 let name_style = if is_open { shelf_name_open_st } else { shelf_name_st }
                                 let foot_txt = if is_hot {
-                                    "Suelta el libro aquí"
+                                    lib_tr(s, "Suelta el libro aquí", "Drop the book here")
                                 } else if is_open {
-                                    "Abierta abajo ↓"
+                                    lib_tr(s, "Abierta abajo ↓", "Open below ↓")
                                 } else {
-                                    "Entrar →"
+                                    lib_tr(s, "Entrar →", "Open →")
                                 }
                                 let foot_style = if is_hot { shelf_drag_hint_st } else { shelf_foot_st }
                                 let open_sid = sid.clone()
@@ -665,7 +805,7 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                                     }
                                     v.row("sc_prev", ui.Box { w: .Fill, h: .Fixed { pt: 68.0 }, align: .Center, gap: 5.0 }) { mut v =>
                                         if total == 0u64 {
-                                            v.text("sc_empty", "Sin libros aún", shelf_empty_st)
+                                            v.text("sc_empty", lib_tr(s, "Sin libros aún", "No books yet"), shelf_empty_st)
                                         } else {
                                             let lim = std.num.min<u64>(total, 3u64)
                                             for pi in 0..lim {
@@ -696,13 +836,19 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                 draw_h_rule("lib_rule", t.clone(), mut v)
 
                 if !active_sid.is_empty() {
-                    let active_cnt_lbl = if active_total == 1u64 { "1 libro agrupado" } else { "${active_total} libros agrupados" }
+                    let active_cnt_lbl = if active_total == 1u64 {
+                        lib_tr(s, "1 libro agrupado", "1 grouped book")
+                    } else if lang == .En {
+                        "${active_total} grouped books"
+                    } else {
+                        "${active_total} libros agrupados"
+                    }
                     let add_sid = active_sid.clone()
                     v.col("shelf_open", ui.Box { w: .Fill, h: .Hug, gap: 16.0, style: shelf_panel_st }) { mut v =>
                         v.on_click(.Noop)
                         v.row("shelf_open_head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { mut v =>
                             v.col("shelf_open_titles", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
-                                v.text("so_k", "ESTANTERÍA ABIERTA", panel_kicker_st)
+                                v.text("so_k", lib_tr(s, "ESTANTERÍA ABIERTA", "OPEN SHELF"), panel_kicker_st)
                                 v.row("so_title_row", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }) { mut v =>
                                     let ar = match hoofy.theme.parse_hex_rgb(active_color) {
                                         .Some(c) => c
@@ -721,25 +867,26 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                                 if s.renaming_shelf_id == .Some(active_sid.clone()) {
                                     v.field(
                                         "so_ren_in",
-                                        "Nuevo nombre...",
+                                        lib_tr(s, "Nuevo nombre...", "New name..."),
                                         s.rename_shelf_input,
                                         ui.FieldSpec { w: .Fixed { pt: 170.0 }, h: .Fixed { pt: 32.0 }, style: field_st },
                                     ) { move val => AppMsg.SetRenameShelfInput { value: move val } }
                                     v.on_key(ui.KeyIn.Enter, ui.Mods {}, .RenameShelfSubmit)
-                                    v.button_styled("so_ren_save", "Guardar", accent_btn, .RenameShelfSubmit)
-                                    v.button_styled("so_ren_cancel", "Cancelar", ghost_btn, .CancelShelfEdit)
+                                    v.button_styled("so_ren_save", hoofy.core.tr(lang, "action.save"), accent_btn, .RenameShelfSubmit)
+                                    v.button_styled("so_ren_cancel", hoofy.core.tr(lang, "action.cancel"), ghost_btn, .CancelShelfEdit)
                                 } else {
-                                    v.button_styled("so_rename", "Renombrar", plain_btn, .StartRenameShelf { id: add_sid.clone() })
-                                    v.button_styled("so_add", "+ Añadir libros", accent_btn, .OpenShelfAddBooks { shelf_id: add_sid })
-                                    v.button_styled("so_close", "← Volver a libros sueltos", ghost_btn, .CloseActiveShelf)
+                                    let add_books_lbl = lib_tr(s, "Añadir libros", "Add books")
+                                    v.button_styled("so_rename", lib_tr(s, "Renombrar", "Rename"), plain_btn, .StartRenameShelf { id: add_sid.clone() })
+                                    v.button_styled("so_add", "+ ${add_books_lbl}", accent_btn, .OpenShelfAddBooks { shelf_id: add_sid })
+                                    v.button_styled("so_close", lib_tr(s, "← Volver a libros sueltos", "← Back to loose books"), ghost_btn, .CloseActiveShelf)
                                 }
                             }
                         }
                         if display_indices.is_empty() {
                             if active_total == 0u64 {
-                                v.text_box("shelf_open_empty", "Esta estantería aún no tiene libros. Pulsa «+ Añadir libros» para elegir un libro suelto o de otra estantería, o arrastra una tarjeta de libro hasta aquí.", .Fill, .Hug, panel_empty_st)
+                                v.text_box("shelf_open_empty", lib_tr(s, "Esta estantería aún no tiene libros. Pulsa «+ Añadir libros» para elegir un libro suelto o de otra estantería, o arrastra una tarjeta de libro hasta aquí.", "This shelf has no books yet. Press «+ Add books» to choose a loose book or one from another shelf, or drag a book card here."), .Fill, .Hug, panel_empty_st)
                             } else {
-                                v.text_box("shelf_open_filtered", "No hay libros en esta estantería con el filtro actual.", .Fill, .Hug, panel_empty_st)
+                                v.text_box("shelf_open_filtered", lib_tr(s, "No hay libros en esta estantería con el filtro actual.", "No books on this shelf match the current filter."), .Fill, .Hug, panel_empty_st)
                             }
                         } else {
                             if s.lib_group_series {
@@ -755,12 +902,14 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                 } else if s.lib_show_all {
                     let all_cnt = display_indices.len()
                     let all_hint = if s.books.is_empty() {
-                        "Tu biblioteca aún está vacía · abre un archivo para empezar"
+                        lib_tr(s, "Tu biblioteca aún está vacía · abre un archivo para empezar", "Your library is still empty · open a file to get started")
+                    } else if lang == .En {
+                        "${all_cnt} of ${s.books.len()} books · search and filters across the whole library"
                     } else {
                         "${all_cnt} de ${s.books.len()} libros · búsqueda y filtros sobre toda la biblioteca"
                     }
                     v.row("all_head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-                        v.text("all_hdr", "TODOS LOS LIBROS", shelf_hdr_st)
+                        v.text("all_hdr", lib_tr(s, "TODOS LOS LIBROS", "ALL BOOKS"), shelf_hdr_st)
                         v.text_box("all_hint", all_hint, .Fill, .Hug, shelf_hint_st)
                     }
                     if s.lib_group_series && !display_indices.is_empty() {
@@ -772,23 +921,28 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                     }
                     if display_indices.is_empty() {
                         if s.books.is_empty() {
-                            v.text_box("empty_lib", "Tu biblioteca está vacía. Pulsa «Abrir archivo...» para añadir un PDF, EPUB, MOBI o Manga CBZ.", .Fill, .Hug, empty_st)
+                            let empty_title = hoofy.core.tr(lang, "library.empty")
+                            let empty_hint = lib_tr(s, "Pulsa «Abrir libro» para añadir un PDF, EPUB, MOBI o Manga CBZ.", "Press «Open Book» to add a PDF, EPUB, MOBI or Manga CBZ.")
+                            let empty_msg = "${empty_title} · ${empty_hint}"
+                            v.text_box("empty_lib", empty_msg, .Fill, .Hug, empty_st)
                         } else {
-                            v.text_box("empty_lib", "No hay libros en toda la biblioteca con este filtro.", .Fill, .Hug, empty_st)
+                            v.text_box("empty_lib", lib_tr(s, "No hay libros en toda la biblioteca con este filtro.", "No books in the whole library match this filter."), .Fill, .Hug, empty_st)
                         }
                     } else {
                         draw_book_cards(s, t.clone(), display_indices.view_of(), "", true, mut v)
                     }
                 } else {
                     let loose_hint = if loose_total == 0u64 {
-                        "No quedan libros sueltos: todos están agrupados en estanterías"
+                        lib_tr(s, "No quedan libros sueltos: todos están agrupados en estanterías", "No loose books left: they are all grouped into shelves")
                     } else if loose_total == 1u64 {
-                        "1 libro sin estantería · asígnalo con «▤ Estante» o arrástralo a una estantería"
+                        lib_tr(s, "1 libro sin estantería · asígnalo con «▤ Estante» o arrástralo a una estantería", "1 book without a shelf · assign it with «▤ Shelf» or drag it onto a shelf")
+                    } else if lang == .En {
+                        "${loose_total} books without a shelf · assign them with «▤ Shelf» or drag them onto a shelf"
                     } else {
                         "${loose_total} libros sin estantería · asígnalos con «▤ Estante» o arrástralos a una estantería"
                     }
                     v.row("loose_head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
-                        v.text("loose_hdr", "LIBROS SUELTOS", shelf_hdr_st)
+                        v.text("loose_hdr", lib_tr(s, "LIBROS SUELTOS", "LOOSE BOOKS"), shelf_hdr_st)
                         v.text_box("loose_hint", loose_hint, .Fill, .Hug, shelf_hint_st)
                     }
                     if s.lib_group_series && !display_indices.is_empty() {
@@ -799,10 +953,15 @@ pub fn draw_library(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<App
                         draw_series_groups(s, t.clone(), grouped.view_of(), mut v)
                     }
                     if display_indices.is_empty() {
-                        if loose_total == 0u64 && !s.books.is_empty() {
-                            v.text_box("empty_lib", "Todos tus libros están agrupados en estanterías. Entra a una estantería para verlos, o añade libros desde «+ Añadir libros».", .Fill, .Hug, empty_st)
+                        if s.books.is_empty() {
+                            let empty_title = hoofy.core.tr(lang, "library.empty")
+                            let empty_hint = lib_tr(s, "Pulsa «Abrir libro» para añadir un PDF, EPUB, MOBI o Manga CBZ.", "Press «Open Book» to add a PDF, EPUB, MOBI or Manga CBZ.")
+                            let empty_msg = "${empty_title} · ${empty_hint}"
+                            v.text_box("empty_lib", empty_msg, .Fill, .Hug, empty_st)
+                        } else if loose_total == 0u64 {
+                            v.text_box("empty_lib", lib_tr(s, "Todos tus libros están agrupados en estanterías. Entra a una estantería para verlos, o añade libros desde «+ Añadir libros».", "All your books are grouped into shelves. Open a shelf to see them, or add books with «+ Add books»."), .Fill, .Hug, empty_st)
                         } else {
-                            v.text_box("empty_lib", "No hay libros sueltos con este filtro. Pulsa «Abrir archivo...» para añadir un PDF, EPUB, MOBI o Manga CBZ.", .Fill, .Hug, empty_st)
+                            v.text_box("empty_lib", lib_tr(s, "No hay libros sueltos con este filtro. Pulsa «Abrir libro» para añadir un PDF, EPUB, MOBI o Manga CBZ.", "No loose books match this filter. Press «Open Book» to add a PDF, EPUB, MOBI or Manga CBZ."), .Fill, .Hug, empty_st)
                         }
                     } else {
                         draw_book_cards(s, t.clone(), display_indices.view_of(), "", false, mut v)
