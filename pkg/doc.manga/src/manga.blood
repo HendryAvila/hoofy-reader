@@ -15,6 +15,12 @@ priv enum MangaBacking {
 /// An opened Manga volume (CBZ/ZIP or folder of images) with natural page ordering.
 pub struct MangaDoc {
     pub title: str
+    pub author: str = "Manga"
+    pub series: str = ""
+    pub series_index: u32 = 0u32
+    pub is_rtl: bool = false
+    pub summary: str = ""
+    pub comic_info: Option<ComicInfo> = .None
     priv backing: MangaBacking
 }
 
@@ -33,6 +39,113 @@ pub fn is_manga_image_name(path: str) -> bool {
         || lower.ends_with(".qoi")
 }
 
+priv fn is_comic_info_name(name: str) -> bool {
+    hoofy.core.to_ascii_lower(name.trim()) == "comicinfo.xml"
+}
+
+priv fn is_comic_info_path(path: str) -> bool {
+    let normalized = path.trim().replace("\\", "/")
+    let parts: Vec<str> = []
+    for seg in normalized.split("/") {
+        if seg.is_empty() || seg == "." { continue }
+        let lower = hoofy.core.to_ascii_lower(seg)
+        if lower == "__macosx" || seg.starts_with(".") { return false }
+        parts.push(seg.clone())
+    }
+    if parts.is_empty() || parts.len() > 2u64 { return false }
+    is_comic_info_name(parts[parts.len() - 1u64].clone())
+}
+
+priv fn zip_path_depth(path: str) -> u64 {
+    let normalized = path.trim().replace("\\", "/")
+    let count: u64 = 0u64
+    for seg in normalized.split("/") {
+        if seg.is_empty() || seg == "." { continue }
+        count += 1u64
+    }
+    count
+}
+
+priv fn collect_folder_entries(
+    root: str,
+    rel_dir: str,
+    depth: u8,
+    mut entries: Vec<MangaEntry>,
+) needs { std.sys.Fs } {
+    let dir = if rel_dir.is_empty() { root.clone() } else { std.path.join(root, rel_dir) }
+    let dir_entries = try { std.sys.Fs.list(dir.clone())? } catch { std.sys.IoError { .. } => return }
+    for de in dir_entries {
+        if de.name.is_empty() || de.name.starts_with(".") { continue }
+        let lower_name = hoofy.core.to_ascii_lower(de.name)
+        if lower_name == "__macosx" { continue }
+        let rel_path = if rel_dir.is_empty() {
+            de.name.clone()
+        } else {
+            std.path.join(rel_dir, de.name.clone())
+        }
+        match de.kind {
+            .Dir => {
+                if depth < 3u8 {
+                    collect_folder_entries(root, rel_path, depth + 1u8, mut entries)
+                }
+            }
+            .File => {
+                if is_manga_image_name(rel_path) {
+                    entries.push(MangaEntry {
+                        name: rel_path
+                        zip_index: 0u64
+                        disk_path: std.path.join(dir.clone(), de.name.clone())
+                    })
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn find_comic_info_in_dir(root: str) -> Option<str> needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(root)? } catch { std.sys.IoError { .. } => return .None }
+    let root_candidates: Vec<str> = []
+    let subdirs: Vec<str> = []
+    for de in entries {
+        if de.name.is_empty() || de.name.starts_with(".") { continue }
+        let lower_name = hoofy.core.to_ascii_lower(de.name)
+        if lower_name == "__macosx" { continue }
+        match de.kind {
+            .File => {
+                if is_comic_info_name(de.name) {
+                    root_candidates.push(std.path.join(root, de.name.clone()))
+                }
+            }
+            .Dir => {
+                subdirs.push(de.name.clone())
+            }
+            _ => {}
+        }
+    }
+    if !root_candidates.is_empty() {
+        root_candidates.sort_by { (a: str, b: str) -> std.Ordering => hoofy.doc.natural_cmp(a, b) }
+        return .Some(root_candidates[0u64].clone())
+    }
+    subdirs.sort_by { (a: str, b: str) -> std.Ordering => hoofy.doc.natural_cmp(a, b) }
+    for dir_name in subdirs {
+        let sub = std.path.join(root, dir_name)
+        let sub_entries = try { std.sys.Fs.list(sub.clone())? } catch { std.sys.IoError { .. } => continue }
+        let candidates: Vec<str> = []
+        for se in sub_entries {
+            if se.kind != .File || se.name.starts_with(".") { continue }
+            if is_comic_info_name(se.name) {
+                candidates.push(std.path.join(sub.clone(), se.name.clone()))
+            }
+        }
+        if !candidates.is_empty() {
+            candidates.sort_by { (a: str, b: str) -> std.Ordering => hoofy.doc.natural_cmp(a, b) }
+            return .Some(candidates[0u64].clone())
+        }
+    }
+    .None
+}
+
 /// Open a CBZ/ZIP manga archive from raw bytes in memory.
 pub fn MangaDoc.open_bytes(title: str, raw: [u8]) -> MangaDoc fails { hoofy.doc.DocError } {
     let opts = zip.Options.default()
@@ -40,9 +153,18 @@ pub fn MangaDoc.open_bytes(title: str, raw: [u8]) -> MangaDoc fails { hoofy.doc.
         e => fail hoofy.doc.DocError.Malformed { msg: "CBZ inválido: $e" }
     }
     let entries: Vec<MangaEntry> = []
+    let comic_path: Option<str> = .None
+    let comic_depth: u64 = 99u64
     let raw_entries = archive.entries()
     for i in 0..raw_entries.len() {
         let p = raw_entries[i].path.clone()
+        if is_comic_info_path(p) {
+            let depth = zip_path_depth(p)
+            if comic_path.is_none() || depth < comic_depth {
+                comic_path = .Some(p.clone())
+                comic_depth = depth
+            }
+        }
         if is_manga_image_name(p) {
             entries.push(MangaEntry { name: p, zip_index: i, disk_path: "" })
         }
@@ -51,8 +173,39 @@ pub fn MangaDoc.open_bytes(title: str, raw: [u8]) -> MangaDoc fails { hoofy.doc.
         fail hoofy.doc.DocError.Malformed { msg: "El archivo CBZ/ZIP no contiene imágenes compatibles" }
     }
     entries.sort_by { (a: MangaEntry, b: MangaEntry) -> std.Ordering => hoofy.doc.natural_cmp(a.name, b.name) }
+
+    let final_title = if title.trim().is_empty() { "Manga".clone() } else { title.trim().clone() }
+    let author = "Manga"
+    let series = ""
+    let series_index = 0u32
+    let is_rtl = false
+    let summary = ""
+    let comic_info: Option<ComicInfo> = .None
+    if comic_path is .Some(cp) {
+        let raw_opt: Option<Vec<u8>> = try { .Some(archive.bytes(cp, zip.Options.default())?) } catch { _ => .None }
+        if raw_opt is .Some(raw_ci) {
+            let text_opt: Option<str> = try { .Some(std.text.from_utf8(raw_ci)?) } catch { _ => .None }
+            if text_opt is .Some(txt) {
+                let info = parse_comic_info_xml(txt)
+                if !info.title.is_empty() { final_title = info.title.clone() }
+                if !info.writer.is_empty() { author = info.writer.clone() }
+                series = info.series.clone()
+                series_index = info.number
+                is_rtl = info.manga_rtl
+                summary = info.summary.clone()
+                comic_info = .Some(info)
+            }
+        }
+    }
+
     MangaDoc {
-        title: if title.trim().is_empty() { "Manga" } else { title.trim() }
+        title: final_title
+        author
+        series
+        series_index
+        is_rtl
+        summary
+        comic_info
         backing: .Archive { archive: move archive, entries: move entries }
     }
 }
@@ -68,26 +221,48 @@ pub fn MangaDoc.open_path(path: str) -> MangaDoc needs { std.sys.Fs } fails { ho
         return MangaDoc.open_bytes(title, bytes.view_of())?
     }
 
-    // Treat as folder of images
-    let dir_entries = try { std.sys.Fs.list(path)? } catch {
+    // Treat as folder of images (recursively up to 3 levels of chapter subfolders)
+    let _root_check = try { std.sys.Fs.list(path)?; true } catch {
         std.sys.IoError { .. } => fail hoofy.doc.DocError.Io { msg: "No se pudo listar la carpeta $path" }
     }
     let entries: Vec<MangaEntry> = []
-    for de in dir_entries {
-        if is_manga_image_name(de.name) {
-            entries.push(MangaEntry {
-                name: de.name.clone()
-                zip_index: 0u64
-                disk_path: std.path.join(path, de.name)
-            })
-        }
-    }
+    collect_folder_entries(path, "", 0u8, mut entries)
     if entries.is_empty() {
         fail hoofy.doc.DocError.Malformed { msg: "No se encontraron páginas de imagen en $path" }
     }
     entries.sort_by { (a: MangaEntry, b: MangaEntry) -> std.Ordering => hoofy.doc.natural_cmp(a.name, b.name) }
+
+    let final_title = if title.trim().is_empty() { "Manga".clone() } else { title.trim().clone() }
+    let author = "Manga"
+    let series = ""
+    let series_index = 0u32
+    let is_rtl = false
+    let summary = ""
+    let comic_info: Option<ComicInfo> = .None
+    if find_comic_info_in_dir(path) is .Some(cp) {
+        let text_opt: Option<str> = try { .Some(std.sys.Fs.read_text(cp)?) } catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => .None
+        }
+        if text_opt is .Some(txt) {
+            let info = parse_comic_info_xml(txt)
+            if !info.title.is_empty() { final_title = info.title.clone() }
+            if !info.writer.is_empty() { author = info.writer.clone() }
+            series = info.series.clone()
+            series_index = info.number
+            is_rtl = info.manga_rtl
+            summary = info.summary.clone()
+            comic_info = .Some(info)
+        }
+    }
+
     MangaDoc {
-        title
+        title: final_title
+        author
+        series
+        series_index
+        is_rtl
+        summary
+        comic_info
         backing: .Folder { entries: move entries }
     }
 }
@@ -111,23 +286,71 @@ pub fn MangaDoc.page_name(doc: MangaDoc, page_index: u32) -> Option<str> {
     }
 }
 
+priv fn page_folder(name: str) -> Option<str> {
+    let last: u64 = 0u64
+    let found = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == 47u8 || b == 92u8 {
+            last = i
+            found = true
+        }
+    }
+    if found && last > 0u64 {
+        .Some(name[0u64..last].clone())
+    } else {
+        .None
+    }
+}
+
 pub fn MangaDoc.meta(doc: MangaDoc) -> hoofy.doc.DocumentMeta {
     let total = doc.page_count()
     let toc: Vec<hoofy.doc.TocEntry> = []
-    // Build lightweight chapter/milestone markers every 20 pages (plus page 1)
-    let p: u32 = 0u32
-    while p < total {
-        toc.push(hoofy.doc.TocEntry {
-            title: "Página ${p + 1u32}"
-            page_index: p
-            level: 0u8
-            location_label: "Pág. ${p + 1u32}"
-        })
-        p += 20u32
+
+    // Detect chapter subfolders: when pages span distinct subfolders, build one TOC entry per folder.
+    let folder_names: Vec<str> = []
+    let folder_pages: Vec<u32> = []
+    let seen_folders = Set.new<str>()
+    let i: u32 = 0u32
+    while i < total {
+        if doc.page_name(i) is .Some(name) {
+            if page_folder(name) is .Some(folder) {
+                if seen_folders.insert(folder.clone()) {
+                    folder_names.push(folder)
+                    folder_pages.push(i)
+                }
+            }
+        }
+        i += 1u32
     }
+
+    if folder_names.len() >= 2u64 {
+        for k in 0..folder_names.len() {
+            let page_idx = folder_pages[k]
+            toc.push(hoofy.doc.TocEntry {
+                title: folder_names[k].clone()
+                page_index: page_idx
+                level: 0u8
+                location_label: "Pág. ${page_idx + 1u32}"
+            })
+        }
+    } else {
+        // Build lightweight chapter/milestone markers every 20 pages (plus page 1)
+        let p: u32 = 0u32
+        while p < total {
+            toc.push(hoofy.doc.TocEntry {
+                title: "Página ${p + 1u32}"
+                page_index: p
+                level: 0u8
+                location_label: "Pág. ${p + 1u32}"
+            })
+            p += 20u32
+        }
+    }
+
     hoofy.doc.DocumentMeta {
         title: doc.title.clone()
-        author: "Manga"
+        author: doc.author.clone()
         format: .Manga
         total_units: total
         toc: move toc
