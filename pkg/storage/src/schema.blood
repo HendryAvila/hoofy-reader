@@ -78,4 +78,5 @@ pub fn migrate() needs { sql.Db } fails { sql.Error } {
     migrate_links()?
     migrate_glossary()?
     migrate_reviews()?
+    migrate_tombstones()?
 }
