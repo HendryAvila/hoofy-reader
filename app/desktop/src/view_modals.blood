@@ -202,3 +202,7 @@ priv fn draw_cmd_row(key: str, label: str, query: str, st: ui.StyleId, move msg:
     if !query.is_empty() && !hoofy.core.to_ascii_lower(label).contains(query) { return }
     v.button_styled(key, label, st, move msg)
 }
+
+/// Dispatch v0.3 modals (`GoToPage`, `PdfPassword`, `ConfirmDeleteBook`).
+pub fn draw_v03_modal(_s: AppState, _t: hoofy.theme.AtelierTheme, mut _v: ui.View<AppMsg>) {
+}
