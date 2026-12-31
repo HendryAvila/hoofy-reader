@@ -895,3 +895,525 @@ test "manga CBZ desktop smoke: normalized title, RTL spread note and region rema
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
     }
 }
+
+test "v0.3 bookmarks, delete cascade, library sorting, progress and relocation flow" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 7000i64)
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        // Bookmarks: ToggleBookmark adds on first press, removes on second press.
+        handle_msg(mut s, mut doc, .ToggleBookmark, paths, false, mut cmds)
+        assert s.bookmarks.len() == 1u64
+        assert hoofy.storage.list_bookmarks("hoofy-welcome-sample")?.len() == 1u64
+        handle_msg(mut s, mut doc, .ToggleBookmark, paths, false, mut cmds)
+        assert s.bookmarks.is_empty()
+        assert hoofy.storage.list_bookmarks("hoofy-welcome-sample")?.is_empty()
+
+        // Explicit DeleteBookmark removes cleanly from state and SQLite.
+        handle_msg(mut s, mut doc, .ToggleBookmark, paths, false, mut cmds)
+        assert s.bookmarks.len() == 1u64
+        let bm_id = s.bookmarks[0u64].id.clone()
+        handle_msg(mut s, mut doc, .DeleteBookmark { id: bm_id }, paths, false, mut cmds)
+        assert s.bookmarks.is_empty()
+        assert hoofy.storage.list_bookmarks("hoofy-welcome-sample")?.is_empty()
+
+        // Seed a linked highlight + note and a bookmark, then delete the book through the confirm modal.
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "Hoofy Reader es un entorno nativo" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .StartSideNote { color: .Some(.Blue) }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNoteDraft { value: "Nota que debe borrarse en cascada" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveSideNote, paths, false, mut cmds)
+        assert s.highlights.len() == 1u64
+        assert s.notes.len() == 1u64
+        handle_msg(mut s, mut doc, .ToggleBookmark, paths, false, mut cmds)
+        assert s.bookmarks.len() == 1u64
+
+        handle_msg(mut s, mut doc, .RequestDeleteBook { book_id: "hoofy-welcome-sample" }, paths, false, mut cmds)
+        assert s.deleting_book_id == "hoofy-welcome-sample"
+        assert s.modal == .ConfirmDeleteBook
+        handle_msg(mut s, mut doc, .ConfirmDeleteBook, paths, false, mut cmds)
+        assert s.modal == .None
+        assert s.deleting_book_id.is_empty()
+        assert s.active_book.is_none()
+        assert s.view == .Library
+        assert s.books.is_empty()
+        assert hoofy.storage.get_book("hoofy-welcome-sample")?.is_none()
+        assert sql"SELECT COUNT(*) FROM notes WHERE book_id = 'hoofy-welcome-sample'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM highlights WHERE book_id = 'hoofy-welcome-sample'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM bookmarks WHERE book_id = 'hoofy-welcome-sample'".scalar<i64>()? == 0i64
+
+        // Library sorting across all five persisted orders.
+        hoofy.storage.upsert_book(hoofy.core.Book { id: "alfa", file_path: "/books/alfa.md", title: "Alfa", author: "Zoe", format: .Epub, total_units: 5u32, added_at: 10i64, last_opened_at: 400i64 })?
+        hoofy.storage.upsert_book(hoofy.core.Book { id: "beta", file_path: "/books/beta.md", title: "Beta", author: "Ana", format: .Epub, total_units: 5u32, added_at: 30i64, last_opened_at: 300i64 })?
+        hoofy.storage.upsert_book(hoofy.core.Book { id: "zeta", file_path: "/books/zeta.md", title: "Zeta", author: "Mónica", format: .Epub, total_units: 5u32, added_at: 20i64, last_opened_at: 200i64 })?
+
+        handle_msg(mut s, mut doc, .SetBookSort { order: .TitleAsc }, paths, false, mut cmds)
+        assert s.book_sort == .TitleAsc
+        assert s.books[0u64].id == "alfa" && s.books[1u64].id == "beta" && s.books[2u64].id == "zeta"
+        assert hoofy.storage.get_pref("book_sort")? == .Some("title_asc")
+
+        handle_msg(mut s, mut doc, .CycleBookSort, paths, false, mut cmds)
+        assert s.book_sort == .AuthorAsc
+        assert s.books[0u64].id == "beta" && s.books[1u64].id == "zeta" && s.books[2u64].id == "alfa"
+        assert hoofy.storage.get_pref("book_sort")? == .Some("author_asc")
+
+        handle_msg(mut s, mut doc, .CycleBookSort, paths, false, mut cmds)
+        assert s.book_sort == .AddedDesc
+        assert s.books[0u64].id == "beta" && s.books[1u64].id == "zeta" && s.books[2u64].id == "alfa"
+
+        // Progress bars data + ProgressDesc ordering.
+        let anchor_s = hoofy.core.Anchor.BookmarkSpot { page: 0u32, spine_index: .None, progress_bp: 0u16 }
+        hoofy.storage.save_reading_state(hoofy.core.ReadingState { book_id: "alfa", anchor: anchor_s.clone(), progress_bp: 9000u16, updated_at: 1i64 })?
+        hoofy.storage.save_reading_state(hoofy.core.ReadingState { book_id: "beta", anchor: anchor_s.clone(), progress_bp: 1000u16, updated_at: 1i64 })?
+        hoofy.storage.save_reading_state(hoofy.core.ReadingState { book_id: "zeta", anchor: anchor_s.clone(), progress_bp: 5000u16, updated_at: 1i64 })?
+        handle_msg(mut s, mut doc, .CycleBookSort, paths, false, mut cmds)
+        assert s.book_sort == .ProgressDesc
+        assert s.books[0u64].id == "alfa" && s.books[1u64].id == "zeta" && s.books[2u64].id == "beta"
+        assert s.book_progress_bp.lookup("alfa") == .Some(9000u16)
+        assert s.book_progress_bp.lookup("zeta") == .Some(5000u16)
+
+        handle_msg(mut s, mut doc, .CycleBookSort, paths, false, mut cmds)
+        assert s.book_sort == .Recent
+        assert s.books[0u64].id == "alfa" && s.books[1u64].id == "beta" && s.books[2u64].id == "zeta"
+
+        // Relocation updates file_path while preserving notes.
+        hoofy.storage.save_note(hoofy.core.Note {
+            id: "reloc-note"
+            book_id: "alfa"
+            anchor: anchor_s.clone()
+            location_label: "Pág. 1"
+            body_md: "Nota que sobrevive a la reubicación"
+            created_at: 1i64
+            updated_at: 1i64
+        })?
+        std.sys.Fs.make_dir_all("/books/moved")?
+        std.sys.write_text("/books/moved/alfa.md", "# Alfa\n\nContenido reubicado.\n")?
+        handle_msg(mut s, mut doc, .RelocateBookToPath { book_id: "alfa", new_path: "/books/moved/alfa.md" }, paths, false, mut cmds)
+        assert s.status_msg.contains("Libro reubicado")
+        assert hoofy.storage.get_book("alfa")?.is_some()
+        if hoofy.storage.get_book("alfa")? is .Some(relocated) {
+            assert relocated.file_path == "/books/moved/alfa.md"
+        }
+        assert hoofy.storage.list_notes("alfa")?.len() == 1u64
+        assert !s.missing_book_ids.contains("alfa")
+    }
+}
+
+test "v0.3 navigation history and GoToPage jump flow" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 7100i64)
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        assert s.total_pages == 2u32
+        handle_msg(mut s, mut doc, .OpenGoToPageModal, paths, false, mut cmds)
+        assert s.modal == .GoToPage
+        handle_msg(mut s, mut doc, .SetGoToPageInput { value: "2" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SubmitGoToPage, paths, false, mut cmds)
+        assert s.modal == .None
+        assert s.current_page == 1u32
+        assert s.nav_back_stack.len() == 1u64
+        assert s.nav_back_stack[0u64] == 0u32
+        assert s.nav_forward_stack.is_empty()
+
+        handle_msg(mut s, mut doc, .GoToPage { page: 0u32 }, paths, false, mut cmds)
+        assert s.current_page == 0u32
+        assert s.nav_back_stack.len() == 2u64
+        assert s.nav_back_stack[0u64] == 0u32 && s.nav_back_stack[1u64] == 1u32
+
+        handle_msg(mut s, mut doc, .NavBack, paths, false, mut cmds)
+        assert s.current_page == 1u32
+        assert s.nav_forward_stack.len() == 1u64
+        assert s.nav_forward_stack[0u64] == 0u32
+
+        handle_msg(mut s, mut doc, .NavForward, paths, false, mut cmds)
+        assert s.current_page == 0u32
+        assert s.nav_back_stack.len() == 2u64
+
+        // Out-of-range input keeps the modal open and does not move the page.
+        handle_msg(mut s, mut doc, .OpenGoToPageModal, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetGoToPageInput { value: "99" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SubmitGoToPage, paths, false, mut cmds)
+        assert s.modal == .GoToPage
+        assert s.current_page == 0u32
+        assert s.status_msg.contains("fuera de rango")
+        handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
+    }
+}
+
+test "v0.3 markdown, txt, html and fb2 opening with TOC and accent-insensitive search" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+        std.sys.Fs.make_dir_all("/texts")?
+        std.sys.write_text("/texts/cuentos.md", "# El Árbol\n\nEl árbol y el café están aquí.\n\n# Segundo\n\nOtro capítulo con música.\n")?
+        std.sys.write_text("/texts/notas.txt", "Capítulo Uno\n\nPárrafo sobre el corazón.\n\nCapítulo Dos\n\nMás texto.\n")?
+        std.sys.write_text("/texts/articulo.html", "<html><head><title>Artículo de Prueba</title></head><body><h1>Portada</h1><p>Hola mundo con acción y café.</p><h2>Sub</h2><p>Más.</p></body></html>")?
+        std.sys.write_text("/texts/fabula.fb2", r##"<?xml version="1.0" encoding="utf-8"?><FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0"><description><title-info><author><first-name>León</first-name><last-name>Tolstói</last-name></author><book-title>Fábulas del Árbol</book-title></title-info></description><body><section><title><p>Primer Cuento</p></title><p>Había una vez un árbol y un café.</p></section><section><title><p>Segundo Cuento</p></title><p>Final feliz.</p></section></body></FictionBook>"##)?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        // Markdown: chapters + heading TOC + accent-insensitive search.
+        open_path_into_app(mut s, mut doc, "/texts/cuentos.md", paths.cache_dir, 7200i64)
+        if s.active_book.clone() is .Some(b) { assert b.format == .Epub } else { assert false }
+        assert s.chapters.len() == 2u64
+        assert s.toc.len() == 2u64
+        handle_msg(mut s, mut doc, .SetBookSearchQuery { query: "arbol" }, paths, false, mut cmds)
+        assert !s.book_search_hits.is_empty()
+        let md_found = false
+        for h in s.book_search_hits {
+            if h.snippet.contains("árbol") || h.snippet.contains("Árbol") { md_found = true }
+        }
+        assert md_found
+        handle_msg(mut s, mut doc, .SetBookSearchQuery { query: "CAFE" }, paths, false, mut cmds)
+        assert !s.book_search_hits.is_empty()
+        let cafe_found = false
+        for h in s.book_search_hits {
+            if h.snippet.contains("café") { cafe_found = true }
+        }
+        assert cafe_found
+
+        // Plain text: chapter detection and accent-insensitive search.
+        open_path_into_app(mut s, mut doc, "/texts/notas.txt", paths.cache_dir, 7201i64)
+        assert s.chapters.len() == 2u64
+        assert s.toc.len() == 2u64
+        assert s.toc[0u64].title.contains("Capítulo Uno")
+        handle_msg(mut s, mut doc, .SetBookSearchQuery { query: "corazon" }, paths, false, mut cmds)
+        assert !s.book_search_hits.is_empty()
+        let cor_found = false
+        for h in s.book_search_hits {
+            if h.snippet.contains("corazón") { cor_found = true }
+        }
+        assert cor_found
+
+        // Standalone HTML: title, heading TOC, search.
+        open_path_into_app(mut s, mut doc, "/texts/articulo.html", paths.cache_dir, 7202i64)
+        if s.active_book.clone() is .Some(b) {
+            assert b.title == "Artículo de Prueba"
+        } else {
+            assert false
+        }
+        assert !s.chapters.is_empty()
+        assert s.toc.len() == 2u64
+        handle_msg(mut s, mut doc, .SetBookSearchQuery { query: "accion" }, paths, false, mut cmds)
+        assert !s.book_search_hits.is_empty()
+        let acc_found = false
+        for h in s.book_search_hits {
+            if h.snippet.contains("acción") { acc_found = true }
+        }
+        assert acc_found
+
+        // FB2: metadata title, sections, TOC, accent-insensitive search.
+        open_path_into_app(mut s, mut doc, "/texts/fabula.fb2", paths.cache_dir, 7203i64)
+        if s.active_book.clone() is .Some(b) {
+            assert b.title == "Fábulas del Árbol"
+            assert b.author == "León Tolstói"
+        } else {
+            assert false
+        }
+        assert s.chapters.len() == 2u64
+        assert s.toc.len() == 2u64
+        assert s.toc[0u64].title.contains("Primer Cuento")
+        handle_msg(mut s, mut doc, .SetBookSearchQuery { query: "arbol" }, paths, false, mut cmds)
+        assert !s.book_search_hits.is_empty()
+        let fb_found = false
+        for h in s.book_search_hits {
+            if h.snippet.contains("árbol") { fb_found = true }
+        }
+        assert fb_found
+    }
+}
+
+test "v0.3 folder batch import deduplicates on second scan" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+        std.sys.Fs.make_dir_all("/import/lib/sub")?
+        std.sys.write_text("/import/lib/Alfa_Guia.md", "# Alfa\n\nPrimer libro de la carpeta.\n")?
+        std.sys.write_text("/import/lib/Beta_Notas.txt", "Capítulo Uno\n\nSegundo libro en texto plano.\n")?
+        std.sys.write_text("/import/lib/sub/Gamma_Mini.md", "# Gamma\n\nTercer libro anidado.\n")?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        handle_msg(mut s, mut doc, .ImportFolderPath { dir: "/import/lib" }, paths, false, mut cmds)
+        assert s.books.len() == 3u64
+        assert s.status_msg.contains("3 libros añadidos")
+        assert hoofy.storage.list_books()?.len() == 3u64
+        let has_alfa = false
+        let has_beta = false
+        let has_gamma = false
+        for b in s.books {
+            if b.title == "Alfa Guia" { has_alfa = true }
+            if b.title == "Beta Notas" { has_beta = true }
+            if b.title == "Gamma Mini" { has_gamma = true }
+        }
+        assert has_alfa && has_beta && has_gamma
+
+        handle_msg(mut s, mut doc, .ImportFolderPath { dir: "/import/lib" }, paths, false, mut cmds)
+        assert s.books.len() == 3u64
+        assert hoofy.storage.list_books()?.len() == 3u64
+        assert s.status_msg.contains("No se encontraron libros nuevos")
+    }
+}
+
+test "v0.3 footnote popover, PDF select mode and UI language persistence" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+        std.sys.Fs.make_dir_all("/ui")?
+        std.sys.write_text("/ui/notas.html", "<html><head><title>Notas</title></head><body><h1>Texto</h1><p>Principal.</p><aside id=\"fn1\"><p>Nota al pie de prueba.</p></aside></body></html>")?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, "/ui/notas.html", paths.cache_dir, 7300i64)
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        handle_msg(mut s, mut doc, .OpenFootnote { target_id: "#fn1" }, paths, false, mut cmds)
+        assert s.active_footnote_title == "#fn1"
+        assert s.active_footnote_text.contains("Nota al pie de prueba")
+        handle_msg(mut s, mut doc, .OpenFootnote { target_id: "missing" }, paths, false, mut cmds)
+        assert s.active_footnote_title.is_empty()
+        assert s.active_footnote_text.is_empty()
+        assert s.status_msg.contains("Nota al pie no encontrada")
+        handle_msg(mut s, mut doc, .OpenFootnote { target_id: "#fn1" }, paths, false, mut cmds)
+        assert !s.active_footnote_text.is_empty()
+        handle_msg(mut s, mut doc, .DismissFootnote, paths, false, mut cmds)
+        assert s.active_footnote_title.is_empty()
+        assert s.active_footnote_text.is_empty()
+
+        assert s.pdf_select_text_mode
+        handle_msg(mut s, mut doc, .TogglePdfSelectMode, paths, false, mut cmds)
+        assert !s.pdf_select_text_mode
+        assert s.status_msg.contains("región visual")
+        handle_msg(mut s, mut doc, .TogglePdfSelectMode, paths, false, mut cmds)
+        assert s.pdf_select_text_mode
+        assert s.status_msg.contains("texto")
+
+        assert s.ui_lang == .Es
+        handle_msg(mut s, mut doc, .SetUiLang { lang: .En }, paths, false, mut cmds)
+        assert s.ui_lang == .En
+        assert hoofy.storage.get_pref("ui_lang")? == .Some("en")
+        handle_msg(mut s, mut doc, .CycleUiLang, paths, false, mut cmds)
+        assert s.ui_lang == .Es
+        assert hoofy.storage.get_pref("ui_lang")? == .Some("es")
+        handle_msg(mut s, mut doc, .CycleUiLang, paths, false, mut cmds)
+        assert s.ui_lang == .En
+        assert hoofy.storage.get_pref("ui_lang")? == .Some("en")
+    }
+}
+
+test "v0.3 digest export, tombstone local sync and Obsidian highlight promotion" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 7400i64)
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        // Two linked notes: A will be deleted with tombstone, B will stay editable in Obsidian.
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "Hoofy Reader es un entorno nativo" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .StartSideNote { color: .Some(.Blue) }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNoteDraft { value: "Nota temporal del digest" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveSideNote, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 1u32, block_index: 1u32, quote: "Flechas ← / → para cambiar de página o capítulo" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .StartSideNote { color: .Some(.Green) }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNoteDraft { value: "Nota que permanece con etiqueta #estudio" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveSideNote, paths, false, mut cmds)
+        assert s.notes.len() == 2u64
+        let note_a_id = ""
+        let note_b_id = ""
+        for n in s.notes {
+            if n.body_md.contains("Nota temporal del digest") { note_a_id = n.id.clone() }
+            if n.body_md.contains("Nota que permanece") { note_b_id = n.id.clone() }
+        }
+        assert !note_a_id.is_empty() && !note_b_id.is_empty()
+
+        // Standalone highlight (no note) used later for Obsidian promotion.
+        handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 1u32, block_index: 3u32, quote: "Abre cualquier archivo .pdf, .epub, .mobi, .cbz o carpeta de Manga" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .ApplyHighlight { color: .Green, attach_note: false }, paths, false, mut cmds)
+        assert s.highlights.len() == 3u64
+        let standalone_hl_id = s.highlights[2u64].id.clone()
+
+        // Book Digest Markdown export under MemFs.
+        handle_msg(mut s, mut doc, .DoExportDigestMd, paths, false, mut cmds)
+        assert s.status_msg.contains("Digest exportado")
+        let exported = std.sys.Fs.list(paths.exports_dir)?
+        let digest_path = ""
+        for de in exported {
+            if de.name.ends_with("-digest.md") { digest_path = std.path.join(paths.exports_dir, de.name.clone()) }
+        }
+        assert !digest_path.is_empty()
+        let digest_md = std.sys.Fs.read_text(digest_path)?
+        assert digest_md.contains("digest: true")
+        assert digest_md.contains("Nota temporal del digest")
+        assert digest_md.contains("Nota que permanece")
+
+        // Deleting a note records a tombstone and SyncLocalNow writes it to the journal.
+        handle_msg(mut s, mut doc, .DeleteNote { id: note_a_id.clone() }, paths, false, mut cmds)
+        assert s.notes.len() == 1u64
+        let tombs = hoofy.storage.list_book_tombstones("hoofy-welcome-sample", "note")?
+        assert tombs.len() == 1u64
+        assert tombs[0u64].0 == note_a_id
+
+        handle_msg(mut s, mut doc, .SetLocalSyncDirInput { value: "/sync/hoofy" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveLocalSyncDir, paths, false, mut cmds)
+        assert hoofy.storage.get_pref("local_sync_dir")? == .Some("/sync/hoofy")
+        handle_msg(mut s, mut doc, .SyncLocalNow, paths, false, mut cmds)
+        assert s.status_msg.contains("Sync local-first OK")
+        let journal_path = hoofy.export.book_journal_path("/sync/hoofy", "hoofy-welcome-sample")
+        assert std.sys.Fs.exists(journal_path.clone())?
+        let entries = hoofy.export.read_book_sync_journal("/sync/hoofy", "hoofy-welcome-sample")
+        let has_deleted_tomb = false
+        let has_note_b = false
+        for e in entries {
+            if e.kind == "note" && e.id == note_a_id && e.deleted { has_deleted_tomb = true }
+            if e.kind == "note" && e.id == note_b_id && !e.deleted { has_note_b = true }
+        }
+        assert has_deleted_tomb && has_note_b
+
+        // Append a newer remote note to the journal and merge it cleanly on next sync.
+        let remote_note = hoofy.core.Note {
+            id: "remote-note-v03"
+            book_id: "hoofy-welcome-sample"
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 0u32, spine_index: .Some(0u32), progress_bp: 5000u16 }
+            location_label: "Cap. 1"
+            body_md: "Nota remota desde otro dispositivo"
+            created_at: 9000000000i64
+            updated_at: 9000000000i64
+        }
+        let remote_entry = hoofy.export.SyncJournalEntry {
+            kind: "note"
+            id: "remote-note-v03"
+            updated_at: 9000000000i64
+            deleted: false
+            payload_json: std.json.encode(remote_note)
+        }
+        let before_journal = std.sys.Fs.read_text(journal_path.clone())?
+        std.sys.write_text(journal_path.clone(), "${before_journal}${std.json.encode(remote_entry)}\n")?
+        handle_msg(mut s, mut doc, .SyncAllLocalNow, paths, false, mut cmds)
+        assert s.status_msg.contains("Sync local-first completo:")
+        assert !s.status_error
+        assert s.notes.len() == 2u64
+        let saw_remote = false
+        let saw_note_b_kept = false
+        for n in s.notes {
+            if n.id == "remote-note-v03" { saw_remote = true }
+            if n.id == note_b_id { saw_note_b_kept = true }
+        }
+        assert saw_remote && saw_note_b_kept
+        assert hoofy.storage.list_notes("hoofy-welcome-sample")?.len() == 2u64
+        let after_entries = hoofy.export.read_book_sync_journal("/sync/hoofy", "hoofy-welcome-sample")
+        let tomb_kept = false
+        for e in after_entries {
+            if e.kind == "note" && e.id == note_a_id && e.deleted { tomb_kept = true }
+        }
+        assert tomb_kept
+
+        // Obsidian sync + pull: edit note B and comment standalone highlight -> promoted into linked note.
+        handle_msg(mut s, mut doc, .SetObsidianVaultInput { value: "/vault/hoofy" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveObsidianVault, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SyncObsidianNow, paths, false, mut cmds)
+        let vault_path = ""
+        if s.active_book.clone() is .Some(book) {
+            vault_path = hoofy.export.vault_note_path("/vault/hoofy", book)
+        }
+        assert !vault_path.is_empty()
+        assert std.sys.Fs.exists(vault_path.clone())?
+        let original = std.sys.Fs.read_text(vault_path.clone())?
+        assert original.contains("<!-- hoofy:hl:${standalone_hl_id} -->")
+        assert original.contains("Nota que permanece con etiqueta #estudio")
+        let hl_marker = "<!-- hoofy:body:start:${standalone_hl_id} -->\n<!-- hoofy:body:end:${standalone_hl_id} -->"
+        let hl_edited = "<!-- hoofy:body:start:${standalone_hl_id} -->\nComentario promovido desde Obsidian.\n<!-- hoofy:body:end:${standalone_hl_id} -->"
+        let edited = original.replace(hl_marker, hl_edited).replace(
+            "Nota que permanece con etiqueta #estudio",
+            "Nota B editada desde Obsidian #estudio",
+        )
+        assert edited != original
+        std.sys.write_text(vault_path, edited)?
+
+        handle_msg(mut s, mut doc, .PullObsidianEdits, paths, false, mut cmds)
+        assert s.status_msg.contains("Ediciones traídas desde Obsidian: 2")
+        assert !s.status_error
+        assert s.notes.len() == 3u64
+        let promoted = false
+        let note_b_updated = false
+        for n in s.notes {
+            if n.highlight_id == .Some(standalone_hl_id.clone()) && n.body_md.contains("Comentario promovido desde Obsidian") {
+                promoted = true
+            }
+            if n.id == note_b_id && n.body_md.contains("Nota B editada desde Obsidian") {
+                note_b_updated = true
+            }
+        }
+        assert promoted && note_b_updated
+        assert hoofy.storage.list_notes("hoofy-welcome-sample")?.len() == 3u64
+    }
+}
