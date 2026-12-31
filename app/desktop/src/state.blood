@@ -36,6 +36,9 @@ pub enum ModalKind {
     ShelfManager,
     ShelfAddBooks,
     EditBookMeta,
+    GoToPage,
+    PdfPassword,
+    ConfirmDeleteBook,
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -189,8 +192,21 @@ pub enum AppMsg {
     OpenPathModal,
     SetPathInput { value: str },
     SubmitOpenPath,
+    SetPdfPasswordInput { value: str },
+    SubmitPdfPassword,
     SetLibFilter { format: Option<hoofy.core.Format> },
     SetLibSearch { query: str },
+    SetBookSort { order: hoofy.storage.BookSortOrder },
+    CycleBookSort,
+    ImportFolderDialog,
+    ImportFolderPath { dir: str },
+    SetWatchFolderInput { value: str },
+    SaveWatchFolder,
+    ScanWatchFolderNow,
+    RequestDeleteBook { book_id: str },
+    ConfirmDeleteBook,
+    RelocateBook { book_id: str },
+    RelocateBookToPath { book_id: str, new_path: str },
 
     // Reading & layout
     PrevPage,
@@ -207,6 +223,16 @@ pub enum AppMsg {
     StepFontSize { delta: f32 },
     StepColWidth { delta: f32 },
     SetFontFamily { family: hoofy.core.ReadingFontFamily },
+    OpenGoToPageModal,
+    SetGoToPageInput { value: str },
+    SubmitGoToPage,
+    NavBack,
+    NavForward,
+    TogglePdfSelectMode,
+    DragSelectPdfText { x0: f32, y0: f32, x1: f32, y1: f32, page_index: u32 },
+    ClickPdfLink { target_page: Option<u32>, uri: str },
+    OpenFootnote { target_id: str },
+    DismissFootnote,
 
     // Themes & Omarchy sync
     ToggleAppearance,
@@ -291,6 +317,7 @@ pub enum AppMsg {
     JumpToNote { id: str },
     FilterNoteColor { color: Option<hoofy.core.HighlightColor> },
     ToggleBookmark,
+    DeleteBookmark { id: str },
 
     // Export & command palette
     OpenExportModal,
@@ -298,6 +325,9 @@ pub enum AppMsg {
     DoExportFile,
     DoExportAnnotatedPdf,
     DoExportAnkiTsv,
+    DoExportDigestMd,
+    DoPushAnkiConnect,
+    SetAnkiConnectUrl { value: str },
     OpenCommandPalette,
     SetCmdQuery { query: str },
     CloseModal,
@@ -376,6 +406,8 @@ pub enum AppMsg {
     TogglePdfFitMode,
     TogglePdfTextDrawer,
     ShiftPdfStreamBack,
+    ToggleTtsReadAloud,
+    StopTts,
 
     // F7: Manga Panel Zoom
     ToggleMangaPanelZoom,
@@ -401,12 +433,15 @@ pub enum AppMsg {
     SetLocalSyncDirInput { value: str },
     SaveLocalSyncDir,
     SyncLocalNow,
+    SyncAllLocalNow,
     ToggleAutoSmartProfile,
     ApplySmartProfileNow,
 
     // F12 & F16: Visual Snapshot Notes & Offline OCR
     RunOfflineOcrOnRegion,
     CycleOcrLang,
+    SetUiLang { lang: hoofy.core.UiLang },
+    CycleUiLang,
 
     // F13: Cross-Book [[links]] & Backlinks
     StartLinkingNote { source_note_id: str },
@@ -476,6 +511,12 @@ pub struct AppState {
     pub lib_show_all: bool = false
     pub lib_status_filter: Option<hoofy.storage.ReadingStatus> = .None
     pub lib_group_series: bool = false
+    pub book_sort: hoofy.storage.BookSortOrder = .Recent
+    pub book_progress_bp: Map<str, u16> = Map.new<str, u16>()
+    pub missing_book_ids: Set<str> = Set.new<str>()
+    pub watch_folder_dir: str = ""
+    pub deleting_book_id: str = ""
+    pub ui_lang: hoofy.core.UiLang = .Es
     pub book_metas: Map<str, hoofy.storage.BookLibraryMeta> = Map.new<str, hoofy.storage.BookLibraryMeta>()
     pub shelves: Vec<hoofy.storage.Shelf> = []
     pub book_shelves: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
@@ -510,6 +551,20 @@ pub struct AppState {
     pub toc: Vec<hoofy.doc.TocEntry> = []
     pub current_page: u32 = 0u32
     pub total_pages: u32 = 1u32
+    pub goto_page_input: str = ""
+    pub nav_back_stack: Vec<u32> = []
+    pub nav_forward_stack: Vec<u32> = []
+    pub active_footnote_title: str = ""
+    pub active_footnote_text: str = ""
+    pub pdf_password_path: str = ""
+    pub pdf_password_input: str = ""
+    pub pdf_password_error: str = ""
+    pub pdf_select_text_mode: bool = true
+    pub pdf_page_links: Vec<hoofy.doc.pdf.PdfLink> = []
+    pub last_pdf_render_zoom: f32 = 1.0
+    pub tts_speaking: bool = false
+    pub tts_engine: str = ""
+    pub ankiconnect_url: str = "http://127.0.0.1:8765"
 
     // Reflowable chapters (EPUB / MOBI / sample) + embedded chapter GPU images
     pub chapters: Vec<hoofy.doc.ReflowChapter> = []
@@ -1004,6 +1059,12 @@ pub fn load_session_into_state(
     s.edit_draft = ""
     s.focused_note_id = .None
     s.page_text_quads = []
+    s.pdf_page_links = []
+    s.nav_back_stack = []
+    s.nav_forward_stack = []
+    s.active_footnote_title = ""
+    s.active_footnote_text = ""
+    s.drag_preview = .None
 
     match saved_state {
         .Some(rs) => {
@@ -1021,6 +1082,7 @@ pub fn load_session_into_state(
         }
     }
 
+    s.last_pdf_render_zoom = s.zoom
     s.render_dirty = true
     s.covers_dirty = true
     s.pdf_stream_start = s.current_page

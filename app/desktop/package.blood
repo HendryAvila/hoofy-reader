@@ -13,7 +13,7 @@ Package {
         Dep { name: "hoofy.core" }
         Dep { name: "hoofy.theme", caps: [.Env, .Fs] }
         Dep { name: "hoofy.storage", caps: [.Clock, .Fs, .Stdio] }
-        Dep { name: "hoofy.export", caps: [.Fs] }
+        Dep { name: "hoofy.export", caps: [.Fs, .Process] }
         Dep { name: "hoofy.doc", caps: [.Fs] }
         Dep { name: "hoofy.doc.manga", caps: [.Fs, .Process] }
         Dep { name: "hoofy.doc.epub", caps: [.Fs] }
