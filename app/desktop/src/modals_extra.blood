@@ -563,7 +563,7 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
             v.text("ob_l", "Vault local de Obsidian (sync vivo bidireccional + deep-links hoofy://):", lbl_st)
             v.field(
                 "ob_in",
-                "/home/usuario/ObsidianVault",
+                hoofy.platform.example_vault_path(),
                 s.obsidian_vault_dir,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
             ) { move val => AppMsg.SetObsidianVaultInput { value: move val } }
@@ -578,7 +578,7 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
             v.text("ls_l", "Carpeta de sync local-first (Syncthing / Git / iCloud — journal LWW JSONL):", lbl_st)
             v.field(
                 "ls_in",
-                "/home/usuario/Sync/hoofy-reader",
+                hoofy.platform.example_sync_path(),
                 s.local_sync_dir,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
             ) { move val => AppMsg.SetLocalSyncDirInput { value: move val } }

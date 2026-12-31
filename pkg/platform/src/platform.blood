@@ -1,4 +1,5 @@
-/// Platform directories, user theme loading, and native open/save dialogs.
+/// Platform directories, OS helpers, user theme loading, font discovery, and native open/save dialogs
+/// across Linux, macOS, and Windows.
 namespace hoofy.platform
 
 @derive(Eq)
@@ -11,43 +12,106 @@ pub struct AppPaths {
     pub db_path: str
 }
 
-/// Resolve OS-appropriate paths (XDG on Linux, AppData on Windows, Application Support on macOS).
-pub fn resolve_paths() -> AppPaths needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? ".")
-    let appdata = std.sys.Env.var("APPDATA") ?? ""
+/// True when compiled for Linux.
+pub fn is_linux() -> bool { std.os.target() is .Linux }
 
-    let cfg_base = if !appdata.trim().is_empty() {
-        appdata.clone()
-    } else if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(x) {
-        if !x.trim().is_empty() { x } else { std.path.join(home, ".config") }
-    } else {
-        std.path.join(home, ".config")
+/// True when compiled for macOS.
+pub fn is_macos() -> bool { std.os.target() is .MacOs }
+
+/// True when compiled for Windows.
+pub fn is_windows() -> bool { std.os.target() is .Windows }
+
+/// Human-readable primary shortcut modifier label (`Cmd` on macOS, `Ctrl` on Linux/Windows).
+pub fn primary_mod_label() -> str {
+    match std.os.target() {
+        .MacOs => "Cmd"
+        _ => "Ctrl"
     }
+}
 
-    let data_base = if !appdata.trim().is_empty() {
-        appdata.clone()
-    } else if std.sys.Env.var("XDG_DATA_HOME") is .Some(x) {
-        if !x.trim().is_empty() { x } else { std.path.join(home, ".local/share") }
-    } else {
-        std.path.join(home, ".local/share")
+/// OS-appropriate placeholder path for the Obsidian vault input.
+pub fn example_vault_path() -> str {
+    match std.os.target() {
+        .MacOs => "~/Documents/ObsidianVault"
+        .Windows => "C:\\Users\\Usuario\\Documents\\ObsidianVault"
+        _ => "/home/usuario/ObsidianVault"
     }
+}
 
-    let cache_base = if std.sys.Env.var("LOCALAPPDATA") is .Some(la) {
-        if !la.trim().is_empty() { la } else { std.path.join(home, ".cache") }
-    } else if std.sys.Env.var("XDG_CACHE_HOME") is .Some(x) {
-        if !x.trim().is_empty() { x } else { std.path.join(home, ".cache") }
-    } else {
-        std.path.join(home, ".cache")
+/// OS-appropriate placeholder path for the local-first sync folder input.
+pub fn example_sync_path() -> str {
+    match std.os.target() {
+        .MacOs => "~/Sync/hoofy-reader"
+        .Windows => "C:\\Users\\Usuario\\Sync\\hoofy-reader"
+        _ => "/home/usuario/Sync/hoofy-reader"
+    }
+}
+
+/// Pure OS path resolution helper (testable across all target OSes without mutating host env).
+pub fn resolve_paths_for(
+    os: std.os.Os,
+    home: str,
+    appdata: str,
+    localappdata: str,
+    xdg_config: str,
+    xdg_data: str,
+    xdg_cache: str,
+) -> AppPaths {
+    let h = if home.trim().is_empty() { "." } else { home.trim() }
+
+    let (cfg_base, data_base, cache_base, cache_sub): (str, str, str, bool) = match os {
+        .Windows => {
+            let roaming = if !appdata.trim().is_empty() {
+                appdata.trim()
+            } else {
+                std.path.join(std.path.join(h, "AppData"), "Roaming")
+            }
+            let local = if !localappdata.trim().is_empty() {
+                localappdata.trim()
+            } else {
+                std.path.join(std.path.join(h, "AppData"), "Local")
+            }
+            (roaming.clone(), roaming, local, true)
+        }
+        .MacOs => {
+            let app_support = std.path.join(std.path.join(h, "Library"), "Application Support")
+            let cb = if !xdg_config.trim().is_empty() { xdg_config.trim() } else { app_support.clone() }
+            let db = if !xdg_data.trim().is_empty() { xdg_data.trim() } else { app_support }
+            let cacheb = if !xdg_cache.trim().is_empty() {
+                xdg_cache.trim()
+            } else {
+                std.path.join(std.path.join(h, "Library"), "Caches")
+            }
+            (cb, db, cacheb, false)
+        }
+        _ => {
+            let cb = if !xdg_config.trim().is_empty() { xdg_config.trim() } else { std.path.join(h, ".config") }
+            let db = if !xdg_data.trim().is_empty() { xdg_data.trim() } else { std.path.join(h, ".local/share") }
+            let cacheb = if !xdg_cache.trim().is_empty() { xdg_cache.trim() } else { std.path.join(h, ".cache") }
+            (cb, db, cacheb, false)
+        }
     }
 
     let config_dir = std.path.join(cfg_base, "hoofy-reader")
     let data_dir = std.path.join(data_base, "hoofy-reader")
-    let cache_dir = std.path.join(cache_base, "hoofy-reader")
+    let cache_root = std.path.join(cache_base, "hoofy-reader")
+    let cache_dir = if cache_sub { std.path.join(cache_root, "cache") } else { cache_root }
     let themes_dir = std.path.join(config_dir, "themes")
     let exports_dir = std.path.join(data_dir, "exports")
     let db_path = std.path.join(data_dir, "hoofy.db")
 
     AppPaths { config_dir, data_dir, cache_dir, themes_dir, exports_dir, db_path }
+}
+
+/// Resolve OS-appropriate paths (XDG on Linux, Application Support/Caches on macOS, AppData on Windows).
+pub fn resolve_paths() -> AppPaths needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? ".")
+    let appdata = std.sys.Env.var("APPDATA") ?? ""
+    let localappdata = std.sys.Env.var("LOCALAPPDATA") ?? ""
+    let xdg_config = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let xdg_data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    let xdg_cache = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
+    resolve_paths_for(std.os.target(), home, appdata, localappdata, xdg_config, xdg_data, xdg_cache)
 }
 
 /// Ensure config, data, cache, themes, and exports directories exist on disk.
@@ -109,16 +173,38 @@ priv fn should_skip_font_family(name: str) -> bool {
     false
 }
 
-/// Discover installed Latin-capable desktop font families via `fc-list` (with safe empty fallback).
-pub fn discover_system_fonts() -> Vec<str> needs { std.sys.Process } {
-    let cmd = std.sys.command("fc-list")
-    std.sys.arg(mut cmd, ":lang=es")
-    std.sys.arg(mut cmd, "--format=%{family}\n")
-    let raw = try {
-        let res = std.sys.Process.run(cmd)?
-        res.stdout
-    } catch { _ => return [] }
+/// Safely wrap a string as a PowerShell single-quoted literal (`'` -> `''`, zero interpolation).
+pub fn ps_single_quote(s: str) -> str {
+    let escaped = s.replace("'", "''")
+    "'${escaped}'"
+}
 
+/// Safely wrap a string as an AppleScript double-quoted literal (`\` -> `\\`, `"` -> `\"`).
+pub fn applescript_quote(s: str) -> str {
+    let esc = s.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"${esc}\""
+}
+
+priv fn basename_of(path: str) -> str {
+    let clean = path.trim()
+    let last_sep: u64 = 0u64
+    let found = false
+    for i in 0..clean.len() {
+        let b = clean.byte(i)
+        if b == 47u8 || b == 92u8 {
+            last_sep = i
+            found = true
+        }
+    }
+    if found && last_sep + 1u64 < clean.len() {
+        clean[(last_sep + 1u64)..clean.len()].clone()
+    } else {
+        clean
+    }
+}
+
+/// Parse newline-delimited font families, filter noisy/non-Latin faces, deduplicate, and sort.
+pub fn parse_and_sort_font_families(raw: str) -> Vec<str> {
     let seen = Map.new<str, bool>()
     let out: Vec<str> = []
     for line in raw.lines() {
@@ -135,7 +221,7 @@ pub fn discover_system_fonts() -> Vec<str> needs { std.sys.Process } {
             out.push(primary)
         }
     }
-    // Simple insertion sort (ASCII case-insensitive) so fonts always appear in tidy alphabetical order.
+    // Insertion sort (ASCII case-insensitive) so fonts always appear in tidy alphabetical order.
     let n = out.len()
     let i: u64 = 1u64
     while i < n {
@@ -152,50 +238,213 @@ pub fn discover_system_fonts() -> Vec<str> needs { std.sys.Process } {
     out
 }
 
-/// Try opening a native desktop file chooser on Linux (zenity / kdialog), returning `.None` on cancel or absence.
-pub fn pick_book_file_dialog() -> Option<str> needs { std.sys.Process } {
-    let z = std.sys.command("zenity")
-    std.sys.arg(mut z, "--file-selection")
-    std.sys.arg(mut z, "--title=Abrir libro en Hoofy Reader")
-    std.sys.arg(mut z, "--file-filter=Libros y Manga (*.pdf *.epub *.mobi *.cbz *.cbr *.cb7 *.zip) | *.pdf *.PDF *.epub *.EPUB *.mobi *.MOBI *.prc *.azw *.cbz *.CBZ *.cbr *.CBR *.cb7 *.CB7 *.zip *.ZIP")
-    std.sys.arg(mut z, "--file-filter=Todos los archivos | *")
-    let out_z = try {
-        let res = std.sys.Process.run(z)?
-        let trimmed = res.stdout.trim()
-        if !trimmed.is_empty() { return .Some(trimmed) }
-        false
-    } catch { _ => false }
-    let _ = out_z
-
-    let k = std.sys.command("kdialog")
-    std.sys.arg(mut k, "--getopenfilename")
-    std.sys.arg(mut k, ".")
-    std.sys.arg(mut k, "*.pdf *.epub *.mobi *.cbz *.zip | Libros y Manga")
-    let _ = try {
-        let res = std.sys.Process.run(k)?
-        let trimmed = res.stdout.trim()
-        if !trimmed.is_empty() { return .Some(trimmed) }
-        false
-    } catch { _ => false }
-
-    .None
+priv fn fallback_fonts_for_os(os: std.os.Os) -> Vec<str> {
+    match os {
+        .MacOs => [
+            "Avenir Next",
+            "Baskerville",
+            "Charter",
+            "Georgia",
+            "Helvetica Neue",
+            "Iowan Old Style",
+            "Menlo",
+            "New York",
+            "Palatino",
+            "SF Mono",
+            "SF Pro",
+        ]
+        .Windows => [
+            "Calibri",
+            "Cambria",
+            "Cascadia Mono",
+            "Consolas",
+            "Constantia",
+            "Georgia",
+            "Palatino Linotype",
+            "Segoe UI",
+            "Times New Roman",
+        ]
+        _ => []
+    }
 }
 
-/// Try opening a native desktop save dialog for exporting notes, returning `.None` if cancelled/unavailable.
+/// Discover installed Latin-capable desktop font families across Linux (`fc-list`),
+/// macOS (AppKit `NSFontManager` via JXA), and Windows (`System.Drawing` via PowerShell).
+pub fn discover_system_fonts() -> Vec<str> needs { std.sys.Process } {
+    let raw = match std.os.target() {
+        .MacOs => {
+            let cmd = std.sys.command("osascript")
+            std.sys.arg(mut cmd, "-l")
+            std.sys.arg(mut cmd, "JavaScript")
+            std.sys.arg(
+                mut cmd,
+                "-e",
+            )
+            std.sys.arg(
+                mut cmd,
+                "ObjC.import('AppKit'); $$.NSFontManager.sharedFontManager.availableFontFamilies.js.map(function(f){return f.js;}).join('\\n');",
+            )
+            try {
+                let res = std.sys.Process.run(cmd)?
+                res.stdout
+            } catch { _ => "" }
+        }
+        .Windows => {
+            let cmd = std.sys.command("powershell.exe")
+            std.sys.arg(mut cmd, "-NoProfile")
+            std.sys.arg(mut cmd, "-NonInteractive")
+            std.sys.arg(mut cmd, "-Command")
+            std.sys.arg(
+                mut cmd,
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Drawing; (New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $$_.Name }",
+            )
+            try {
+                let res = std.sys.Process.run(cmd)?
+                res.stdout
+            } catch { _ => "" }
+        }
+        _ => {
+            let cmd = std.sys.command("fc-list")
+            std.sys.arg(mut cmd, ":lang=es")
+            std.sys.arg(mut cmd, "--format=%{family}\n")
+            try {
+                let res = std.sys.Process.run(cmd)?
+                res.stdout
+            } catch { _ => "" }
+        }
+    }
+
+    let parsed = parse_and_sort_font_families(raw)
+    if !parsed.is_empty() {
+        return parsed
+    }
+    fallback_fonts_for_os(std.os.target())
+}
+
+/// Try opening a native desktop file chooser on Linux (`zenity`/`kdialog`), macOS (`osascript`),
+/// or Windows (WinForms `OpenFileDialog` via PowerShell), returning `.None` on cancel or absence.
+pub fn pick_book_file_dialog() -> Option<str> needs { std.sys.Process } {
+    match std.os.target() {
+        .MacOs => {
+            let script = "POSIX path of (choose file with prompt \"Abrir libro en Hoofy Reader\" of type {\"pdf\",\"epub\",\"mobi\",\"prc\",\"azw\",\"cbz\",\"cbr\",\"cb7\",\"zip\"})"
+            let cmd = std.sys.command("osascript")
+            std.sys.arg(mut cmd, "-e")
+            std.sys.arg(mut cmd, script)
+            let _ = try {
+                let res = std.sys.Process.run(cmd)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+            .None
+        }
+        .Windows => {
+            let ps = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $$d=New-Object System.Windows.Forms.OpenFileDialog; $$d.Title='Abrir libro en Hoofy Reader'; $$d.Filter='Libros y Manga (*.pdf;*.epub;*.mobi;*.prc;*.azw;*.cbz;*.cbr;*.cb7;*.zip)|*.pdf;*.epub;*.mobi;*.prc;*.azw;*.cbz;*.cbr;*.cb7;*.zip|Todos los archivos (*.*)|*.*'; if($$d.ShowDialog() -eq 'OK'){ Write-Output $$d.FileName }"
+            let cmd = std.sys.command("powershell.exe")
+            std.sys.arg(mut cmd, "-NoProfile")
+            std.sys.arg(mut cmd, "-NonInteractive")
+            std.sys.arg(mut cmd, "-STA")
+            std.sys.arg(mut cmd, "-Command")
+            std.sys.arg(mut cmd, ps)
+            let _ = try {
+                let res = std.sys.Process.run(cmd)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+            .None
+        }
+        _ => {
+            let z = std.sys.command("zenity")
+            std.sys.arg(mut z, "--file-selection")
+            std.sys.arg(mut z, "--title=Abrir libro en Hoofy Reader")
+            std.sys.arg(mut z, "--file-filter=Libros y Manga (*.pdf *.epub *.mobi *.cbz *.cbr *.cb7 *.zip) | *.pdf *.PDF *.epub *.EPUB *.mobi *.MOBI *.prc *.azw *.cbz *.CBZ *.cbr *.CBR *.cb7 *.CB7 *.zip *.ZIP")
+            std.sys.arg(mut z, "--file-filter=Todos los archivos | *")
+            let _ = try {
+                let res = std.sys.Process.run(z)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+
+            let k = std.sys.command("kdialog")
+            std.sys.arg(mut k, "--getopenfilename")
+            std.sys.arg(mut k, ".")
+            std.sys.arg(mut k, "*.pdf *.epub *.mobi *.cbz *.zip | Libros y Manga")
+            let _ = try {
+                let res = std.sys.Process.run(k)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+
+            .None
+        }
+    }
+}
+
+/// Try opening a native desktop save dialog for exporting notes across Linux, macOS, and Windows.
 pub fn pick_export_save_dialog(default_path: str) -> Option<str> needs { std.sys.Process } {
-    let z = std.sys.command("zenity")
-    std.sys.arg(mut z, "--file-selection")
-    std.sys.arg(mut z, "--save")
-    std.sys.arg(mut z, "--confirm-overwrite")
-    std.sys.arg(mut z, "--title=Exportar notas de Hoofy Reader")
-    std.sys.arg(mut z, "--filename=${default_path}")
-    let _ = try {
-        let res = std.sys.Process.run(z)?
-        let trimmed = res.stdout.trim()
-        if !trimmed.is_empty() { return .Some(trimmed) }
-        false
-    } catch { _ => false }
-    .None
+    match std.os.target() {
+        .MacOs => {
+            let name = basename_of(default_path)
+            let qname = applescript_quote(if name.is_empty() { "notas-hoofy.md" } else { name })
+            let script = "POSIX path of (choose file name with prompt \"Exportar notas de Hoofy Reader\" default name ${qname})"
+            let cmd = std.sys.command("osascript")
+            std.sys.arg(mut cmd, "-e")
+            std.sys.arg(mut cmd, script)
+            let _ = try {
+                let res = std.sys.Process.run(cmd)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+            .None
+        }
+        .Windows => {
+            let qpath = ps_single_quote(default_path)
+            let ps = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $$d=New-Object System.Windows.Forms.SaveFileDialog; $$d.Title='Exportar notas de Hoofy Reader'; $$d.FileName=${qpath}; $$d.OverwritePrompt=$$true; if($$d.ShowDialog() -eq 'OK'){ Write-Output $$d.FileName }"
+            let cmd = std.sys.command("powershell.exe")
+            std.sys.arg(mut cmd, "-NoProfile")
+            std.sys.arg(mut cmd, "-NonInteractive")
+            std.sys.arg(mut cmd, "-STA")
+            std.sys.arg(mut cmd, "-Command")
+            std.sys.arg(mut cmd, ps)
+            let _ = try {
+                let res = std.sys.Process.run(cmd)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+            .None
+        }
+        _ => {
+            let z = std.sys.command("zenity")
+            std.sys.arg(mut z, "--file-selection")
+            std.sys.arg(mut z, "--save")
+            std.sys.arg(mut z, "--confirm-overwrite")
+            std.sys.arg(mut z, "--title=Exportar notas de Hoofy Reader")
+            std.sys.arg(mut z, "--filename=${default_path}")
+            let _ = try {
+                let res = std.sys.Process.run(z)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+
+            let k = std.sys.command("kdialog")
+            std.sys.arg(mut k, "--getsavefilename")
+            std.sys.arg(mut k, default_path)
+            let _ = try {
+                let res = std.sys.Process.run(k)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+
+            .None
+        }
+    }
 }
 
 test "platform paths and user theme directory loading work cleanly under MemFs" {
@@ -230,4 +479,40 @@ test "platform paths and user theme directory loading work cleanly under MemFs" 
         let loaded3 = load_user_themes(p.themes_dir)
         assert loaded3.len() == 1u64
     }
+}
+
+test "resolve_paths_for resolves native Linux XDG, macOS Application Support, and Windows AppData layouts" {
+    let lin = resolve_paths_for(.Linux, "/home/alex", "", "", "", "", "")
+    assert lin.config_dir == "/home/alex/.config/hoofy-reader"
+    assert lin.data_dir == "/home/alex/.local/share/hoofy-reader"
+    assert lin.cache_dir == "/home/alex/.cache/hoofy-reader"
+    assert lin.db_path == "/home/alex/.local/share/hoofy-reader/hoofy.db"
+
+    let mac = resolve_paths_for(.MacOs, "/Users/alex", "", "", "", "", "")
+    assert mac.config_dir == "/Users/alex/Library/Application Support/hoofy-reader"
+    assert mac.data_dir == "/Users/alex/Library/Application Support/hoofy-reader"
+    assert mac.cache_dir == "/Users/alex/Library/Caches/hoofy-reader"
+    assert mac.themes_dir == "/Users/alex/Library/Application Support/hoofy-reader/themes"
+
+    let mac_xdg = resolve_paths_for(.MacOs, "/Users/alex", "", "", "/tmp/xdg-cfg", "", "/tmp/xdg-cache")
+    assert mac_xdg.config_dir == "/tmp/xdg-cfg/hoofy-reader"
+    assert mac_xdg.cache_dir == "/tmp/xdg-cache/hoofy-reader"
+
+    let win = resolve_paths_for(.Windows, "C:/Users/alex", "C:/Users/alex/AppData/Roaming", "C:/Users/alex/AppData/Local", "", "", "")
+    assert win.config_dir.ends_with("AppData/Roaming/hoofy-reader") || win.config_dir.ends_with("AppData\\Roaming\\hoofy-reader")
+    assert win.cache_dir.ends_with("hoofy-reader/cache") || win.cache_dir.ends_with("hoofy-reader\\cache")
+    assert win.themes_dir.ends_with("themes")
+}
+
+test "font parsing and cross-platform dialog quoting helpers are safe and deterministic" {
+    let fonts = parse_and_sort_font_families("Georgia,Georgia Serif\nNoto Color Emoji\ncharter\nCharter\nInter\n")
+    assert fonts.len() == 3u64
+    assert fonts[0u64] == "charter"
+    assert fonts[1u64] == "Georgia"
+    assert fonts[2u64] == "Inter"
+
+    assert ps_single_quote("C:\\Users\\O'Neil\\notes.md") == "'C:\\Users\\O''Neil\\notes.md'"
+    assert applescript_quote("a\"b\\c.md") == "\"a\\\"b\\\\c.md\""
+    assert basename_of("C:\\Users\\Alex\\libro.md") == "libro.md"
+    assert basename_of("/Users/alex/libro.md") == "libro.md"
 }

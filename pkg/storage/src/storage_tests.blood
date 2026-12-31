@@ -89,3 +89,152 @@ test "storage migrations and full book/note/highlight lifecycle in memory" {
         assert get_pref("theme")? == .Some("omarchy")
     }
 }
+
+test "delete_book cascades related tables and incremental FTS stays consistent" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+
+        upsert_book(hoofy.core.Book {
+            id: "b-1"
+            file_path: "/books/trees.pdf"
+            title: "Estructuras de datos"
+            author: "Autora"
+            format: .Pdf
+            total_units: 90u32
+            added_at: 10i64
+            last_opened_at: 20i64
+        })?
+        upsert_book_meta(BookLibraryMeta { book_id: "b-1", status: .Reading, series_name: "Algo", series_index: 1u32 })?
+        create_shelf("sh-1", "Técnicos", 30i64)?
+        add_book_to_shelf("b-1", "sh-1")?
+
+        let anchor = hoofy.core.Anchor.PdfText {
+            page: 3u32
+            start_char: 0u32
+            end_char: 12u32
+            quads: []
+        }
+        save_highlight(hoofy.core.Highlight {
+            id: "hl-1"
+            book_id: "b-1"
+            anchor: anchor.clone()
+            location_label: "Pág. 4"
+            quote: "B-trees speed up lookups."
+            color: .Yellow
+            created_at: 31i64
+            updated_at: 31i64
+        })?
+        save_note(hoofy.core.Note {
+            id: "n-1"
+            book_id: "b-1"
+            highlight_id: .Some("hl-1")
+            anchor: anchor.clone()
+            location_label: "Pág. 4"
+            quote: .Some("B-trees speed up lookups.")
+            color: .Yellow
+            title: "Índices"
+            body_md: "B-trees reducen lecturas en disco."
+            tags: ["#sqlite"]
+            created_at: 32i64
+            updated_at: 32i64
+        })?
+        save_note(hoofy.core.Note {
+            id: "n-2"
+            book_id: "b-1"
+            highlight_id: .None
+            anchor: anchor.clone()
+            location_label: "Pág. 5"
+            quote: .None
+            color: .Blue
+            title: ""
+            body_md: "Segunda nota enlazada."
+            tags: ["#sqlite"]
+            created_at: 33i64
+            updated_at: 33i64
+        })?
+        save_bookmark(hoofy.core.Bookmark {
+            id: "bm-1"
+            book_id: "b-1"
+            anchor: anchor.clone()
+            location_label: "Pág. 4"
+            label: "Capítulo 1"
+            created_at: 34i64
+        })?
+        save_reading_state(hoofy.core.ReadingState {
+            book_id: "b-1"
+            anchor: anchor.clone()
+            progress_bp: 1200u16
+            zoom: 1.0
+            layout_mode: .Single
+            direction: .Ltr
+            theme_override: .None
+            updated_at: 35i64
+        })?
+        record_reading_session(ReadingSession {
+            id: "sess-1"
+            book_id: "b-1"
+            started_at: 30i64
+            ended_at: 60i64
+            duration_secs: 30i64
+            units_delta: 1i32
+            day_key: "2026-01-01"
+        })?
+        upsert_glossary_term(GlossaryTerm {
+            id: "g-1"
+            book_id: "b-1"
+            term: "B-tree"
+            category: "estructura"
+            summary: "Árbol balanceado."
+            created_at: 36i64
+        })?
+        upsert_review_card(hoofy.core.ReviewCard {
+            id: "rc-1"
+            book_id: "b-1"
+            note_id: .Some("n-1")
+            anchor: anchor.clone()
+            location_label: "Pág. 4"
+            front: "¿Qué aceleran los B-trees?"
+            back: "Las lecturas."
+        })?
+        link_notes(NoteLink {
+            source_note_id: "n-1"
+            target_note_id: "n-2"
+            target_book_id: "b-1"
+            label: "ver también"
+            created_at: 37i64
+        })?
+
+        // Incremental sync indexes only this book's rows and is immediately searchable.
+        sync_book_search_index("b-1")?
+        assert search_global("B-trees", 10u32)?.len() >= 1u64
+        assert sql"SELECT COUNT(*) FROM search_fts WHERE book_id = 'b-1'".scalar<i64>()? >= 3i64
+
+        // Deleting one note cleans its links, review card, and FTS row without touching the book.
+        delete_note("n-1")?
+        assert sql"SELECT COUNT(*) FROM note_links".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM review_cards".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM notes WHERE id = 'n-1'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM search_fts WHERE kind = 'note' AND item_id = 'n-1'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM notes WHERE id = 'n-2'".scalar<i64>()? == 1i64
+        // Highlight row still indexes "B-trees".
+        assert search_global("B-trees", 10u32)?.len() >= 1u64
+
+        // Deleting the book cascades every related table, memberships, and search index rows.
+        delete_book("b-1")?
+        assert sql"SELECT COUNT(*) FROM books".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM notes".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM highlights".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM bookmarks".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM reading_state".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM reading_sessions".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM book_library_meta".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM book_shelves".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM glossary_terms".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM review_cards".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM note_links".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM search_fts WHERE book_id = 'b-1'".scalar<i64>()? == 0i64
+        // Shelf itself survives with no memberships.
+        assert sql"SELECT COUNT(*) FROM shelves".scalar<i64>()? == 1i64
+        assert search_global("B-trees", 10u32)?.len() == 0u64
+    }
+}

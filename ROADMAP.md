@@ -50,6 +50,7 @@ Este documento rastrea la evolución pública de **Hoofy Reader** desde su funda
 ---
 
 ## v1.0 — Expansión Multiplataforma
-- [ ] Empaquetado nativo macOS (`.app` / Metal) y Windows (`.exe` / Direct3D 12)
-- [ ] Instalador AUR (`hoofy-reader-bin` / `hoofy-reader-git`) y AppImage Linux
+- [x] Soporte nativo macOS (Metal / AppKit / `.app`) y Windows (Direct3D 12 / DirectWrite / `.exe`)
+- [x] Instaladores de un solo comando para Linux, macOS (`install.sh`) y Windows (`install.ps1`) + pipeline automático multiplataforma en GitHub Actions (`release.yml`)
+- [ ] Paquetes nativos AUR (`hoofy-reader-bin`), Homebrew Tap y WinGet
 - [ ] Plugins comunitarios y sincronización móvil compañera

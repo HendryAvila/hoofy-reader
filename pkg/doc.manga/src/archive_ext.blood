@@ -150,14 +150,25 @@ pub fn extract_comic_archive_to_dir(
         std.sys.IoError { .. } => fail hoofy.doc.DocError.Io { msg: "No se pudo crear la carpeta $out_dir" }
     }
 
-    // If bsdtar can list the archive, reject unsafe Zip-Slip entries before extracting.
+    // If bsdtar or system tar (macOS/Windows 10+ bsdtar) can list the archive, reject unsafe Zip-Slip entries.
     let list_cmd = std.sys.command("bsdtar")
     std.sys.arg(mut list_cmd, "-tf")
     std.sys.arg(mut list_cmd, archive_path)
+    let listed_ok = false
     let unsafe_entry = try {
         let listed = std.sys.Process.run(list_cmd)?
+        listed_ok = true
         !validate_listing_lines(listed.stdout)
     } catch { _ => false }
+    if !listed_ok {
+        let tar_list = std.sys.command("tar")
+        std.sys.arg(mut tar_list, "-tf")
+        std.sys.arg(mut tar_list, archive_path)
+        unsafe_entry = try {
+            let listed = std.sys.Process.run(tar_list)?
+            !validate_listing_lines(listed.stdout)
+        } catch { _ => false }
+    }
     if unsafe_entry {
         fail hoofy.doc.DocError.Malformed { msg: "El archivo contiene rutas inseguras (traversal)" }
     }
@@ -170,6 +181,15 @@ pub fn extract_comic_archive_to_dir(
     let ok = try_run_cmd(c_bsdtar)
 
     if !ok {
+        let c_tar = std.sys.command("tar")
+        std.sys.arg(mut c_tar, "-xf")
+        std.sys.arg(mut c_tar, archive_path)
+        std.sys.arg(mut c_tar, "-C")
+        std.sys.arg(mut c_tar, out_dir)
+        ok = try_run_cmd(c_tar)
+    }
+
+    if !ok {
         let c_7z = std.sys.command("7z")
         std.sys.arg(mut c_7z, "x")
         std.sys.arg(mut c_7z, "-y")
@@ -179,7 +199,7 @@ pub fn extract_comic_archive_to_dir(
     }
 
     if !ok {
-        let dest = if out_dir.ends_with("/") { out_dir.clone() } else { "${out_dir}/" }
+        let dest = if out_dir.ends_with("/") || out_dir.ends_with("\\") { out_dir.clone() } else { "${out_dir}/" }
         let c_unrar = std.sys.command("unrar")
         std.sys.arg(mut c_unrar, "x")
         std.sys.arg(mut c_unrar, "-o+")

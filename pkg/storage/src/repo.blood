@@ -125,6 +125,11 @@ pub fn upsert_book(b: hoofy.core.Book) needs { sql.Db } fails { sql.Error } {
     """.exec()?
 }
 
+/// Update a book's user-editable title and author without touching reading state.
+pub fn update_book_metadata(book_id: str, title: str, author: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE books SET title = $title, author = $author WHERE id = $book_id".exec()?
+}
+
 pub fn list_books() -> Vec<hoofy.core.Book> needs { sql.Db } fails { sql.Error } {
     let rows = sql"""
         SELECT id, file_path, title, author, format, total_units, cover_key, added_at, last_opened_at
@@ -154,11 +159,31 @@ pub fn touch_book_opened(book_id: str, now_s: i64) needs { sql.Db } fails { sql.
 }
 
 pub fn delete_book(book_id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"DELETE FROM bookmarks WHERE book_id = $book_id".exec()?
-    let _ = sql"DELETE FROM notes WHERE book_id = $book_id".exec()?
-    let _ = sql"DELETE FROM highlights WHERE book_id = $book_id".exec()?
-    let _ = sql"DELETE FROM reading_state WHERE book_id = $book_id".exec()?
-    let _ = sql"DELETE FROM books WHERE id = $book_id".exec()?
+    let has_fts = has_fts_table()
+    sql.tx_write(|mut tx| -> () {
+        let _ = tx.exec(sql"""
+            DELETE FROM note_links
+            WHERE target_book_id = $book_id
+               OR source_note_id IN (SELECT id FROM notes WHERE book_id = $book_id)
+               OR target_note_id IN (SELECT id FROM notes WHERE book_id = $book_id)
+        """)?
+        let _ = tx.exec(sql"""
+            DELETE FROM review_cards
+            WHERE book_id = $book_id OR note_id IN (SELECT id FROM notes WHERE book_id = $book_id)
+        """)?
+        let _ = tx.exec(sql"DELETE FROM glossary_terms WHERE book_id = $book_id")?
+        let _ = tx.exec(sql"DELETE FROM reading_sessions WHERE book_id = $book_id")?
+        let _ = tx.exec(sql"DELETE FROM book_library_meta WHERE book_id = $book_id")?
+        let _ = tx.exec(sql"DELETE FROM book_shelves WHERE book_id = $book_id")?
+        let _ = tx.exec(sql"DELETE FROM bookmarks WHERE book_id = $book_id")?
+        let _ = tx.exec(sql"DELETE FROM notes WHERE book_id = $book_id")?
+        let _ = tx.exec(sql"DELETE FROM highlights WHERE book_id = $book_id")?
+        let _ = tx.exec(sql"DELETE FROM reading_state WHERE book_id = $book_id")?
+        if has_fts {
+            let _ = tx.exec(sql"DELETE FROM search_fts WHERE book_id = $book_id")?
+        }
+        let _ = tx.exec(sql"DELETE FROM books WHERE id = $book_id")?
+    })?
 }
 
 /// Persist the user's current reading position and layout settings for a book.
@@ -299,7 +324,15 @@ pub fn list_all_notes() -> Vec<hoofy.core.Note> needs { sql.Db } fails { sql.Err
 }
 
 pub fn delete_note(id: str) needs { sql.Db } fails { sql.Error } {
-    let _ = sql"DELETE FROM notes WHERE id = $id".exec()?
+    let has_fts = has_fts_table()
+    sql.tx_write(|mut tx| -> () {
+        let _ = tx.exec(sql"DELETE FROM note_links WHERE source_note_id = $id OR target_note_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM review_cards WHERE note_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM notes WHERE id = $id")?
+        if has_fts {
+            let _ = tx.exec(sql"DELETE FROM search_fts WHERE kind = 'note' AND item_id = $id")?
+        }
+    })?
 }
 
 pub fn save_bookmark(bm: hoofy.core.Bookmark) needs { sql.Db } fails { sql.Error } {

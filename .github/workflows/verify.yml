@@ -1,4 +1,4 @@
-name: Repo Hygiene & Policy Check
+name: Repo Hygiene & Installer Verification
 
 on:
   pull_request:
@@ -7,28 +7,32 @@ on:
     branches: [develop, master]
 
 jobs:
-  hygiene:
+  hygiene-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - name: Verify required open-source files and workspace structure
         run: |
-          for f in LICENSE README.md ROADMAP.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md workspace.blood; do
+          for f in LICENSE README.md ROADMAP.md CONTRIBUTING.md CODE_OF_CONDUCT.md SECURITY.md CHANGELOG.md workspace.blood install.sh install.ps1; do
             test -f "$f" || { echo "Missing required file: $f"; exit 1; }
           done
           test -d pkg/core && test -d app/desktop
 
       - name: Validate shell scripts syntax
         run: |
+          sh -n install.sh
           for s in scripts/*.sh; do
             sh -n "$s"
           done
 
-      - name: Validate built-in theme TOML files
+      - name: Run install.sh sandbox self-test (Linux)
+        run: sh scripts/test-install-sh.sh
+
+      - name: Validate built-in theme TOML files and platform assets
         run: |
           python3 - <<'PY'
-          import glob, tomllib
+          import glob, os, plistlib, tomllib
           files = sorted(glob.glob("themes/*.toml"))
           assert files, "No theme TOML files found"
           for path in files:
@@ -36,9 +40,29 @@ jobs:
                   data = tomllib.load(fh)
               assert "name" in data, f"Missing name in {path}"
               print(f"OK theme: {path} -> {data['name']}")
+          with open("share/macos/Info.plist", "rb") as fh:
+              pl = plistlib.load(fh)
+          assert pl["CFBundleIdentifier"] == "com.hoofy.reader"
+          assert os.path.getsize("share/hoofy-reader.ico") > 1024
+          print("OK macOS Info.plist & Windows ICO")
           PY
 
       - name: Check desktop launcher entry
         run: |
           grep -q "Name=Hoofy Reader" share/hoofy-reader.desktop
           grep -q "Exec=" share/hoofy-reader.desktop
+
+  installer-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run install.sh sandbox self-test (macOS)
+        run: sh scripts/test-install-sh.sh
+
+  installer-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run install.ps1 sandbox self-test (Windows)
+        shell: pwsh
+        run: ./scripts/test-install-ps1.ps1

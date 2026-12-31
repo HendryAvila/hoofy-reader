@@ -209,5 +209,14 @@ pub fn title_from_path(path: str) -> str {
         }
     }
     let stem = if found_dot && dot > 0u64 { name[0u64..dot].clone() } else { name }
-    stem.replace("_", " ").replace("-", " ")
+    let raw = stem.replace("_", " ").replace("-", " ")
+    // Collapse runs of separators/spaces into single spaces so "Ubunchu_01_-_Español" becomes
+    // "Ubunchu 01 Español" instead of keeping double/triple spaces.
+    let out = ""
+    for part in raw.split(" ") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        out = if out.is_empty() { p.clone() } else { "${out} ${p}" }
+    }
+    out
 }

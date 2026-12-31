@@ -32,15 +32,350 @@ pub fn persist_typography(s: AppState) needs { sql.Db } {
     let _ = try { hoofy.storage.save_typography_prefs(s.typography)?; true } catch { _ => false }
 }
 
-/// Reload library shelves, statuses, and reading stats from SQLite.
-pub fn refresh_library_metadata(mut s: AppState, now_s: i64) needs { sql.Db } {
+/// Reload shelves, book memberships, statuses, and precomputed library indices.
+pub fn refresh_library_org(mut s: AppState) needs { sql.Db } {
     s.book_metas = try { hoofy.storage.list_all_book_meta()? } catch { _ => Map.new<str, hoofy.storage.BookLibraryMeta>() }
     s.shelves = try { hoofy.storage.list_shelves()? } catch { _ => [] }
+    s.book_shelves = try { hoofy.storage.list_all_book_shelves()? } catch { _ => Map.new<str, Vec<str>>() }
+    // Precompute shelf membership (book indices) once per library change so draw_library
+    // needs no per-frame Book clones or shelf loops.
+    let by_shelf = Map.new<str, Vec<u64>>()
+    for si in 0..s.shelves.len() {
+        by_shelf.insert(s.shelves[si].id.clone(), [])
+    }
+    let loose: Vec<u64> = []
+    for bi in 0..s.books.len() {
+        let bid = s.books[bi].id.clone()
+        let bix = bi
+        match s.book_shelves.lookup(bid) {
+            .Some(sids) => {
+                if sids.is_empty() { loose.push(bix) }
+                for sid in sids {
+                    if by_shelf.lookup(sid).is_some() {
+                        by_shelf.push_entry(sid.clone(), bix)
+                    }
+                }
+            }
+            .None => { loose.push(bix) }
+        }
+    }
+    s.shelf_indices = move by_shelf
+    s.loose_book_indices = move loose
+    if s.active_shelf_id.clone() is .Some(sid) {
+        let found = false
+        for sh in s.shelves {
+            if sh.id == sid { found = true }
+        }
+        if !found { s.active_shelf_id = .None }
+    }
+}
+
+/// Reload reading statistics and the spaced-repetition review queue.
+pub fn refresh_library_stats(mut s: AppState, now_s: i64) needs { sql.Db } {
     s.stats_summary = try { hoofy.storage.compute_reading_stats(.None, now_s)? } catch { _ => s.stats_summary.clone() }
     let due = try { hoofy.storage.list_due_cards(now_s, .None, 100u32)? } catch { _ => [] }
     s.review_due = move due
     let all_cards = try { hoofy.storage.list_all_review_cards(.None)? } catch { _ => [] }
     s.total_review_cards = all_cards.len()
+}
+
+/// Reload both library organization and reading statistics/review state.
+pub fn refresh_library_metadata(mut s: AppState, now_s: i64) needs { sql.Db } {
+    refresh_library_org(mut s)
+    refresh_library_stats(mut s, now_s)
+}
+
+/// Create a shelf from `new_shelf_input`; inside the per-book picker also assigns the open book.
+pub fn submit_new_shelf(mut s: AppState, now_s: i64) needs { sql.Db } {
+    let name = s.new_shelf_input.trim().clone()
+    if name.is_empty() {
+        s.shelf_notice = "Escribe un nombre para la estantería"
+        return
+    }
+    if shelf_name_taken(s, name, "") {
+        s.shelf_notice = "Ya existe una estantería con ese nombre"
+        return
+    }
+    let sid = next_id(mut s, "shelf", now_s)
+    let created = try { hoofy.storage.create_shelf(sid.clone(), name.clone(), now_s)?; true } catch { _ => false }
+    if !created {
+        s.shelf_notice = "No se pudo crear la estantería"
+        return
+    }
+    let assigned = false
+    if s.modal == .BookShelves && !s.shelf_picker_book_id.trim().is_empty() {
+        assigned = try { hoofy.storage.add_book_to_shelf(s.shelf_picker_book_id.clone(), sid.clone())?; true } catch { _ => false }
+    }
+    let auto_open = !assigned && (s.modal == .None || s.modal == .ShelfManager)
+    if auto_open {
+        s.active_shelf_id = .Some(sid.clone())
+        s.lib_show_all = false
+    }
+    s.new_shelf_input = ""
+    s.renaming_shelf_id = .None
+    s.rename_shelf_input = ""
+    s.deleting_shelf_id = .None
+    s.drag_book_id = ""
+    s.shelf_notice = if assigned {
+        "Estantería «${name}» creada y asignada"
+    } else if auto_open {
+        "Estantería «${name}» creada · añade libros con «+ Añadir libros» o arrástralos hasta su tarjeta"
+    } else {
+        "Estantería «${name}» creada"
+    }
+    refresh_library_org(mut s)
+}
+
+/// Add or remove a book from one shelf (a book may live in several shelves).
+pub fn toggle_book_shelf(mut s: AppState, book_id: str, shelf_id: str, now_s: i64) needs { sql.Db } {
+    if book_in_shelf(s, book_id, shelf_id) {
+        unassign_book_from_shelf(mut s, book_id, shelf_id, now_s)
+    } else {
+        assign_book_to_shelf(mut s, book_id, shelf_id, now_s)
+    }
+}
+
+/// Group a book into a shelf from the add-books modal or a drag-and-drop drop, with feedback.
+pub fn assign_book_to_shelf(mut s: AppState, book_id: str, shelf_id: str, now_s: i64) needs { sql.Db } {
+    let title = book_title_for_id(s, book_id.clone())
+    let shelf_name = match shelf_name_for_id(s, shelf_id.clone()) {
+        .Some(n) => n
+        .None => ""
+    }
+    let already = book_in_shelf(s, book_id, shelf_id)
+    if !already {
+        let added = try { hoofy.storage.add_book_to_shelf(book_id.clone(), shelf_id)?; true } catch { _ => false }
+        if !added {
+            s.shelf_notice = "No se pudo agregar el libro a la estantería"
+            return
+        }
+    }
+    if !shelf_name.is_empty() {
+        if already {
+            s.shelf_notice = if title.is_empty() {
+                "El libro ya estaba en «${shelf_name}»"
+            } else {
+                "«${title}» ya estaba en «${shelf_name}»"
+            }
+        } else {
+            s.shelf_notice = if title.is_empty() {
+                "Libro agregado a «${shelf_name}»"
+            } else {
+                "«${title}» agregado a «${shelf_name}»"
+            }
+        }
+    }
+    refresh_library_org(mut s)
+}
+
+/// Remove one book from one shelf (quick «Quitar» inside the expanded shelf view).
+pub fn unassign_book_from_shelf(mut s: AppState, book_id: str, shelf_id: str, now_s: i64) needs { sql.Db } {
+    let title = book_title_for_id(s, book_id.clone())
+    let shelf_name = match shelf_name_for_id(s, shelf_id.clone()) {
+        .Some(n) => n
+        .None => ""
+    }
+    let removed = try { hoofy.storage.remove_book_from_shelf(book_id, shelf_id)?; true } catch { _ => false }
+    if !removed {
+        s.shelf_notice = "No se pudo quitar el libro de la estantería"
+        return
+    }
+    if !shelf_name.is_empty() {
+        s.shelf_notice = if title.is_empty() {
+            "Libro quitado de «${shelf_name}»"
+        } else {
+            "«${title}» quitado de «${shelf_name}»"
+        }
+    }
+    refresh_library_org(mut s)
+}
+
+/// Commit the inline rename of the shelf currently being edited.
+pub fn submit_rename_shelf(mut s: AppState, now_s: i64) needs { sql.Db } {
+    let target = match s.renaming_shelf_id {
+        .Some(id) => id.clone()
+        .None => return
+    }
+    let name = s.rename_shelf_input.trim().clone()
+    if name.is_empty() {
+        s.shelf_notice = "El nombre no puede estar vacío"
+        return
+    }
+    if shelf_name_for_id(s, target.clone()).is_none() {
+        s.renaming_shelf_id = .None
+        s.rename_shelf_input = ""
+        s.shelf_notice = "La estantería ya no existe"
+        refresh_library_org(mut s)
+        return
+    }
+    if shelf_name_taken(s, name, target.clone()) {
+        s.shelf_notice = "Ya existe una estantería con ese nombre"
+        return
+    }
+    let ok = try { hoofy.storage.rename_shelf(target, name.clone())?; true } catch { _ => false }
+    if ok {
+        s.renaming_shelf_id = .None
+        s.rename_shelf_input = ""
+        s.shelf_notice = "Estantería renombrada a «${name}»"
+        refresh_library_org(mut s)
+    } else {
+        s.shelf_notice = "No se pudo renombrar la estantería"
+    }
+}
+
+/// Delete a shelf and clear any active view or add-books modal pointing at it; books stay in the library.
+pub fn confirm_delete_shelf(mut s: AppState, shelf_id: str, now_s: i64) needs { sql.Db } {
+    let snap = try { hoofy.storage.snapshot_shelf_for_delete(shelf_id.clone())? } catch { _ => .None }
+    let ok = try { hoofy.storage.delete_shelf(shelf_id.clone())?; true } catch { _ => false }
+    if ok {
+        s.shelf_undo = snap
+    }
+    if ok && s.active_shelf_id == .Some(shelf_id.clone()) {
+        s.active_shelf_id = .None
+    }
+    if ok && s.shelf_add_shelf_id == shelf_id {
+        s.shelf_add_shelf_id = ""
+        s.shelf_add_query = ""
+        if s.modal == .ShelfAddBooks {
+            s.modal = .None
+        }
+    }
+    s.deleting_shelf_id = .None
+    s.renaming_shelf_id = .None
+    s.rename_shelf_input = ""
+    s.shelf_notice = if ok { "Estantería eliminada · pulsa «Deshacer» para restaurarla" } else { "No se pudo eliminar la estantería" }
+    refresh_library_org(mut s)
+}
+
+/// Move a shelf one position up (delta = -1) or down (delta = 1) and persist the new order.
+pub fn move_shelf(mut s: AppState, shelf_id: str, delta: i32, now_s: i64) needs { sql.Db } {
+    let idx = 0u64
+    let found = false
+    for i in 0..s.shelves.len() {
+        if s.shelves[i].id == shelf_id {
+            idx = i
+            found = true
+            break
+        }
+    }
+    if !found { return }
+    let target: i64 = idx.to_i64() + delta.to_i64()
+    if target < 0i64 || target.to_u64() >= s.shelves.len() { return }
+    let j = target.to_u64()
+    let tmp = s.shelves[idx].clone()
+    s.shelves[idx] = s.shelves[j].clone()
+    s.shelves[j] = move tmp
+    let ids: Vec<str> = []
+    for sh in s.shelves {
+        ids.push(sh.id.clone())
+    }
+    let ok = try { hoofy.storage.save_shelf_order(ids)?; true } catch { _ => false }
+    s.shelf_notice = if ok { "Orden de estanterías actualizado" } else { "No se pudo guardar el orden de las estanterías" }
+    refresh_library_org(mut s)
+}
+
+/// Advance the accent color of a shelf through the palette.
+pub fn cycle_shelf_color(mut s: AppState, shelf_id: str, now_s: i64) needs { sql.Db } {
+    let name = ""
+    let cur = ""
+    for sh in s.shelves {
+        if sh.id == shelf_id {
+            name = sh.name.clone()
+            cur = sh.color.clone()
+            break
+        }
+    }
+    if name.is_empty() { return }
+    let next = shelf_color_cycle(cur)
+    let ok = try { hoofy.storage.set_shelf_color(shelf_id, next.clone())?; true } catch { _ => false }
+    if ok {
+        s.shelf_notice = "Color de «${name}»: ${shelf_color_label(next)}"
+    } else {
+        s.shelf_notice = "No se pudo cambiar el color de la estantería"
+    }
+    refresh_library_org(mut s)
+}
+
+/// Restore the last deleted shelf together with its book memberships.
+pub fn undo_shelf_delete(mut s: AppState, now_s: i64) needs { sql.Db } {
+    let snap = match s.shelf_undo.clone() {
+        .Some(d) => d
+        .None => return
+    }
+    let ok = try { hoofy.storage.restore_shelf(snap.clone())?; true } catch { _ => false }
+    if ok {
+        let name = snap.shelf.name.clone()
+        s.shelf_undo = .None
+        s.shelf_notice = "Estantería «${name}» restaurada con sus libros"
+    } else {
+        s.shelf_notice = "No se pudo restaurar la estantería (¿ya existe una con ese nombre?)"
+    }
+    refresh_library_org(mut s)
+}
+
+/// Save edited book metadata (title/author) and library organization metadata.
+pub fn save_book_metadata(mut s: AppState, now_s: i64) needs { sql.Db } {
+    let bid = s.edit_book_id.clone()
+    let title = s.edit_book_title.trim().clone()
+    let author = s.edit_book_author.trim().clone()
+    if bid.is_empty() || title.is_empty() {
+        s.edit_book_notice = "El título no puede estar vacío"
+        return
+    }
+    let series = s.edit_book_series.trim().clone()
+    let idx_clean = s.edit_book_series_index.trim().clone()
+    let series_idx: u32 = if idx_clean.is_empty() {
+        0u32
+    } else {
+        match parse_series_index(idx_clean) {
+            .Some(n) => n
+            .None => {
+                s.edit_book_notice = "El índice de serie debe ser un número entero"
+                return
+            }
+        }
+    }
+    let book_ok = try { hoofy.storage.update_book_metadata(bid.clone(), title.clone(), author.clone())?; true } catch { _ => false }
+    if !book_ok {
+        s.edit_book_notice = "No se pudieron guardar los metadatos del libro"
+        return
+    }
+    let meta = hoofy.storage.BookLibraryMeta {
+        book_id: bid.clone()
+        status: s.edit_book_status
+        series_name: series
+        series_index: series_idx
+    }
+    let meta_ok = try { hoofy.storage.upsert_book_meta(meta)?; true } catch { _ => false }
+    if !meta_ok {
+        s.edit_book_notice = "No se pudieron guardar los metadatos de biblioteca"
+        return
+    }
+    s.books = try { hoofy.storage.list_books()? } catch { _ => s.books.clone() }
+    if s.active_book.clone() is .Some(ab) {
+        if ab.id == bid {
+            let updated = hoofy.core.Book { title: title.clone(), author: author.clone(), ..ab }
+            s.active_book = .Some(updated)
+        }
+    }
+    refresh_library_org(mut s)
+    let _ = try { hoofy.storage.sync_book_search_index(bid)?; true } catch { _ => false }
+    s.modal = .None
+    s.edit_book_notice = ""
+    s.status_msg = "Metadatos de «${truncate_label(title, 36u64)}» actualizados"
+}
+
+priv fn parse_series_index(raw: str) -> Option<u32> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    let n = 0u64
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < 48u8 || b > 57u8 { return .None }
+        n = n * 10u64 + (b - 48u8).to_u64()
+        if n > 100000u64 { return .None }
+    }
+    .Some(n.to_u32())
 }
 
 /// Refresh cross-book links, backlinks, and X-Ray glossary state for the active book.

@@ -1,4 +1,11 @@
 // Thin C11 PDFium bridge for Hoofy Reader (Linux / macOS / Windows).
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -11,6 +18,25 @@
 #include "fpdf_text.h"
 #include "fpdf_annot.h"
 #include "fpdf_save.h"
+
+static FILE *hoofy_fopen_utf8_wb(const char *utf8_path) {
+    if (!utf8_path || !*utf8_path) return NULL;
+#ifdef _WIN32
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_path, -1, NULL, 0);
+    if (wlen <= 0) return NULL;
+    wchar_t *wpath = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!wpath) return NULL;
+    if (MultiByteToWideChar(CP_UTF8, 0, utf8_path, -1, wpath, wlen) <= 0) {
+        free(wpath);
+        return NULL;
+    }
+    FILE *fp = _wfopen(wpath, L"wb");
+    free(wpath);
+    return fp;
+#else
+    return fopen(utf8_path, "wb");
+#endif
+}
 
 typedef struct {
     FPDF_DOCUMENT doc;
@@ -646,7 +672,7 @@ int32_t hoofy_pdf_save_copy(uint64_t handle, const uint8_t *out_path, size_t out
     memcpy(cpath, out_path, out_path_len);
     cpath[out_path_len] = '\0';
 
-    FILE *fp = fopen(cpath, "wb");
+    FILE *fp = hoofy_fopen_utf8_wb(cpath);
     free(cpath);
     if (!fp) return 0;
 

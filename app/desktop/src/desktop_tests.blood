@@ -1,5 +1,17 @@
 namespace hoofy.desktop
 
+priv fn make_test_solid_png(w: u32, h: u32, r: u8, g: u8, b: u8) -> Vec<u8> fails { image.Error } {
+    let px: Vec<u8> = Vec.with_capacity((w * h * 4u32).to_u64())
+    for _i in 0..(w * h) {
+        px.push(r)
+        px.push(g)
+        px.push(b)
+        px.push(255u8)
+    }
+    let img = image.Image { w, h, pixels: move px }
+    image.png_encode(img)?
+}
+
 test "atelier editorial headless flow: highlight, anchored note, jump, theme switch, and export" {
     provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
         hoofy.storage.migrate()?
@@ -17,6 +29,7 @@ test "atelier editorial headless flow: highlight, anchored note, jump, theme swi
         let s = AppState {}
         assert !s.left_open
         assert !s.right_open
+        assert !s.manga_auto_dark
         let doc = ActiveDoc.None
         defer doc.close()
         open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 1000i64)
@@ -25,6 +38,7 @@ test "atelier editorial headless flow: highlight, anchored note, jump, theme swi
         // Render full Atelier UI headless via ui.FakeShell + ui.OutlineText
         let scene = ui.Scene.open<AppMsg>(256, 1280.0, 820.0)
         let sh = ui.FakeShell {}
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // 1. Mouse-drag partial phrase selection directly from chapter 2 inside continuous scroll
@@ -46,12 +60,14 @@ test "atelier editorial headless flow: highlight, anchored note, jump, theme swi
         }, paths, false, mut cmds)
         assert s.pending_quote.is_some()
         assert !s.dragging_sel
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // 2. Click «+ Nota al lado» (or «Notas» while text is selected) -> opens side composer right next to text
         handle_msg(mut s, mut doc, .ToggleRightNotes, paths, false, mut cmds)
         assert s.right_open
         assert s.composing_side_note
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // 3. Type note containing letters e/b/z safely and save -> creates linked highlight + anchored note
@@ -67,6 +83,7 @@ test "atelier editorial headless flow: highlight, anchored note, jump, theme swi
         // 4. Inline edit an existing saved note right inside its side card
         handle_msg(mut s, mut doc, .BeginEditNote { id: saved_note_id.clone() }, paths, false, mut cmds)
         assert s.editing_note_id == .Some(saved_note_id.clone())
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .SetEditDraft { value: "Recordar probar Modo Zen en Hyprland." }, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .SaveEditNote, paths, false, mut cmds)
@@ -79,10 +96,30 @@ test "atelier editorial headless flow: highlight, anchored note, jump, theme swi
         handle_msg(mut s, mut doc, .JumpToNote { id: saved_note_id }, paths, false, mut cmds)
         assert s.current_page == 1u32
 
+        // Page note (Manga/PDF pages without text selection) opens the composer blank
+        handle_msg(mut s, mut doc, .StartPageNote, paths, false, mut cmds)
+        assert s.composing_side_note
+        assert s.pending_quote.is_none()
+        assert s.pending_anchor.is_none()
+        assert s.pending_snapshot_id.is_none()
+        handle_msg(mut s, mut doc, .CancelSideNote, paths, false, mut cmds)
+        assert !s.composing_side_note
+
+        // Dragging a visual region builds a normalized Region anchor (Manga snapshot notes)
+        handle_msg(mut s, mut doc, .PinVisualRegion { x0: 0.6, y0: 0.7, x1: 0.2, y1: 0.3, page_index: s.current_page }, paths, false, mut cmds)
+        let region_anc = s.pending_anchor.clone()
+        assert region_anc.is_some()
+        if region_anc is .Some(anc) {
+            assert anc.page_index() == s.current_page
+        }
+        handle_msg(mut s, mut doc, .DismissSelection, paths, false, mut cmds)
+        assert s.pending_anchor.is_none()
+
         // 4. Switch Atelier theme to Walnut and verify headless re-render succeeds cleanly
         handle_msg(mut s, mut doc, .SelectTheme { id: "atelier-walnut" }, paths, false, mut cmds)
         assert s.theme.id == "atelier-walnut"
         assert s.theme.is_dark
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // 5. Export notes to Obsidian Markdown under MemFs and verify file contents
@@ -144,6 +181,7 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         assert s.book_search_open
         handle_msg(mut s, mut doc, .SetBookSearchQuery { query: "Omarchy" }, paths, false, mut cmds)
         assert !s.book_search_hits.is_empty()
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // F2: Inline #tags + multiline helper + partial highlight
@@ -163,6 +201,7 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         handle_msg(mut s, mut doc, .OpenGlobalSearch, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .SetGlobalSearchQuery { query: "hexagonal" }, paths, false, mut cmds)
         assert !s.global_search_results.is_empty()
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
 
@@ -170,6 +209,7 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         handle_msg(mut s, mut doc, .SelectReflowBlock { spine_index: 0u32, block_index: 1u32, quote: "architecture" }, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .LookupPendingWord, paths, false, mut cmds)
         assert s.dict_entry.is_some()
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .DismissDictEntry, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .DismissSelection, paths, false, mut cmds)
@@ -180,6 +220,7 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         assert loaded_typo.font_size == s.typography.font_size
         handle_msg(mut s, mut doc, .OpenStatsModal, paths, false, mut cmds)
         assert s.modal == .Stats
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
 
@@ -188,8 +229,126 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         handle_msg(mut s, mut doc, .SetNewShelfInput { value: "Ingeniería" }, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .CreateShelfSubmit, paths, false, mut cmds)
         assert s.shelves.len() == 1u64
+        assert s.active_shelf_id.is_some()
+        // Duplicate names (case-insensitive) are rejected
+        handle_msg(mut s, mut doc, .SetNewShelfInput { value: "ingeniería" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .CreateShelfSubmit, paths, false, mut cmds)
+        assert s.shelves.len() == 1u64
+        let shelf_eng_id = s.shelves[0u64].id.clone()
+        assert s.active_shelf_id == .Some(shelf_eng_id.clone())
+        assert !book_in_any_shelf(s, "hoofy-welcome-sample")
+
+        // Expanded empty shelf + compact shelf card render and deterministic id alignment
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        assert scene.rect_of(library_shelf_card_id(0u64)).is_some()
+
+        // Add a loose book from inside the expanded shelf via the add-books modal
+        handle_msg(mut s, mut doc, .OpenShelfAddBooks { shelf_id: shelf_eng_id.clone() }, paths, false, mut cmds)
+        assert s.modal == .ShelfAddBooks
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .SetShelfAddQuery { value: "welcome" }, paths, false, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .SetShelfAddQuery { value: "" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .AddBookToShelf { book_id: "hoofy-welcome-sample", shelf_id: shelf_eng_id.clone() }, paths, false, mut cmds)
+        assert book_in_shelf(s, "hoofy-welcome-sample", shelf_eng_id.clone())
+        assert book_in_any_shelf(s, "hoofy-welcome-sample")
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // A second shelf auto-opens; render its cover preview card and expanded panel
+        handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
+        assert s.modal == .None
+        handle_msg(mut s, mut doc, .CloseActiveShelf, paths, false, mut cmds)
+        assert s.active_shelf_id.is_none()
+        handle_msg(mut s, mut doc, .SetNewShelfInput { value: "Inteligencia artificial" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .CreateShelfSubmit, paths, false, mut cmds)
+        assert s.shelves.len() == 2u64
+        let shelf_ai_id = ""
+        for i in 0..s.shelves.len() {
+            if s.shelves[i].name == "Inteligencia artificial" { shelf_ai_id = s.shelves[i].id.clone() }
+        }
+        assert !shelf_ai_id.is_empty()
+        assert s.active_shelf_id == .Some(shelf_ai_id.clone())
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        assert scene.rect_of(library_shelf_card_id(0u64)).is_some()
+        assert scene.rect_of(library_shelf_card_id(1u64)).is_some()
+
+        // Drag handlers: dragging a book onto another shelf keeps its previous shelf too
+        handle_msg(mut s, mut doc, .BeginBookDrag { book_id: "hoofy-welcome-sample" }, paths, false, mut cmds)
+        assert s.drag_book_id == "hoofy-welcome-sample"
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .DropBookOnShelf { book_id: "hoofy-welcome-sample", shelf_id: shelf_ai_id.clone() }, paths, false, mut cmds)
+        assert s.drag_book_id.is_empty()
+        assert book_in_shelf(s, "hoofy-welcome-sample", shelf_ai_id.clone())
+        assert book_in_shelf(s, "hoofy-welcome-sample", shelf_eng_id.clone())
+        handle_msg(mut s, mut doc, .BeginBookDrag { book_id: "hoofy-welcome-sample" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .EndBookDrag, paths, false, mut cmds)
+        assert s.drag_book_id.is_empty()
+
+        // Toggle active shelf off/on and quick-remove inside the expanded shelf
+        handle_msg(mut s, mut doc, .ToggleActiveShelf { shelf_id: shelf_ai_id.clone() }, paths, false, mut cmds)
+        assert s.active_shelf_id.is_none()
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .ToggleActiveShelf { shelf_id: shelf_ai_id.clone() }, paths, false, mut cmds)
+        assert s.active_shelf_id == .Some(shelf_ai_id.clone())
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .RemoveBookFromShelf { book_id: "hoofy-welcome-sample", shelf_id: shelf_ai_id.clone() }, paths, false, mut cmds)
+        assert !book_in_shelf(s, "hoofy-welcome-sample", shelf_ai_id.clone())
+        assert book_in_shelf(s, "hoofy-welcome-sample", shelf_eng_id.clone())
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // Per-book shelf picker: toggle a shelf and create+assign another one
+        handle_msg(mut s, mut doc, .OpenBookShelves { book_id: "hoofy-welcome-sample" }, paths, false, mut cmds)
+        assert s.modal == .BookShelves
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .ToggleBookShelf { book_id: "hoofy-welcome-sample", shelf_id: shelf_ai_id.clone() }, paths, false, mut cmds)
+        assert book_in_shelf(s, "hoofy-welcome-sample", shelf_ai_id.clone())
+        handle_msg(mut s, mut doc, .SetNewShelfInput { value: "Favoritos" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .CreateShelfSubmit, paths, false, mut cmds)
+        assert s.shelves.len() == 3u64
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
+
+        // Shelf manager: rename (and cancel), then delete; active shelf survives rename, delete closes it
+        handle_msg(mut s, mut doc, .OpenShelfManager, paths, false, mut cmds)
+        assert s.modal == .ShelfManager
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .StartRenameShelf { id: shelf_ai_id.clone() }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .CancelShelfEdit, paths, false, mut cmds)
+        assert s.renaming_shelf_id.is_none()
+        handle_msg(mut s, mut doc, .StartRenameShelf { id: shelf_ai_id.clone() }, paths, false, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .SetRenameShelfInput { value: "IA Aplicada" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .RenameShelfSubmit, paths, false, mut cmds)
+        assert shelf_name_for_id(s, shelf_ai_id.clone()) == .Some("IA Aplicada")
+        assert s.active_shelf_id == .Some(shelf_ai_id.clone())
+        handle_msg(mut s, mut doc, .RequestDeleteShelf { id: shelf_ai_id.clone() }, paths, false, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .ConfirmDeleteShelf { id: shelf_ai_id.clone() }, paths, false, mut cmds)
+        assert s.shelves.len() == 2u64
+        assert s.active_shelf_id.is_none()
+        assert !book_in_shelf(s, "hoofy-welcome-sample", shelf_ai_id)
+        assert book_in_shelf(s, "hoofy-welcome-sample", shelf_eng_id)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .CycleBookStatus { book_id: "hoofy-welcome-sample" }, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .ToggleGroupSeries, paths, false, mut cmds)
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .ShowReader, paths, false, mut cmds)
 
@@ -197,11 +356,13 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         handle_msg(mut s, mut doc, .PinCurrentToPortal, paths, false, mut cmds)
         assert s.portals.pins.len() == 1u64
         assert s.right_tab == .Portal
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // F10: Book Digest / Squeeze mode render
         handle_msg(mut s, mut doc, .ToggleDigestMode, paths, false, mut cmds)
         assert s.digest_mode
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .ToggleDigestMode, paths, false, mut cmds)
 
@@ -210,6 +371,7 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         handle_msg(mut s, mut doc, .AddXRayTerm { term: "Omarchy", category: "sistema" }, paths, false, mut cmds)
         assert s.xray_terms.len() == 1u64
         assert s.xray_selected.is_some()
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // F13: Cross-book [[note]] links + backlinks
@@ -231,8 +393,10 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         assert s.total_review_cards == 1u64
         handle_msg(mut s, mut doc, .OpenReviewModal, paths, false, mut cmds)
         assert s.modal == .Review
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .RevealReviewAnswer, paths, false, mut cmds)
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .RateReviewCard { rating: .Good }, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .DoExportAnkiTsv, paths, false, mut cmds)
@@ -241,6 +405,7 @@ test "v0.2 complete studio flow: search, fts5, tags, dict, stats, shelves, diges
         // F11 & F17: Obsidian Live Sync, Local-First Sync journal, Deep-link & Smart Profile
         handle_msg(mut s, mut doc, .OpenSyncModal, paths, false, mut cmds)
         assert s.modal == .SyncSettings
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .SetObsidianVaultInput { value: "/vault/obsidian" }, paths, false, mut cmds)
         handle_msg(mut s, mut doc, .SaveObsidianVault, paths, false, mut cmds)
@@ -295,6 +460,7 @@ test "settings studio: 12 themes gallery, app fonts, and live theme editor creat
         assert s.modal == .Settings
         assert s.settings_tab == .Appearance
         assert hoofy.theme.builtin_themes().len() == 12u64
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         handle_msg(mut s, mut doc, .SetThemeFilter { filter: .Dark }, paths, false, mut cmds)
@@ -302,6 +468,7 @@ test "settings studio: 12 themes gallery, app fonts, and live theme editor creat
         assert s.theme.id == "atelier-nord"
         assert s.theme.is_dark
         assert s.modal == .Settings // stays open while browsing themes in Settings
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         handle_msg(mut s, mut doc, .SetThemeFilter { filter: .Light }, paths, false, mut cmds)
@@ -322,6 +489,7 @@ test "settings studio: 12 themes gallery, app fonts, and live theme editor creat
 
         handle_msg(mut s, mut doc, .SetAppMonoFont { family: "JetBrainsMono Nerd Font" }, paths, false, mut cmds)
         assert s.app_mono_font == "JetBrainsMono Nerd Font"
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // 3. Open Theme Studio for current theme, modify colors via Hex, RGB channel, nudge, swatch, auto-derive, and radii
@@ -347,6 +515,7 @@ test "settings studio: 12 themes gallery, app fonts, and live theme editor creat
         handle_msg(mut s, mut doc, .SetThemeEditorRadiusMd { value: 14.0 }, paths, false, mut cmds)
         assert effective_display_theme(s).bg == hoofy.theme.Rgb8.new(18u8, 26u8, 22u8)
         assert effective_display_theme(s).radius_md == 14.0
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // 4. Save custom theme -> persists TOML to themes_dir, reloads user_themes, activates it
@@ -360,8 +529,10 @@ test "settings studio: 12 themes gallery, app fonts, and live theme editor creat
 
         // 5. Render Reading and Sync tabs inside Settings cleanly
         handle_msg(mut s, mut doc, .SetSettingsTab { tab: .Reading }, paths, false, mut cmds)
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
         handle_msg(mut s, mut doc, .SetSettingsTab { tab: .Sync }, paths, false, mut cmds)
+        scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
 
         // 6. Delete custom theme -> removes TOML and safely falls back to atelier-paper
@@ -375,5 +546,352 @@ test "settings studio: 12 themes gallery, app fonts, and live theme editor creat
         assert s.app_ui_font.is_empty()
         assert s.app_reading_font.is_empty()
         assert s.app_mono_font.is_empty()
+    }
+}
+
+test "resolve_shelf_drop maps shelf card, floating dock chip and open panel ids" {
+    let s = AppState {}
+    s.shelves.push(hoofy.storage.Shelf { id: "sh-1", name: "Uno", created_at: 1i64 })
+    s.shelves.push(hoofy.storage.Shelf { id: "sh-2", name: "Dos", created_at: 2i64 })
+
+    assert resolve_shelf_drop(s, ui.Id.none(), "") == .None
+    assert resolve_shelf_drop(s, library_shelf_card_id(1u64), "") == .Some("sh-2")
+    assert resolve_shelf_drop(s, library_shelf_drop_id(0u64), "") == .Some("sh-1")
+    assert resolve_shelf_drop(s, library_shelf_drop_id(1u64), "") == .Some("sh-2")
+    assert resolve_shelf_drop(s, library_shelf_panel_id(), "sh-1") == .Some("sh-1")
+    assert resolve_shelf_drop(s, library_shelf_panel_id(), "") == .None
+}
+
+test "library scope, shelf order/color/rename/undo, metadata edit and title normalization" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 6100i64)
+        let cmds = ui.Cmds.new<AppMsg>()
+        let scene = ui.Scene.open<AppMsg>(256, 1280.0, 820.0)
+        let sh = ui.FakeShell {}
+
+        handle_msg(mut s, mut doc, .ShowLibrary, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNewShelfInput { value: "Uno" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .CreateShelfSubmit, paths, false, mut cmds)
+        let uno_id = s.shelves[0u64].id.clone()
+        handle_msg(mut s, mut doc, .SetNewShelfInput { value: "Dos" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .CreateShelfSubmit, paths, false, mut cmds)
+        let dos_id = s.shelves[1u64].id.clone()
+        handle_msg(mut s, mut doc, .CloseActiveShelf, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .AddBookToShelf { book_id: "hoofy-welcome-sample", shelf_id: uno_id.clone() }, paths, false, mut cmds)
+
+        // Scope: shelved book hidden in loose view, visible in its shelf and in Ámbito: Todos.
+        let book = s.books[0u64].clone()
+        assert !library_book_matches(s, book, "", "")
+        assert library_book_matches(s, book, uno_id.clone(), "")
+        handle_msg(mut s, mut doc, .ToggleLibShowAll, paths, false, mut cmds)
+        assert s.lib_show_all
+        assert s.active_shelf_id.is_none()
+        assert library_book_matches(s, book, "", "")
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .ToggleLibShowAll, paths, false, mut cmds)
+        assert !s.lib_show_all
+
+        // Drag auto-scroll direction responds to pointer proximity to viewport edges.
+        handle_msg(mut s, mut doc, .BeginBookDrag { book_id: "hoofy-welcome-sample" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetDragPointer { y: 10.0, vp_h: 800.0 }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .DragAutoScrollTick, paths, false, mut cmds)
+        assert s.drag_autoscroll_dy < 0.0
+        handle_msg(mut s, mut doc, .SetDragPointer { y: 790.0, vp_h: 800.0 }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .DragAutoScrollTick, paths, false, mut cmds)
+        assert s.drag_autoscroll_dy > 0.0
+        handle_msg(mut s, mut doc, .SetDragPointer { y: 400.0, vp_h: 800.0 }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .DragAutoScrollTick, paths, false, mut cmds)
+        assert s.drag_autoscroll_dy == 0.0
+        handle_msg(mut s, mut doc, .EndBookDrag, paths, false, mut cmds)
+        assert s.drag_autoscroll_dy == 0.0
+
+        // Shelf order persists.
+        handle_msg(mut s, mut doc, .MoveShelf { id: dos_id.clone(), delta: -1i32 }, paths, false, mut cmds)
+        assert s.shelves[0u64].id == dos_id
+        let stored_shelves = hoofy.storage.list_shelves()?
+        assert stored_shelves[0u64].id == dos_id
+
+        // Shelf color cycles through the palette and updates the identity glyph.
+        handle_msg(mut s, mut doc, .CycleShelfColor { id: uno_id.clone() }, paths, false, mut cmds)
+        let uno_sh = hoofy.storage.snapshot_shelf_for_delete(uno_id.clone())?
+        if uno_sh is .Some(del_sh) {
+            assert del_sh.shelf.color == "#b84a27"
+            assert shelf_glyph(del_sh.shelf) == "●"
+        } else {
+            assert false
+        }
+        assert s.shelf_indices.lookup(uno_id.clone()).is_some()
+
+        // Inline rename from the open shelf panel.
+        handle_msg(mut s, mut doc, .ToggleActiveShelf { shelf_id: uno_id.clone() }, paths, false, mut cmds)
+        assert s.active_shelf_id == .Some(uno_id.clone())
+        handle_msg(mut s, mut doc, .StartRenameShelf { id: uno_id.clone() }, paths, false, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .SetRenameShelfInput { value: "Uno Renombrada" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .RenameShelfSubmit, paths, false, mut cmds)
+        assert shelf_name_for_id(s, uno_id.clone()) == .Some("Uno Renombrada")
+
+        // Delete from manager captures undo snapshot; undo restores shelf and membership.
+        handle_msg(mut s, mut doc, .OpenShelfManager, paths, false, mut cmds)
+        assert s.modal == .ShelfManager
+        handle_msg(mut s, mut doc, .RequestDeleteShelf { id: uno_id.clone() }, paths, false, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .ConfirmDeleteShelf { id: uno_id.clone() }, paths, false, mut cmds)
+        assert shelf_name_for_id(s, uno_id.clone()).is_none()
+        assert !book_in_shelf(s, "hoofy-welcome-sample", uno_id.clone())
+        assert s.shelf_undo.is_some()
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .UndoShelfDelete, paths, false, mut cmds)
+        assert shelf_name_for_id(s, uno_id.clone()) == .Some("Uno Renombrada")
+        assert book_in_shelf(s, "hoofy-welcome-sample", uno_id.clone())
+        assert s.shelf_undo.is_none()
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
+
+        // Metadata edit modal persists title/author/series/index/status and resyncs search index.
+        handle_msg(mut s, mut doc, .OpenEditBook { book_id: "hoofy-welcome-sample" }, paths, false, mut cmds)
+        assert s.modal == .EditBookMeta
+        handle_msg(mut s, mut doc, .SetEditBookTitle { value: "  Nuevo Título  " }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetEditBookAuthor { value: "  Autora  " }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetEditBookSeries { value: "Serie X" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetEditBookSeriesIndex { value: "3" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .CycleEditBookStatus, paths, false, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .SaveBookMetadata, paths, false, mut cmds)
+        assert s.modal == .None
+        assert s.status_msg.contains("Metadatos")
+        assert !s.status_error
+        if hoofy.storage.get_book("hoofy-welcome-sample")? is .Some(gb) {
+            assert gb.title == "Nuevo Título"
+            assert gb.author == "Autora"
+        } else {
+            assert false
+        }
+        let meta = hoofy.storage.get_book_meta("hoofy-welcome-sample")?
+        assert meta.series_name == "Serie X"
+        assert meta.series_index == 3u32
+        assert meta.status == .Finished
+        assert hoofy.storage.search_global("Nuevo", 10u32)?.len() >= 1u64
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // Invalid series index keeps the modal open with a visible error.
+        handle_msg(mut s, mut doc, .OpenEditBook { book_id: "hoofy-welcome-sample" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetEditBookSeriesIndex { value: "abc" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveBookMetadata, paths, false, mut cmds)
+        assert s.modal == .EditBookMeta
+        assert s.edit_book_notice.contains("índice")
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        handle_msg(mut s, mut doc, .CloseModal, paths, false, mut cmds)
+
+        // The library scroll container can be advanced programmatically (drag auto-scroll path).
+        let scroll_scene = ui.Scene.open<AppMsg>(257, 1280.0, 360.0)
+        scroll_scene.invalidate()
+        let _ = scroll_scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        let before_scroll = scroll_scene.scroll_of(library_scroll_id())
+        assert scroll_scene.scroll_id_by(library_scroll_id(), 160.0)
+        assert scroll_scene.scroll_of(library_scroll_id()) > before_scroll
+        assert scroll_scene.scroll_id_by(library_scroll_id(), -160.0)
+
+        // Filename-derived titles collapse separator runs.
+        assert hoofy.doc.title_from_path("/home/u/Ubunchu_01_-_Espanol.cbz") == "Ubunchu 01 Espanol"
+    }
+}
+
+test "SQLite save/delete failures surface as error status without mutating state" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        assert status_is_error_text("Error guardando la nota en SQLite")
+        assert status_is_error_text("No se pudo guardar la estantería")
+        assert !status_is_error_text("Nota guardada")
+
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 6200i64)
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        // Saving a note fails cleanly when SQLite rejects the write.
+        handle_msg(mut s, mut doc, .StartPageNote, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNoteDraft { value: "No debe guardarse" }, paths, false, mut cmds)
+        let _ = sql"DROP TABLE notes".exec()?
+        handle_msg(mut s, mut doc, .SaveSideNote, paths, false, mut cmds)
+        assert s.status_msg == "Error guardando la nota en SQLite"
+        assert s.status_error
+        assert s.composing_side_note
+        assert s.notes.is_empty()
+        assert s.note_draft == "No debe guardarse"
+        handle_msg(mut s, mut doc, .CancelSideNote, paths, false, mut cmds)
+
+        // Saving a highlight fails cleanly and leaves the pending selection intact.
+        let _ = sql"DROP TABLE highlights".exec()?
+        handle_msg(mut s, mut doc, .PinVisualRegion { x0: 0.1, y0: 0.1, x1: 0.3, y1: 0.3, page_index: 0u32 }, paths, false, mut cmds)
+        assert s.pending_anchor.is_some()
+        handle_msg(mut s, mut doc, .ApplyHighlight { color: .Yellow, attach_note: false }, paths, false, mut cmds)
+        assert s.status_msg == "Error guardando el subrayado en SQLite"
+        assert s.status_error
+        assert s.highlights.is_empty()
+        assert s.pending_anchor.is_some()
+        handle_msg(mut s, mut doc, .DismissStatus, paths, false, mut cmds)
+        assert !s.status_visible
+        handle_msg(mut s, mut doc, .DismissSelection, paths, false, mut cmds)
+
+        // Deleting a note also reports the error instead of removing it from memory.
+        s.notes.push(hoofy.core.Note {
+            id: "n-fail"
+            book_id: "hoofy-welcome-sample"
+            highlight_id: .None
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 0u32, spine_index: .None, progress_bp: 0u16 }
+            location_label: "Pág. 1"
+            quote: .None
+            color: .Yellow
+            title: ""
+            body_md: "temporal"
+            tags: []
+            created_at: 1i64
+            updated_at: 1i64
+        })
+        handle_msg(mut s, mut doc, .DeleteNote { id: "n-fail" }, paths, false, mut cmds)
+        assert s.status_msg == "Error eliminando la nota en SQLite"
+        assert s.status_error
+        assert s.notes.len() == 1u64
+    }
+}
+
+test "manga CBZ desktop smoke: normalized title, RTL spread note and region remap" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg/hoofy-reader"
+            data_dir: "/data/hoofy-reader"
+            cache_dir: "/cache/hoofy-reader"
+            themes_dir: "/cfg/hoofy-reader/themes"
+            exports_dir: "/data/hoofy-reader/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        let p1 = make_test_solid_png(16u32, 24u32, 240u8, 40u8, 30u8)?
+        let p2 = make_test_solid_png(16u32, 24u32, 30u8, 200u8, 60u8)?
+        let p3 = make_test_solid_png(16u32, 24u32, 40u8, 90u8, 230u8)?
+        let p4 = make_test_solid_png(16u32, 24u32, 200u8, 200u8, 40u8)?
+        let z = zip.Archive.new()
+        z.put("vol1/p1.png", p1.view_of(), .Stored)?
+        z.put("vol1/p2.png", p2.view_of(), .Stored)?
+        z.put("vol1/p3.png", p3.view_of(), .Stored)?
+        z.put("vol1/p4.png", p4.view_of(), .Stored)?
+        let wire = zip.Archive.to_bytes(z)
+        std.sys.Fs.make_dir_all("/manga")?
+        std.sys.Fs.write("/manga/Ubunchu_01_-_Espanol.cbz", wire)?
+
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        defer doc.close()
+        open_path_into_app(mut s, mut doc, "/manga/Ubunchu_01_-_Espanol.cbz", paths.cache_dir, 6300i64)
+        if s.active_book is .Some(book) {
+            assert book.format == .Manga
+            assert book.title == "Ubunchu 01 Espanol"
+        } else {
+            assert false
+        }
+        assert s.total_pages == 4u32
+
+        let cmds = ui.Cmds.new<AppMsg>()
+        handle_msg(mut s, mut doc, .SetLayoutMode { mode: .Spread }, paths, false, mut cmds)
+        if s.direction == .Ltr {
+            handle_msg(mut s, mut doc, .ToggleDirection, paths, false, mut cmds)
+        }
+        assert s.direction == .Rtl
+        s.current_page = 2u32
+        let pair = hoofy.doc.compute_spread_pair(s.current_page, s.total_pages, .Spread, s.direction, true)
+        let lp = pair.left ?? 0u32
+        let rp = pair.right ?? 0u32
+        assert lp == 2u32
+        assert rp == 1u32
+        s.manga_left_page = lp
+        s.manga_right_page = rp
+        s.manga_right_valid = pair.right.is_some()
+
+        // Page note attaches to the current spread page; badge counter sees it.
+        handle_msg(mut s, mut doc, .StartPageNote, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SetNoteDraft { value: "Nota de la página izquierda" }, paths, false, mut cmds)
+        handle_msg(mut s, mut doc, .SaveSideNote, paths, false, mut cmds)
+        assert note_count_for_page(s, lp) == 1u64
+        assert note_count_for_page(s, rp) == 0u64
+
+        // Left-page region remaps through the active Panel Zoom crop.
+        s.manga_left_panel = .Some(hoofy.core.NormRect { x: 0.25, y: 0.0, w: 0.5, h: 1.0 })
+        handle_msg(mut s, mut doc, .PinVisualRegion { x0: 0.5, y0: 0.2, x1: 0.75, y1: 0.4, page_index: lp }, paths, false, mut cmds)
+        if s.pending_anchor.clone() is .Some(anc) {
+            assert anc.page_index() == lp
+            match anc {
+                .Region { rect, .. } => {
+                    // 0.5..0.75 of the 0.5-wide panel crop maps to 0.5..0.625 in full-page coords.
+                    assert std.f32.abs(rect.x - 0.5) < 0.01
+                    assert std.f32.abs(rect.y - 0.2) < 0.01
+                    assert std.f32.abs(rect.w - 0.125) < 0.01
+                    assert std.f32.abs(rect.h - 0.2) < 0.01
+                }
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+        handle_msg(mut s, mut doc, .DismissSelection, paths, false, mut cmds)
+
+        // Right-page region must NOT be remapped by the left panel crop.
+        handle_msg(mut s, mut doc, .PinVisualRegion { x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.4, page_index: rp }, paths, false, mut cmds)
+        if s.pending_anchor.clone() is .Some(anc) {
+            assert anc.page_index() == rp
+            match anc {
+                .Region { rect, .. } => {
+                    assert std.f32.abs(rect.x - 0.1) < 0.01
+                    assert std.f32.abs(rect.y - 0.2) < 0.01
+                    assert std.f32.abs(rect.w - 0.2) < 0.01
+                    assert std.f32.abs(rect.h - 0.2) < 0.01
+                }
+                _ => assert false
+            }
+        } else {
+            assert false
+        }
+        handle_msg(mut s, mut doc, .DismissSelection, paths, false, mut cmds)
+
+        // Headless desktop render of the Manga spread with page notes and highlights layer.
+        let scene = ui.Scene.open<AppMsg>(256, 1280.0, 820.0)
+        let sh = ui.FakeShell {}
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
     }
 }

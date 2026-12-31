@@ -501,14 +501,16 @@ priv fn draw_settings_appearance(s: AppState, t: hoofy.theme.AtelierTheme, mut v
                 v.button_styled("tf_dk", "Oscuros (6)", fd, .SetThemeFilter { filter: .Dark })
                 v.button_styled("tf_cu", "Mis temas (${s.user_themes.len()})", fc, .SetThemeFilter { filter: .Custom })
             }
-            v.row("om_acts", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
-                let om_lbl = match s.omarchy {
-                    .Some(snap) => "Omarchy (${snap.theme_name})"
-                    .None => "Omarchy Sync"
+            if hoofy.platform.is_linux() || s.omarchy.is_some() {
+                v.row("om_acts", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                    let om_lbl = match s.omarchy {
+                        .Some(snap) => "Omarchy (${snap.theme_name})"
+                        .None => "Omarchy Sync"
+                    }
+                    let om_st = make_btn_style_s(mut v, s, t.clone(), s.selected_theme_id == "omarchy")
+                    v.button_styled("om_sel", om_lbl, om_st, .SelectTheme { id: "omarchy" })
+                    v.button_styled("om_ref", "↻", plain_btn, .SyncOmarchyNow)
                 }
-                let om_st = make_btn_style_s(mut v, s, t.clone(), s.selected_theme_id == "omarchy")
-                v.button_styled("om_sel", om_lbl, om_st, .SelectTheme { id: "omarchy" })
-                v.button_styled("om_ref", "↻", plain_btn, .SyncOmarchyNow)
             }
         }
 
@@ -1141,7 +1143,7 @@ priv fn draw_settings_sync(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
             v.text("so_d", "Sincronización bidireccional en Markdown con callouts y deep-links hoofy://.", desc_st)
             v.field(
                 "st_ob_in",
-                "/home/usuario/ObsidianVault",
+                hoofy.platform.example_vault_path(),
                 s.obsidian_vault_dir,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
             ) { move val => AppMsg.SetObsidianVaultInput { value: move val } }
@@ -1157,7 +1159,7 @@ priv fn draw_settings_sync(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
             v.text("sl_d", "Journal determinista JSONL mergeable (LWW) sin nube propietaria.", desc_st)
             v.field(
                 "st_ls_in",
-                "/home/usuario/Sync/hoofy-reader",
+                hoofy.platform.example_sync_path(),
                 s.local_sync_dir,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
             ) { move val => AppMsg.SetLocalSyncDirInput { value: move val } }

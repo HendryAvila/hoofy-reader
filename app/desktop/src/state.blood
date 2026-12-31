@@ -32,6 +32,10 @@ pub enum ModalKind {
     Stats,
     Review,
     SyncSettings,
+    BookShelves,
+    ShelfManager,
+    ShelfAddBooks,
+    EditBookMeta,
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -242,6 +246,13 @@ pub enum AppMsg {
     ResetThemeEditor,
     DeleteCustomTheme { id: str },
 
+    // Background transparency & frosted blur
+    SetBgOpacity { value: f32 },
+    SetSheetOpacity { value: f32 },
+    ToggleBgBlur,
+    SetBgBlurStrength { value: f32 },
+    ApplyGlassPreset { bg_opacity: f32, sheet_opacity: f32, blur: bool, strength: f32 },
+
     // Highlighting & anchored notes
     SelectReflowBlock { spine_index: u32, block_index: u32, quote: str },
     DragSelectReflow {
@@ -260,9 +271,10 @@ pub enum AppMsg {
     },
     ExpandSelectionToParagraph,
     SelectPdfQuad { quad_index: u32 },
-    PinVisualRegion { x: f32, y: f32, slot: u8 },
+    PinVisualRegion { x0: f32, y0: f32, x1: f32, y1: f32, page_index: u32 },
     ApplyHighlight { color: hoofy.core.HighlightColor, attach_note: bool },
     RemovePendingHighlight,
+    StartPageNote,
     StartSideNote { color: Option<hoofy.core.HighlightColor> },
     CancelSideNote,
     SaveSideNote,
@@ -289,6 +301,7 @@ pub enum AppMsg {
     OpenCommandPalette,
     SetCmdQuery { query: str },
     CloseModal,
+    DismissStatus,
     Quit,
 
     // F1: In-book Search & Global FTS5 Search
@@ -314,12 +327,48 @@ pub enum AppMsg {
 
     // F5: Library Shelves, Status & Series Grouping
     SetLibStatusFilter { status: Option<hoofy.storage.ReadingStatus> },
-    SetLibShelfFilter { shelf: Option<str> },
     ToggleGroupSeries,
     CycleBookStatus { book_id: str },
     SetNewShelfInput { value: str },
     CreateShelfSubmit,
-    AssignBookShelf { book_id: str, shelf_name: str },
+    ToggleLibShowAll,
+    ToggleActiveShelf { shelf_id: str },
+    CloseActiveShelf,
+    OpenBookShelves { book_id: str },
+    OpenShelfManager,
+    ToggleBookShelf { book_id: str, shelf_id: str },
+    OpenShelfAddBooks { shelf_id: str },
+    SetShelfAddQuery { value: str },
+    AddBookToShelf { book_id: str, shelf_id: str },
+    RemoveBookFromShelf { book_id: str, shelf_id: str },
+    BeginBookDrag { book_id: str },
+    SetDragPointer { y: f32, vp_h: f32 },
+    DragAutoScrollTick,
+    DropBookOnShelf { book_id: str, shelf_id: str },
+    EndBookDrag,
+    StartRenameShelf { id: str },
+    SetRenameShelfInput { value: str },
+    RenameShelfSubmit,
+    RequestDeleteShelf { id: str },
+    ConfirmDeleteShelf { id: str },
+    CancelShelfEdit,
+    MoveShelf { id: str, delta: i32 },
+    CycleShelfColor { id: str },
+    UndoShelfDelete,
+
+    // Book metadata editing
+    OpenEditBook { book_id: str },
+    SetEditBookTitle { value: str },
+    SetEditBookAuthor { value: str },
+    SetEditBookSeries { value: str },
+    SetEditBookSeriesIndex { value: str },
+    SaveBookMetadata,
+    CycleEditBookStatus,
+
+    // Drag preview for visual region annotations (live selection rectangle)
+    SetDragPreview { x0: f32, y0: f32, x1: f32, y1: f32, page_index: u32 },
+    ClearDragPreview,
+    Noop,
 
     // F6: PDF Auto-Margin Crop, Responsive Fit & Continuous Scroll
     TogglePdfAutoCrop,
@@ -390,7 +439,13 @@ pub struct AppState {
     pub theme: hoofy.theme.AtelierTheme = hoofy.theme.atelier_paper()
     pub omarchy: Option<hoofy.theme.OmarchySnapshot> = .None
     pub user_themes: Vec<hoofy.theme.AtelierTheme> = []
-    pub manga_auto_dark: bool = true
+    pub manga_auto_dark: bool = false
+
+    // Background transparency & frosted glass blur (Wayland/Hyprland + in-app GPU QUAD_FROST)
+    pub bg_opacity: f32 = 1.0
+    pub sheet_opacity: f32 = 1.0
+    pub bg_blur: bool = false
+    pub bg_blur_strength: f32 = 0.75
 
     // Dynamic App UI / Reading / Mono Fonts
     pub app_ui_font: str = ""
@@ -418,12 +473,37 @@ pub struct AppState {
     pub covers_dirty: bool = true
     pub lib_filter: Option<hoofy.core.Format> = .None
     pub lib_search: str = ""
+    pub lib_show_all: bool = false
     pub lib_status_filter: Option<hoofy.storage.ReadingStatus> = .None
-    pub lib_shelf_filter: Option<str> = .None
     pub lib_group_series: bool = false
     pub book_metas: Map<str, hoofy.storage.BookLibraryMeta> = Map.new<str, hoofy.storage.BookLibraryMeta>()
     pub shelves: Vec<hoofy.storage.Shelf> = []
+    pub book_shelves: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    pub shelf_indices: Map<str, Vec<u64>> = Map.new<str, Vec<u64>>()
+    pub loose_book_indices: Vec<u64> = []
+    pub active_shelf_id: Option<str> = .None
     pub new_shelf_input: str = ""
+    pub shelf_picker_book_id: str = ""
+    pub shelf_add_shelf_id: str = ""
+    pub shelf_add_query: str = ""
+    pub drag_book_id: str = ""
+    pub drag_pointer_y: f32 = -1.0
+    pub drag_viewport_h: f32 = 0.0
+    pub drag_autoscroll_dy: f32 = 0.0
+    pub renaming_shelf_id: Option<str> = .None
+    pub rename_shelf_input: str = ""
+    pub deleting_shelf_id: Option<str> = .None
+    pub shelf_notice: str = ""
+    pub shelf_undo: Option<hoofy.storage.ShelfDeletion> = .None
+    pub edit_book_id: str = ""
+    pub edit_book_title: str = ""
+    pub edit_book_author: str = ""
+    pub edit_book_series: str = ""
+    pub edit_book_series_index: str = ""
+    pub edit_book_status: hoofy.storage.ReadingStatus = .Reading
+    pub edit_book_notice: str = ""
+    pub drag_preview: Option<hoofy.core.NormRect> = .None
+    pub drag_preview_page: u32 = 0u32
 
     // Active book
     pub active_book: Option<hoofy.core.Book> = .None
@@ -480,6 +560,9 @@ pub struct AppState {
     pub path_input: str = ""
     pub cmd_query: str = ""
     pub status_msg: str = "Listo · 01 Atelier Editorial"
+    pub status_visible: bool = false
+    pub status_error: bool = false
+    pub status_shown: str = ""
 
     // F1: In-book & Global FTS5 Search
     pub book_search_open: bool = false
@@ -519,6 +602,12 @@ pub struct AppState {
     pub scroll_gen: u64 = 0u64
     pub pdf_tex_cache: Map<u32, PdfTexSlot> = Map.new<u32, PdfTexSlot>()
     pub pdf_tex_order: Vec<u32> = []
+    // Manga page mapping (for RTL/LTR spread, hotlink tracking and panel-zoom note crops)
+    pub manga_left_page: u32 = 0u32
+    pub manga_right_page: u32 = 0u32
+    pub manga_right_valid: bool = false
+    pub manga_left_panel: Option<hoofy.core.NormRect> = .None
+    pub last_rendered_right: Option<hoofy.doc.RenderedPage> = .None
     pub pdf_quad_cache: Map<u32, Vec<hoofy.doc.TextQuad>> = Map.new<u32, Vec<hoofy.doc.TextQuad>>()
     pub pdf_page_aspects: Map<u32, f32> = Map.new<u32, f32>()
     pub pdf_default_aspect: f32 = 1.414
@@ -570,6 +659,144 @@ pub struct AppState {
     pub review_idx: u64 = 0u64
     pub review_revealed: bool = false
     pub total_review_cards: u64 = 0u64
+}
+
+/// True when `book_id` belongs to the shelf `shelf_id`.
+pub fn book_in_shelf(s: AppState, book_id: str, shelf_id: str) -> bool {
+    match s.book_shelves.lookup(book_id) {
+        .Some(ids) => ids.contains(shelf_id)
+        .None => false
+    }
+}
+
+/// True when `book_id` is grouped in at least one shelf (i.e. not a loose book).
+pub fn book_in_any_shelf(s: AppState, book_id: str) -> bool {
+    match s.book_shelves.lookup(book_id) {
+        .Some(ids) => !ids.is_empty()
+        .None => false
+    }
+}
+
+/// Number of books currently grouped in the shelf `shelf_id`.
+pub fn shelf_book_count(s: AppState, shelf_id: str) -> u64 {
+    let n: u64 = 0u64
+    for b in s.books {
+        if book_in_shelf(s, b.id, shelf_id) { n += 1u64 }
+    }
+    n
+}
+
+/// Current display name of a shelf, if it still exists.
+pub fn shelf_name_for_id(s: AppState, shelf_id: str) -> Option<str> {
+    for i in 0..s.shelves.len() {
+        if s.shelves[i].id == shelf_id {
+            return .Some(s.shelves[i].name.clone())
+        }
+    }
+    .None
+}
+
+/// Case-insensitive duplicate-name check (optionally ignoring one shelf id, e.g. while renaming).
+pub fn shelf_name_taken(s: AppState, name: str, ignore_id: str) -> bool {
+    let lower = hoofy.core.to_ascii_lower(name.trim())
+    for i in 0..s.shelves.len() {
+        let sh = s.shelves[i]
+        if sh.id != ignore_id && hoofy.core.to_ascii_lower(sh.name) == lower {
+            return true
+        }
+    }
+    false
+}
+
+/// Display names of every shelf containing `book_id`, joined with ` · `.
+pub fn book_shelf_names(s: AppState, book_id: str) -> str {
+    let out = ""
+    for i in 0..s.shelves.len() {
+        let sh = s.shelves[i]
+        if book_in_shelf(s, book_id, sh.id) {
+            out = if out.is_empty() { sh.name.clone() } else { "${out} · ${sh.name}" }
+        }
+    }
+    out
+}
+
+/// Color palette cycled by the shelf color button (empty means default theme accent).
+pub fn shelf_color_cycle(current: str) -> str {
+    let palette: Vec<str> = ["#b84a27", "#b8872c", "#6f7d3b", "#3f7a56", "#3e6b8a", "#585a8f", "#7d4a73", ""]
+    let cur = hoofy.core.to_ascii_lower(current.trim())
+    for i in 0..palette.len() {
+        if palette[i] == cur {
+            return palette[(i + 1u64) % palette.len()].clone()
+        }
+    }
+    palette[0].clone()
+}
+
+/// Human-readable name for a shelf color hex value.
+pub fn shelf_color_label(hex: str) -> str {
+    match hoofy.core.to_ascii_lower(hex.trim()) {
+        "#b84a27" => "Terracota"
+        "#b8872c" => "Ocre"
+        "#6f7d3b" => "Oliva"
+        "#3f7a56" => "Verde"
+        "#3e6b8a" => "Azul"
+        "#585a8f" => "Índigo"
+        "#7d4a73" => "Ciruela"
+        _ => "Sin color"
+    }
+}
+
+/// Glyph used as a shelf identity marker: colored dot when a color is set, shelf icon otherwise.
+pub fn shelf_glyph(sh: hoofy.storage.Shelf) -> str {
+    if sh.color.trim().is_empty() { "▤" } else { "●" }
+}
+
+/// Number of notes anchored to a given page (used for per-page note badges).
+pub fn note_count_for_page(s: AppState, page_index: u32) -> u64 {
+    let n: u64 = 0u64
+    for note in s.notes {
+        if note.anchor.page_index() == page_index {
+            n += 1u64
+        }
+    }
+    n
+}
+
+/// True when `b` passes the library's format/status/text filters and current membership scope.
+/// `lib_show_all` (Ámbito: Todos) bypasses the loose/open-shelf membership restriction.
+pub fn library_book_matches(s: AppState, b: hoofy.core.Book, active_shelf_id: str, q_lower: str) -> bool {
+    if s.lib_filter is .Some(ff) {
+        if b.format != ff { return false }
+    }
+    let meta = match s.book_metas.lookup(b.id) {
+        .Some(m) => m
+        .None => hoofy.storage.BookLibraryMeta { book_id: b.id.clone() }
+    }
+    if s.lib_status_filter is .Some(sf) {
+        if meta.status != sf { return false }
+    }
+    if !s.lib_show_all {
+        if active_shelf_id.is_empty() {
+            if book_in_any_shelf(s, b.id) { return false }
+        } else if !book_in_shelf(s, b.id, active_shelf_id) {
+            return false
+        }
+    }
+    if !q_lower.is_empty() {
+        let hay = hoofy.core.to_ascii_lower("${b.title} ${b.author}")
+        if !hay.contains(q_lower) { return false }
+    }
+    true
+}
+
+/// Title of a library book by id (`""` when missing).
+pub fn book_title_for_id(s: AppState, book_id: str) -> str {
+    for i in 0..s.books.len() {
+        if s.books[i].id == book_id {
+            return s.books[i].title.clone()
+        }
+    }
+    ""
 }
 
 /// Human-readable location string for a specific reflow chapter index.
@@ -669,6 +896,67 @@ pub fn ui_face_semibold(s: AppState) -> u8 {
 
 pub fn ui_face_mono(s: AppState) -> u8 {
     if !s.app_mono_font.trim().is_empty() && s.mono_font_loaded { FACE_UI_MONO } else { ui.FACE_MONO }
+}
+
+/// True whenever behind-window alpha compositing should be active on Wayland/X11/macOS.
+pub fn is_glass_active(s: AppState) -> bool {
+    s.bg_opacity < 0.995 || s.bg_blur
+}
+
+/// Primary window canvas alpha (`0.40..1.00`).
+pub fn effective_bg_alpha(s: AppState) -> f32 {
+    std.num.clamp<f32>(s.bg_opacity, 0.40, 1.0)
+}
+
+/// Residual alpha for elevated sidebars sitting over the translucent root canvas (avoids double-darkening).
+pub fn effective_panel_alpha(s: AppState) -> f32 {
+    let bg_a = effective_bg_alpha(s)
+    if bg_a >= 0.995 { return 1.0 }
+    let target = std.num.min<f32>(0.96, bg_a + 0.08)
+    std.num.clamp<f32>((target - bg_a) / std.num.max<f32>(0.05, 1.0 - bg_a), 0.16, 0.90)
+}
+
+/// Residual alpha for reading sheets so the user's `sheet_opacity` slider controls exact perceived opacity.
+pub fn effective_sheet_alpha(s: AppState) -> f32 {
+    let sh_a = std.num.clamp<f32>(s.sheet_opacity, 0.50, 1.0)
+    if sh_a >= 0.995 { return 1.0 }
+    let bg_a = effective_bg_alpha(s)
+    if bg_a >= 0.995 { return sh_a }
+    std.num.clamp<f32>((sh_a - bg_a) / std.num.max<f32>(0.05, 1.0 - bg_a), 0.18, 0.96)
+}
+
+/// Modal card surface alpha (slightly frosted when blur is enabled so blurred book/desktop peeks cleanly).
+pub fn effective_modal_alpha(s: AppState) -> f32 {
+    if s.bg_blur {
+        std.num.clamp<f32>(std.num.min<f32>(0.88, s.bg_opacity + 0.05), 0.66, 0.88)
+    } else if s.bg_opacity < 0.995 {
+        std.num.clamp<f32>(s.bg_opacity + 0.08, 0.72, 0.96)
+    } else {
+        1.0
+    }
+}
+
+/// In-app GPU `QUAD_FROST` strength (`0.0` when blur is off, `0.15..1.0` when blur is on).
+pub fn effective_modal_frost(s: AppState) -> f32 {
+    if s.bg_blur { std.num.clamp<f32>(s.bg_blur_strength, 0.15, 1.0) } else { 0.0 }
+}
+
+/// Parse an ASCII decimal percentage safely for SQLite app_prefs.
+pub fn parse_pct_pref(raw: str, lo: u32, hi: u32, fallback: u32) -> u32 {
+    let clean = raw.trim()
+    if clean.is_empty() { return fallback }
+    let acc: u32 = 0u32
+    let digits: u32 = 0u32
+    for i in 0..clean.len() {
+        let b = clean.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            acc = acc * 10u32 + (b - 48u8).to_u32()
+            digits += 1u32
+            if digits > 4u32 { break }
+        }
+    }
+    if digits == 0u32 { return fallback }
+    std.num.clamp<u32>(acc, lo, hi)
 }
 
 /// Rebuild the live export preview text for the active book.
