@@ -1,19 +1,35 @@
 /// Desktop runtime pipeline: GPU texture sync, Omarchy watcher, fonts/glass, window loop and entry.
 namespace hoofy.desktop
-/// Ensure every book in the Library has its real cover thumbnail cached & uploaded to GPU.
+/// Ensure every book in the Library has its cover thumbnail uploaded progressively (3 per draw tick).
 priv fn sync_library_covers(
     mut s: AppState,
     cache_dir: str,
     mut sh: ui.Window,
+    mut scene: ui.Scene<AppMsg>,
 ) needs { ui.WindowHost, std.sys.Fs, hoofy.doc.pdf.PdfiumC } {
     if !s.covers_dirty { return }
-    s.covers_dirty = false
+    let processed: u64 = 0u64
     for b in s.books.clone() {
         if s.cover_images.contains(b.id) { continue }
+        if processed >= 3u64 { break }
         let img = ensure_book_cover_image(b.clone(), cache_dir)
         let id = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
         s.cover_images.insert(b.id.clone(), id)
         s.cover_sizes.insert(b.id.clone(), (img.w.to_f32(), img.h.to_f32()))
+        processed += 1u64
+    }
+    let all_done = true
+    for b in s.books {
+        if !s.cover_images.contains(b.id) {
+            all_done = false
+            break
+        }
+    }
+    if all_done {
+        s.covers_dirty = false
+    } else {
+        s.covers_dirty = true
+        scene.invalidate()
     }
 }
 
@@ -74,12 +90,80 @@ priv fn sync_pdf_scroll_position(
     }
 }
 
+/// Render one PDF page into the GPU texture cache and update aspect/quads metadata.
+priv fn render_pdf_page_now(
+    mut s: AppState,
+    doc: hoofy.doc.pdf.PdfDoc,
+    p: u32,
+    target_width: u32,
+    win_lo: u32,
+    win_hi: u32,
+    mut sh: ui.Window,
+) -> bool needs { ui.WindowHost, hoofy.doc.pdf.PdfiumC } {
+    if s.pdf_tex_cache.contains(p) { return false }
+    let rendered: Option<hoofy.doc.RenderedPage> = try {
+        .Some(doc.render_page(p, target_width, s.typography.pdf_dark_ink)?)
+    } catch { _ => .None }
+    if rendered is .Some(raw_pg) {
+        let pg = if s.pdf_auto_crop {
+            hoofy.doc.pdf.crop_rgba_page(raw_pg, 16u32)
+        } else {
+            move raw_pg
+        }
+        let asp = pg.height.to_f32() / std.num.max<f32>(1.0, pg.width.to_f32())
+        s.pdf_page_aspects.insert(p, asp)
+        if (p > 0u32 && asp >= 1.0) || (p == 0u32 && doc.pages == 1u32) {
+            s.pdf_default_aspect = asp
+        }
+        let iid = sh.upload_image(pg.rgba.view_of(), pg.width.to_u64(), pg.height.to_u64())
+        s.pdf_tex_cache.insert(p, PdfTexSlot { img: iid, width: pg.width, height: pg.height })
+        s.pdf_tex_order.push(p)
+        s.pdf_quad_cache.insert(p, pg.text_quads.clone())
+
+        if p == s.current_page {
+            s.last_rendered_page = .Some(clone_rendered_page(pg))
+            s.page_text_quads = pg.text_quads.clone()
+        }
+
+        while s.pdf_tex_order.len() > 10u64 {
+            let evict_idx: Option<u64> = .None
+            for oi in 0..s.pdf_tex_order.len() {
+                let cand = s.pdf_tex_order[oi]
+                if cand < win_lo || cand >= win_hi {
+                    evict_idx = .Some(oi)
+                    break
+                }
+            }
+            if evict_idx is .Some(ei) {
+                let ev_p = s.pdf_tex_order[ei]
+                let next_ord: Vec<u32> = []
+                for oi in 0..s.pdf_tex_order.len() {
+                    if oi != ei { next_ord.push(s.pdf_tex_order[oi]) }
+                }
+                s.pdf_tex_order = move next_ord
+                if s.pdf_tex_cache.remove(ev_p) is .Some(old_slot) {
+                    if !old_slot.img.is_none() { sh.release_image(old_slot.img) }
+                }
+            } else {
+                break
+            }
+        }
+        return true
+    }
+    false
+}
+
 /// Render and upload active PDF / Manga / EPUB-inline page textures to GPU whenever `s.render_dirty`.
 priv fn sync_gpu_pages(
     mut s: AppState,
     active_doc: ActiveDoc,
     mut sh: ui.Window,
 ) needs { ui.WindowHost, std.sys.Fs, hoofy.doc.pdf.PdfiumC } {
+    if std.f32.abs(s.zoom - s.last_pdf_render_zoom) >= 0.20 {
+        s.last_pdf_render_zoom = s.zoom
+        s.pdf_tex_invalidate = true
+        s.render_dirty = true
+    }
     if s.pdf_tex_invalidate {
         release_pdf_tex_cache(mut s, mut sh)
         s.pdf_tex_invalidate = false
@@ -106,7 +190,7 @@ priv fn sync_gpu_pages(
             for sp in start_ch..end_ch {
                 let ch = doc.chapters[sp]
                 for blk in ch.blocks {
-                    if uploaded >= 32u64 { break }
+                    if uploaded >= 256u64 { break }
                     if blk.kind != .Image { continue }
                     if s.chapter_images.contains(blk.text) { continue }
                     if doc.read_asset(blk.text) is .Some(raw) {
@@ -121,65 +205,33 @@ priv fn sync_gpu_pages(
             }
         }
         .Pdf { doc } => {
-            // Lazy sliding window: pre-render [current-1 .. current+2] at crisp 1440px width for fluid wheel scrolling!
+            let target_w = std.num.clamp<f32>(std.f32.round(1440.0 * s.zoom), 1024.0, 3200.0).to_u32()
             let win_lo = if s.current_page > s.pdf_stream_start { s.current_page - 1u32 } else { s.pdf_stream_start }
             let win_hi = std.num.min<u32>(doc.pages, s.current_page + 3u32)
 
+            if !s.pdf_tex_cache.contains(s.current_page) {
+                let _ = render_pdf_page_now(mut s, doc, s.current_page, target_w, win_lo, win_hi, mut sh)
+            }
+            let rendered_neighbor = false
+            for p in win_lo..win_hi {
+                if rendered_neighbor { break }
+                if p == s.current_page { continue }
+                if s.pdf_tex_cache.contains(p) { continue }
+                let _ = render_pdf_page_now(mut s, doc, p, target_w, win_lo, win_hi, mut sh)
+                rendered_neighbor = true
+            }
+            let all_cached = true
             for p in win_lo..win_hi {
                 if !s.pdf_tex_cache.contains(p) {
-                    let rendered: Option<hoofy.doc.RenderedPage> = try {
-                        .Some(doc.render_page(p, 1440u32, s.typography.pdf_dark_ink)?)
-                    } catch { _ => .None }
-                    if rendered is .Some(raw_pg) {
-                        let pg = if s.pdf_auto_crop {
-                            hoofy.doc.pdf.crop_rgba_page(raw_pg, 16u32)
-                        } else {
-                            move raw_pg
-                        }
-                        let asp = pg.height.to_f32() / std.num.max<f32>(1.0, pg.width.to_f32())
-                        s.pdf_page_aspects.insert(p, asp)
-                        // Use portrait body pages (or page 1+) as the default height estimate for off-screen slots
-                        if (p > 0u32 && asp >= 1.0) || (p == 0u32 && doc.pages == 1u32) {
-                            s.pdf_default_aspect = asp
-                        }
-                        let iid = sh.upload_image(pg.rgba.view_of(), pg.width.to_u64(), pg.height.to_u64())
-                        s.pdf_tex_cache.insert(p, PdfTexSlot { img: iid, width: pg.width, height: pg.height })
-                        s.pdf_tex_order.push(p)
-                        s.pdf_quad_cache.insert(p, pg.text_quads.clone())
-
-                        if p == s.current_page {
-                            s.last_rendered_page = .Some(clone_rendered_page(pg))
-                            s.page_text_quads = pg.text_quads.clone()
-                        }
-
-                        // Evict oldest GPU texture outside the active window when >10 pages are cached
-                        while s.pdf_tex_order.len() > 10u64 {
-                            let evict_idx: Option<u64> = .None
-                            for oi in 0..s.pdf_tex_order.len() {
-                                let cand = s.pdf_tex_order[oi]
-                                if cand < win_lo || cand >= win_hi {
-                                    evict_idx = .Some(oi)
-                                    break
-                                }
-                            }
-                            if evict_idx is .Some(ei) {
-                                let ev_p = s.pdf_tex_order[ei]
-                                let next_ord: Vec<u32> = []
-                                for oi in 0..s.pdf_tex_order.len() {
-                                    if oi != ei { next_ord.push(s.pdf_tex_order[oi]) }
-                                }
-                                s.pdf_tex_order = move next_ord
-                                if s.pdf_tex_cache.remove(ev_p) is .Some(old_slot) {
-                                    if !old_slot.img.is_none() { sh.release_image(old_slot.img) }
-                                }
-                            } else {
-                                break
-                            }
-                        }
-                    }
+                    all_cached = false
+                    break
                 }
             }
+            if !all_cached {
+                s.render_dirty = true
+            }
 
+            s.pdf_page_links = doc.extract_links(s.current_page)
             if s.pdf_quad_cache.lookup(s.current_page) is .Some(qs) {
                 s.page_text_quads = qs.clone()
                 s.pdf_col_mode = hoofy.doc.pdf.detect_pdf_columns(qs.view_of())
@@ -510,10 +562,47 @@ priv fn glass_state_sig(s: AppState) -> u64 {
     (a << 16u64) | (f << 4u64) | (b << 1u64) | d
 }
 
+/// Write periodic single-instance heartbeat and drain incoming `hoofy://` / file inbox targets.
+priv fn service_instance_and_inbox(
+    mut state: AppState,
+    mut active_doc: ActiveDoc,
+    paths: hoofy.platform.AppPaths,
+    mut last_heartbeat: i64,
+    mut scene: ui.Scene<AppMsg>,
+) -> i64 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, sql.Db, hoofy.doc.pdf.PdfiumC } {
+    let now = now_secs()
+    if now - last_heartbeat >= 2i64 {
+        hoofy.platform.write_instance_heartbeat(paths.data_dir, now)
+        last_heartbeat = now
+    }
+    let targets = hoofy.platform.drain_inbox_targets(paths.data_dir)
+    if !targets.is_empty() {
+        for target in targets {
+            if target.starts_with("hoofy://") {
+                if !open_deeplink_into_app(mut state, mut active_doc, target.clone(), paths.cache_dir, now) {
+                    open_path_into_app(mut state, mut active_doc, ":builtin:welcome", paths.cache_dir, now)
+                }
+            } else {
+                open_path_into_app(mut state, mut active_doc, target.clone(), paths.cache_dir, now)
+            }
+        }
+        scene.invalidate()
+    }
+    last_heartbeat
+}
+
 pub fn run_desktop_session(
     paths: hoofy.platform.AppPaths,
 ) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, sql.Db, hoofy.doc.pdf.PdfiumC, ui.WindowHost } {
     let args = std.os.args()
+    let ts = now_secs()
+    if args.len() > 0u64 && !args[0u64].starts_with("-")
+        && hoofy.platform.is_another_instance_fresh(paths.data_dir, ts, 6i64) {
+        let _ = hoofy.platform.enqueue_inbox_target(paths.data_dir, args[0u64].clone())
+        return 0u8
+    }
+    hoofy.platform.write_instance_heartbeat(paths.data_dir, ts)
+    defer { hoofy.platform.clear_instance_heartbeat(paths.data_dir) }
 
     // Initialize state from SQLite + user TOML themes + Omarchy active theme (Linux only)
     let state = AppState {}
@@ -521,7 +610,6 @@ pub fn run_desktop_session(
     if hoofy.platform.is_linux() {
         state.omarchy = hoofy.theme.load_omarchy_snapshot()
     }
-    state.books = try { hoofy.storage.list_books()? } catch { _ => [] }
 
     if try { hoofy.storage.get_pref("theme")? } catch { _ => .None } is .Some(saved_th) {
         state.selected_theme_id = saved_th
@@ -565,6 +653,20 @@ pub fn run_desktop_session(
     if try { hoofy.storage.get_pref("bg_blur_pct")? } catch { _ => .None } is .Some(bf) {
         state.bg_blur_strength = parse_pct_pref(bf, 15u32, 100u32, 75u32).to_f32() / 100.0
     }
+    if try { hoofy.storage.get_pref("ui_lang")? } catch { _ => .None } is .Some(ul) {
+        state.ui_lang = hoofy.core.UiLang.from_str(ul)
+    }
+    if try { hoofy.storage.get_pref("book_sort")? } catch { _ => .None } is .Some(bs) {
+        state.book_sort = hoofy.storage.BookSortOrder.from_str(bs)
+    }
+    if try { hoofy.storage.get_pref("watch_folder_dir")? } catch { _ => .None } is .Some(wf) {
+        state.watch_folder_dir = wf
+    }
+    if try { hoofy.storage.get_pref("ankiconnect_url")? } catch { _ => .None } is .Some(au) {
+        if !au.trim().is_empty() { state.ankiconnect_url = au }
+    }
+    state.tts_engine = hoofy.platform.detect_tts_engine() ?? ""
+    refresh_library_books(mut state)
     state.system_fonts = hoofy.platform.discover_system_fonts()
     state.fonts_dirty = true
     refresh_effective_theme(mut state)
@@ -573,7 +675,6 @@ pub fn run_desktop_session(
     let active_doc = ActiveDoc.None
     defer active_doc.close()
 
-    let ts = now_secs()
     state.session_start_ts = ts
     if args.len() > 0u64 && !args[0u64].starts_with("-") {
         if args[0u64].starts_with("hoofy://") {
@@ -617,18 +718,20 @@ pub fn run_desktop_session(
 
     let scene = ui.Scene.new<AppMsg>(1280.0, 820.0)
     sync_app_fonts(mut state, mut sh, mut scene)
-    sync_library_covers(mut state, paths.cache_dir, mut sh)
+    sync_library_covers(mut state, paths.cache_dir, mut sh, mut scene)
     sync_gpu_pages(mut state, active_doc, mut sh)
     sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
 
     let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut scene, 16u64)
     let done = false
     defer { if !done { drv.abort(mut scene) } }
+    let last_heartbeat = ts
 
     loop {
         match move pump {
             .Done => break
             .Draw => {
+                last_heartbeat = service_instance_and_inbox(mut state, mut active_doc, paths, mut last_heartbeat, mut scene)
                 omarchy_watcher = poll_omarchy_watch(mut state, move omarchy_watcher, mut scene)
                 let cur_dark = effective_display_theme(state).is_dark
                 if cur_dark != win_is_dark {
@@ -644,7 +747,7 @@ pub fn run_desktop_session(
                 }
                 sync_app_fonts(mut state, mut sh, mut scene)
                 sync_pdf_scroll_position(mut state, scene, now_secs())
-                sync_library_covers(mut state, paths.cache_dir, mut sh)
+                sync_library_covers(mut state, paths.cache_dir, mut sh, mut scene)
                 sync_gpu_pages(mut state, active_doc, mut sh)
                 sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
                 draw_app(state, mut scene.draft)
@@ -653,6 +756,7 @@ pub fn run_desktop_session(
                 pump = move next_p
             }
             .On { msg } => {
+                last_heartbeat = service_instance_and_inbox(mut state, mut active_doc, paths, mut last_heartbeat, mut scene)
                 let sink = ui.dispatch_prepare(mut scene)
                 handle_msg(mut state, mut active_doc, move msg, paths, true, mut sink)
                 let cur_dark = effective_display_theme(state).is_dark
@@ -666,7 +770,7 @@ pub fn run_desktop_session(
                     let _ = sh.set_glass(build_window_glass_knobs(state))
                 }
                 sync_app_fonts(mut state, mut sh, mut scene)
-                sync_library_covers(mut state, paths.cache_dir, mut sh)
+                sync_library_covers(mut state, paths.cache_dir, mut sh, mut scene)
                 sync_gpu_pages(mut state, active_doc, mut sh)
                 sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
                 ui.dispatch_commit(mut scene, move sink)

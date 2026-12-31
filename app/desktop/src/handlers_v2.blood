@@ -416,20 +416,27 @@ pub fn auto_sync_obsidian_if_configured(s: AppState) needs { std.sys.Fs } {
     }
 }
 
-/// Recompute in-book search hits for the current query across reflow chapters or PDF quads.
-pub fn recompute_book_search(mut s: AppState) {
+/// Recompute in-book search hits for the current query across reflow chapters or the whole PDF.
+pub fn recompute_book_search(mut s: AppState, active_doc: ActiveDoc) needs { hoofy.doc.pdf.PdfiumC } {
     let q = s.book_search_query.trim()
     if q.is_empty() {
         s.book_search_hits = []
         s.book_search_idx = 0u64
         return
     }
-    if !s.chapters.is_empty() {
-        s.book_search_hits = hoofy.doc.search_reflow_chapters(s.chapters.view_of(), q, 120u64)
-    } else if !s.page_text_quads.is_empty() {
-        s.book_search_hits = hoofy.doc.search_text_quads(s.current_page, s.page_text_quads.view_of(), q)
-    } else {
-        s.book_search_hits = []
+    match active_doc {
+        .Pdf { doc } => {
+            s.book_search_hits = doc.search_text(q, 120u64)
+        }
+        _ => {
+            if !s.chapters.is_empty() {
+                s.book_search_hits = hoofy.doc.search_reflow_chapters(s.chapters.view_of(), q, 120u64)
+            } else if !s.page_text_quads.is_empty() {
+                s.book_search_hits = hoofy.doc.search_text_quads(s.current_page, s.page_text_quads.view_of(), q)
+            } else {
+                s.book_search_hits = []
+            }
+        }
     }
     s.book_search_idx = 0u64
 }
@@ -519,4 +526,545 @@ pub fn open_deeplink_into_app(
         return true
     }
     false
+}
+
+/// Reload the library book list in the configured sort order, progress map, and missing-file ids.
+pub fn refresh_library_books(mut s: AppState) needs { std.sys.Fs, sql.Db } {
+    s.books = try { hoofy.storage.list_books_sorted(s.book_sort)? } catch { _ => s.books.clone() }
+    s.book_progress_bp = try { hoofy.storage.list_all_progress_bp()? } catch { _ => Map.new<str, u16>() }
+    let missing = Set.new<str>()
+    for b in s.books {
+        if b.file_path.starts_with(":builtin:") { continue }
+        if !(std.sys.Fs.exists(b.file_path) ?? false) {
+            let _ = missing.insert(b.id.clone())
+        }
+    }
+    s.missing_book_ids = move missing
+}
+
+/// Change the library sort order, persist it, and refresh the library view data.
+pub fn apply_book_sort(mut s: AppState, order: hoofy.storage.BookSortOrder) needs { std.sys.Fs, sql.Db } {
+    s.book_sort = order
+    let _ = try { hoofy.storage.set_pref("book_sort", order.as_str())?; true } catch { _ => false }
+    refresh_library_books(mut s)
+    refresh_library_org(mut s)
+}
+
+/// Scan a folder recursively, adding any not-yet-known supported book files without opening the reader.
+pub fn import_folder_into_library(
+    mut s: AppState,
+    dir: str,
+    cache_dir: str,
+    now_s: i64,
+) -> u64 needs { std.sys.Fs, std.sys.Process, sql.Db, hoofy.doc.pdf.PdfiumC } {
+    let root = dir.trim()
+    if root.is_empty() { return 0u64 }
+    refresh_library_books(mut s)
+    let known_ids = Set.new<str>()
+    let known_paths = Set.new<str>()
+    for b in s.books {
+        let _ = known_ids.insert(b.id.clone())
+        let _ = known_paths.insert(b.file_path.clone())
+    }
+    let files = hoofy.platform.scan_books_in_folder(root.clone(), 3u8)
+    let added: u64 = 0u64
+    for path in files {
+        let fp = hoofy.platform.fingerprint_file_fast(path.clone())
+        if known_ids.contains(fp.clone()) || known_paths.contains(path.clone()) { continue }
+        let opened_opt: Option<(ActiveDoc, hoofy.core.Book, hoofy.doc.DocumentMeta)> = try {
+            let res = open_document_from_path(path.clone(), cache_dir.clone(), now_s)?
+            .Some(move res)
+        } catch { _ => .None }
+        if opened_opt is .Some((doc, book, _meta)) {
+            let owned_doc = doc
+            owned_doc.close()
+            let upserted = try { hoofy.storage.upsert_book(book.clone())?; true } catch { _ => false }
+            if upserted {
+                let _ = try { hoofy.storage.sync_book_search_index(book.id.clone())?; true } catch { _ => false }
+                let _ = known_ids.insert(book.id.clone())
+                let _ = known_paths.insert(path.clone())
+                added += 1u64
+            }
+        }
+    }
+    refresh_library_books(mut s)
+    refresh_library_metadata(mut s, now_s)
+    s.covers_dirty = true
+    added
+}
+
+/// Point a missing book at its relocated file while preserving all annotations and metadata.
+pub fn relocate_book_in_library(mut s: AppState, book_id: str, new_path: str, now_s: i64) -> bool needs { std.sys.Fs, sql.Db } {
+    let clean_path = new_path.trim().clone()
+    if book_id.trim().is_empty() || clean_path.is_empty() {
+        s.status_msg = "Ruta de archivo inválida para reubicar"
+        return false
+    }
+    let ok = try { hoofy.storage.relocate_book_path(book_id.clone(), clean_path.clone())?; true } catch { _ => false }
+    if !ok {
+        s.status_msg = "No se pudo actualizar la ruta del libro en SQLite"
+        return false
+    }
+    if s.active_book.clone() is .Some(ab) && ab.id == book_id {
+        let updated = hoofy.core.Book { file_path: clean_path.clone(), ..ab }
+        s.active_book = .Some(updated)
+    }
+    refresh_library_books(mut s)
+    refresh_library_metadata(mut s, now_s)
+    let _ = s.missing_book_ids.remove(book_id.clone())
+    s.status_msg = "Libro reubicado: ${clean_path}"
+    true
+}
+
+/// Stop any active read-aloud speech process and clear speaking state.
+pub fn stop_tts_if_speaking(mut s: AppState) needs { std.sys.Process } {
+    if s.tts_speaking {
+        hoofy.platform.stop_tts()
+        s.tts_speaking = false
+    }
+}
+
+/// Push the current page onto the Back navigation stack (capped at 50) and clear Forward history.
+pub fn push_nav_back(mut s: AppState) {
+    if s.nav_back_stack.len() >= 50u64 {
+        let trimmed: Vec<u32> = []
+        let len = s.nav_back_stack.len()
+        for i in 0..len {
+            if i >= len - 49u64 { trimmed.push(s.nav_back_stack[i]) }
+        }
+        s.nav_back_stack = move trimmed
+    }
+    s.nav_back_stack.push(s.current_page)
+    s.nav_forward_stack = []
+}
+
+/// Push a page onto the Forward navigation stack (capped at 50).
+pub fn push_nav_forward(mut s: AppState, page: u32) {
+    if s.nav_forward_stack.len() >= 50u64 {
+        let trimmed: Vec<u32> = []
+        let len = s.nav_forward_stack.len()
+        for i in 0..len {
+            if i >= len - 49u64 { trimmed.push(s.nav_forward_stack[i]) }
+        }
+        s.nav_forward_stack = move trimmed
+    }
+    s.nav_forward_stack.push(page)
+}
+
+/// Pin a normalized visual region on the active fixed-page book, saving a cropped snapshot when possible.
+pub fn pin_visual_region_impl(
+    mut s: AppState,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    page_index: u32,
+    cache_dir: str,
+    now_s: i64,
+) needs { std.sys.Fs } {
+    s.drag_preview = .None
+    let rx0 = std.num.min<f32>(x0, x1)
+    let rx1 = std.num.max<f32>(x0, x1)
+    let ry0 = std.num.min<f32>(y0, y1)
+    let ry1 = std.num.max<f32>(y0, y1)
+    let is_manga = match s.active_book { .Some(b) => b.format == .Manga, .None => false }
+    if is_manga && page_index == s.manga_left_page {
+        if s.manga_left_panel is .Some(pr) {
+            rx0 = pr.x + rx0 * pr.w
+            rx1 = pr.x + rx1 * pr.w
+            ry0 = pr.y + ry0 * pr.h
+            ry1 = pr.y + ry1 * pr.h
+        }
+    }
+    let rw = rx1 - rx0
+    let rh = ry1 - ry0
+    if rw >= 0.025 && rh >= 0.025 {
+        let rect = hoofy.core.NormRect { x: rx0, y: ry0, w: rw, h: rh }.clamped()
+        let loc = hoofy.core.format_page_location(page_index, s.total_pages)
+        s.pending_quote = .Some("[Región fijada en ${loc}]")
+        s.pending_full_block = .None
+        s.pending_anchor = .Some(hoofy.core.Anchor.Region { page: page_index, rect })
+        s.pending_loc = loc
+        s.dragging_sel = false
+        s.pending_snapshot_id = .None
+        s.pending_snapshot_path = .None
+        let snap_kind: u8 = if is_manga {
+            if page_index == s.manga_left_page && s.last_rendered_page.is_some() {
+                1u8
+            } else if s.manga_right_valid && page_index == s.manga_right_page && s.last_rendered_right.is_some() {
+                2u8
+            } else {
+                0u8
+            }
+        } else if page_index == s.current_page && s.last_rendered_page.is_some() {
+            1u8
+        } else {
+            0u8
+        }
+        if s.active_book.clone() is .Some(b) {
+            if snap_kind == 1u8 {
+                if s.last_rendered_page is .Some(pg) {
+                    let sid = next_id(mut s, "snap", now_s)
+                    let saved: Option<hoofy.doc.VisualSnapshot> = try {
+                        Option.Some(hoofy.doc.save_region_snapshot_png(cache_dir.clone(), sid.clone(), b.id, pg, rect, 420u32)?)
+                    } catch { _ => .None }
+                    if saved is .Some(vs) {
+                        s.pending_snapshot_id = .Some(vs.id)
+                        s.pending_snapshot_path = .Some(vs.png_path)
+                        s.snapshots_dirty = true
+                    }
+                }
+            } else if snap_kind == 2u8 {
+                if s.last_rendered_right is .Some(pg) {
+                    let sid = next_id(mut s, "snap", now_s)
+                    let saved: Option<hoofy.doc.VisualSnapshot> = try {
+                        Option.Some(hoofy.doc.save_region_snapshot_png(cache_dir.clone(), sid.clone(), b.id, pg, rect, 420u32)?)
+                    } catch { _ => .None }
+                    if saved is .Some(vs) {
+                        s.pending_snapshot_id = .Some(vs.id)
+                        s.pending_snapshot_path = .Some(vs.png_path)
+                        s.snapshots_dirty = true
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Best-effort bidirectional pull of Obsidian edits for the active book, including highlight promotion.
+/// Returns `(applied_count, had_error)` and never mutates status messages.
+pub fn pull_obsidian_edits_for_active(mut s: AppState, now_s: i64) -> (u64, bool) needs { std.sys.Fs, sql.Db } {
+    let vdir = s.obsidian_vault_dir.trim().clone()
+    if vdir.is_empty() { return (0u64, false) }
+    let book = match s.active_book.clone() {
+        .Some(b) => b
+        .None => return (0u64, false)
+    }
+    let edits = hoofy.export.pull_obsidian_edits_from_vault(vdir, book.clone())
+    if edits.is_empty() { return (0u64, false) }
+    let applied: u64 = 0u64
+    let had_error = false
+    for ed in edits {
+        let target_id = ed.note_id.clone()
+        let body = ed.body_md.trim().clone()
+        if ed.is_highlight {
+            if body.is_empty() { continue }
+            let hl_opt: Option<hoofy.core.Highlight> = .None
+            for h in s.highlights {
+                if h.id == target_id {
+                    hl_opt = .Some(h.clone())
+                    break
+                }
+            }
+            if hl_opt is .Some(hl) {
+                let linked_idx: Option<u64> = .None
+                for ni in 0..s.notes.len() {
+                    if s.notes[ni].highlight_id == .Some(target_id.clone()) {
+                        linked_idx = .Some(ni)
+                        break
+                    }
+                }
+                if linked_idx is .Some(ni) {
+                    let n = s.notes[ni].clone()
+                    if n.body_md.trim() != body {
+                        let base = n.clone()
+                        let merged_tags = hoofy.core.merge_note_tags(base.tags.view_of(), body.clone())
+                        let upd = hoofy.core.Note {
+                            body_md: body.clone()
+                            tags: move merged_tags
+                            updated_at: now_s
+                            ..base
+                        }
+                        let saved_ok = try { hoofy.storage.save_note(upd)?; true } catch { _ => false }
+                        if saved_ok {
+                            applied += 1u64
+                        } else {
+                            had_error = true
+                        }
+                    }
+                } else {
+                    let nid = next_id(mut s, "note", now_s)
+                    let base_tags: Vec<str> = ["#nota"]
+                    let merged_tags = hoofy.core.merge_note_tags(base_tags.view_of(), body.clone())
+                    let note = hoofy.core.Note {
+                        id: nid
+                        book_id: book.id.clone()
+                        highlight_id: .Some(target_id.clone())
+                        anchor: hl.anchor.clone()
+                        location_label: hl.location_label.clone()
+                        quote: .Some(hl.quote.clone())
+                        color: hl.color
+                        title: ""
+                        body_md: body.clone()
+                        tags: move merged_tags
+                        created_at: now_s
+                        updated_at: now_s
+                    }
+                    let saved_ok = try { hoofy.storage.save_note(note.clone())?; true } catch { _ => false }
+                    if saved_ok {
+                        s.notes.push(note)
+                        applied += 1u64
+                    } else {
+                        had_error = true
+                    }
+                }
+            }
+            continue
+        }
+        if body.is_empty() { continue }
+        for n in s.notes.clone() {
+            if n.id == target_id && n.body_md.trim() != body {
+                let base = n.clone()
+                let merged_tags = hoofy.core.merge_note_tags(base.tags.view_of(), body.clone())
+                let upd = hoofy.core.Note {
+                    body_md: body.clone()
+                    tags: move merged_tags
+                    updated_at: now_s
+                    ..base
+                }
+                let saved_ok = try { hoofy.storage.save_note(upd)?; true } catch { _ => false }
+                if saved_ok {
+                    applied += 1u64
+                } else {
+                    had_error = true
+                }
+                break
+            }
+        }
+    }
+    if applied > 0u64 {
+        s.notes = try { hoofy.storage.list_notes(book.id.clone())? } catch { _ => s.notes.clone() }
+        refresh_export_preview(mut s)
+        refresh_book_intelligence(mut s)
+        let _ = try { hoofy.storage.sync_book_search_index(book.id.clone())?; true } catch { _ => false }
+    }
+    (applied, had_error)
+}
+
+/// Per-book outcome of a local-first journal sync.
+pub struct LocalSyncBookResult {
+    pub notes_applied: u64 = 0u64
+    pub highlights_applied: u64 = 0u64
+    pub bookmarks_applied: u64 = 0u64
+    pub bytes_written: u64 = 0u64
+    pub state_changed: bool = false
+    pub ok: bool = true
+}
+
+/// Per-batch outcome of syncing all known books with the local-first sync directory.
+pub struct LocalSyncBatchResult {
+    pub books_synced: u64 = 0u64
+    pub notes_applied: u64 = 0u64
+    pub highlights_applied: u64 = 0u64
+    pub bookmarks_applied: u64 = 0u64
+    pub ok: bool = true
+}
+
+priv fn tombstone_timestamp_for(list: [(str, i64)], target: str) -> i64 {
+    for item in list {
+        if item.0 == target { return item.1 }
+    }
+    0i64
+}
+
+/// Merge one book's local annotations with its journal using LWW, save merged rows, and rewrite journal with tombstones.
+pub fn sync_book_local(
+    mut s: AppState,
+    book: hoofy.core.Book,
+    sdir: str,
+    now_s: i64,
+    is_active: bool,
+) -> LocalSyncBookResult needs { std.sys.Fs, sql.Db } {
+    let remote = hoofy.export.read_book_sync_journal(sdir, book.id.clone())
+    let local_notes: Vec<hoofy.core.Note> = if is_active {
+        s.notes.clone()
+    } else {
+        try { hoofy.storage.list_notes(book.id.clone())? } catch { _ => [] }
+    }
+    let local_hls: Vec<hoofy.core.Highlight> = if is_active {
+        s.highlights.clone()
+    } else {
+        try { hoofy.storage.list_highlights(book.id.clone())? } catch { _ => [] }
+    }
+    let local_bms: Vec<hoofy.core.Bookmark> = if is_active {
+        s.bookmarks.clone()
+    } else {
+        try { hoofy.storage.list_bookmarks(book.id.clone())? } catch { _ => [] }
+    }
+    let local_rs = try { hoofy.storage.load_reading_state(book.id.clone())? } catch { _ => .None }
+
+    let (merged_n, applied_n, _) = hoofy.export.merge_notes_lww(local_notes.view_of(), remote.view_of())
+    let (merged_h, applied_h, _) = hoofy.export.merge_highlights_lww(local_hls.view_of(), remote.view_of())
+    let (merged_bm, applied_bm, _) = hoofy.export.merge_bookmarks_lww(local_bms.view_of(), remote.view_of())
+    let (merged_rs, state_changed) = hoofy.export.merge_reading_state_lww(local_rs.clone(), remote.view_of())
+
+    let ok = true
+
+    let merged_n_ids = Set.new<str>()
+    for n in merged_n.clone() { let _ = merged_n_ids.insert(n.id.clone()) }
+    let merged_h_ids = Set.new<str>()
+    for h in merged_h.clone() { let _ = merged_h_ids.insert(h.id.clone()) }
+    let merged_bm_ids = Set.new<str>()
+    for bm in merged_bm.clone() { let _ = merged_bm_ids.insert(bm.id.clone()) }
+
+    for n in local_notes {
+        if !merged_n_ids.contains(n.id.clone()) {
+            let del_ok = try { hoofy.storage.delete_note(n.id.clone())?; true } catch { _ => false }
+            if !del_ok { ok = false }
+        }
+    }
+    for h in local_hls {
+        if !merged_h_ids.contains(h.id.clone()) {
+            let del_ok = try { hoofy.storage.delete_highlight(h.id.clone())?; true } catch { _ => false }
+            if !del_ok { ok = false }
+        }
+    }
+    for bm in local_bms {
+        if !merged_bm_ids.contains(bm.id.clone()) {
+            let del_ok = try { hoofy.storage.delete_bookmark(bm.id.clone())?; true } catch { _ => false }
+            if !del_ok { ok = false }
+        }
+    }
+    let prior_note_tombs = try { hoofy.storage.list_book_tombstones(book.id.clone(), "note")? } catch { _ => [] }
+    let prior_hl_tombs = try { hoofy.storage.list_book_tombstones(book.id.clone(), "highlight")? } catch { _ => [] }
+    for entry in remote {
+        if !entry.deleted { continue }
+        if entry.kind == "note" && !merged_n_ids.contains(entry.id.clone()) {
+            let prior_ts = tombstone_timestamp_for(prior_note_tombs.view_of(), entry.id.clone())
+            if prior_ts <= 0i64 || entry.updated_at > prior_ts {
+                let _ = try { hoofy.storage.record_tombstone("note", entry.id.clone(), book.id.clone(), entry.updated_at)?; true } catch { _ => false }
+            }
+        } else if entry.kind == "highlight" && !merged_h_ids.contains(entry.id.clone()) {
+            let prior_ts = tombstone_timestamp_for(prior_hl_tombs.view_of(), entry.id.clone())
+            if prior_ts <= 0i64 || entry.updated_at > prior_ts {
+                let _ = try { hoofy.storage.record_tombstone("highlight", entry.id.clone(), book.id.clone(), entry.updated_at)?; true } catch { _ => false }
+            }
+        }
+    }
+
+    let merged_n = merged_n
+    let merged_h = merged_h
+    let merged_bm = merged_bm
+    let merged_rs = merged_rs
+
+    for n in merged_n.clone() {
+        let saved = try { hoofy.storage.save_note(n)?; true } catch { _ => false }
+        if !saved { ok = false }
+    }
+    for h in merged_h.clone() {
+        let saved = try { hoofy.storage.save_highlight(h)?; true } catch { _ => false }
+        if !saved { ok = false }
+    }
+    for bm in merged_bm.clone() {
+        let saved = try { hoofy.storage.save_bookmark(bm)?; true } catch { _ => false }
+        if !saved { ok = false }
+    }
+    if merged_rs is .Some(rs) {
+        let saved = try { hoofy.storage.save_reading_state(rs.clone())?; true } catch { _ => false }
+        if !saved { ok = false }
+    } else if local_rs.is_some() {
+        let saved = try { sql"DELETE FROM reading_state WHERE book_id = ${book.id}".exec()?; true } catch { _ => false }
+        if !saved { ok = false }
+    }
+
+    if is_active {
+        s.notes = merged_n.clone()
+        s.highlights = merged_h.clone()
+        s.bookmarks = merged_bm.clone()
+        if state_changed && merged_rs is .Some(rs) {
+            if s.active_book.clone() is .Some(ab) && ab.id == book.id {
+                let p = rs.anchor.page_index()
+                s.current_page = if p < s.total_pages { p } else { 0u32 }
+                s.pdf_stream_start = s.current_page
+                s.scroll_gen += 1u64
+                s.zoom = std.num.clamp<f32>(rs.zoom, 0.5, 2.5)
+                s.layout_mode = rs.layout_mode
+                s.direction = rs.direction
+                s.render_dirty = true
+            }
+        }
+        refresh_export_preview(mut s)
+        refresh_book_intelligence(mut s)
+        let _ = try { hoofy.storage.sync_book_search_index(book.id.clone())?; true } catch { _ => false }
+    }
+
+    let del_notes = try { hoofy.storage.list_book_tombstones(book.id.clone(), "note")? } catch { _ => [] }
+    let del_hls = try { hoofy.storage.list_book_tombstones(book.id.clone(), "highlight")? } catch { _ => [] }
+    let bytes_written: u64 = 0u64
+    let wrote_ok = try {
+        bytes_written = hoofy.export.write_book_sync_journal_with_tombstones(
+            sdir,
+            book.clone(),
+            merged_h.view_of(),
+            merged_n.view_of(),
+            merged_bm.view_of(),
+            merged_rs.clone(),
+            del_notes,
+            del_hls,
+        )?
+        true
+    } catch { _ => false }
+    if !wrote_ok { ok = false }
+
+    LocalSyncBookResult {
+        notes_applied: applied_n
+        highlights_applied: applied_h
+        bookmarks_applied: applied_bm
+        bytes_written
+        state_changed
+        ok
+    }
+}
+
+/// Sync every book in SQLite plus any journals present in `sdir`, reporting aggregate counts.
+pub fn sync_all_local_books(mut s: AppState, sdir: str, now_s: i64) -> LocalSyncBatchResult needs { std.sys.Fs, sql.Db } {
+    let dir = sdir.trim()
+    if dir.is_empty() { return LocalSyncBatchResult { ok: false } }
+    let all_books = try { hoofy.storage.list_books_sorted(.Recent)? } catch { _ => s.books.clone() }
+    let ids: Vec<str> = []
+    let seen = Set.new<str>()
+    for b in all_books.clone() {
+        if seen.insert(b.id.clone()) { ids.push(b.id.clone()) }
+    }
+    for jid in hoofy.export.list_sync_journal_book_ids(dir.clone()) {
+        if seen.insert(jid.clone()) { ids.push(jid.clone()) }
+    }
+    let result = LocalSyncBatchResult {}
+    for id in ids {
+        let book_opt: Option<hoofy.core.Book> = .None
+        for b in all_books.clone() {
+            if b.id == id { book_opt = .Some(b.clone()); break }
+        }
+        if book_opt.is_none() {
+            book_opt = try { hoofy.storage.get_book(id.clone())? } catch { _ => .None }
+        }
+        if book_opt.is_none() {
+            let entries = hoofy.export.read_book_sync_journal(dir.clone(), id.clone())
+            for entry in entries {
+                if entry.kind == "book" && !entry.deleted {
+                    let decoded: Option<hoofy.core.Book> = try {
+                        .Some(std.json.decode<hoofy.core.Book>(entry.payload_json.clone())?)
+                    } catch { _ => .None }
+                    if decoded is .Some(b) {
+                        book_opt = .Some(b)
+                        break
+                    }
+                }
+            }
+        }
+        if book_opt is .Some(book) {
+            let is_active = match s.active_book.clone() {
+                .Some(ab) => ab.id == book.id
+                .None => false
+            }
+            let one = sync_book_local(mut s, book, dir.clone(), now_s, is_active)
+            result.books_synced += 1u64
+            result.notes_applied += one.notes_applied
+            result.highlights_applied += one.highlights_applied
+            result.bookmarks_applied += one.bookmarks_applied
+            if !one.ok { result.ok = false }
+        }
+    }
+    refresh_library_books(mut s)
+    result
 }

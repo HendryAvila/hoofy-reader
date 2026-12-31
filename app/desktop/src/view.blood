@@ -279,6 +279,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<AppMsg>) {
             .ShelfManager => draw_shelf_manager_modal(s, t.clone(), mut v)
             .ShelfAddBooks => draw_shelf_add_books_modal(s, t.clone(), mut v)
             .EditBookMeta => draw_edit_book_modal(s, t.clone(), mut v)
+            .GoToPage | .PdfPassword | .ConfirmDeleteBook => {}
             .None => {}
         }
 
