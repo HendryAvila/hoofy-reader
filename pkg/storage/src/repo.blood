@@ -1,6 +1,63 @@
 /// Repository operations for books, reading progress, highlights, notes, bookmarks, and prefs.
 namespace hoofy.storage
 
+/// Library sort orders persisted by the UI.
+@derive(Copy, Eq, Hash, Show)
+pub enum BookSortOrder {
+    Recent,
+    TitleAsc,
+    AuthorAsc,
+    AddedDesc,
+    ProgressDesc,
+}
+
+pub fn BookSortOrder.as_str(o: BookSortOrder) -> str {
+    match o {
+        .Recent => "recent"
+        .TitleAsc => "title_asc"
+        .AuthorAsc => "author_asc"
+        .AddedDesc => "added_desc"
+        .ProgressDesc => "progress_desc"
+    }
+}
+
+pub fn BookSortOrder.label(o: BookSortOrder) -> str {
+    match o {
+        .Recent => "Recientes"
+        .TitleAsc => "Título"
+        .AuthorAsc => "Autor"
+        .AddedDesc => "Añadidos"
+        .ProgressDesc => "Progreso"
+    }
+}
+
+pub fn BookSortOrder.from_str(s: str) -> BookSortOrder {
+    let lower = hoofy.core.to_ascii_lower(s.trim())
+    if lower == "title" || lower == "title_asc" || lower == "titleasc" || lower == "título" || lower == "titulo" {
+        return .TitleAsc
+    }
+    if lower == "author" || lower == "author_asc" || lower == "authorasc" || lower == "autor" {
+        return .AuthorAsc
+    }
+    if lower == "added" || lower == "added_desc" || lower == "addeddesc" || lower == "añadidos" || lower == "anadidos" {
+        return .AddedDesc
+    }
+    if lower == "progress" || lower == "progress_desc" || lower == "progressdesc" || lower == "progreso" {
+        return .ProgressDesc
+    }
+    .Recent
+}
+
+pub fn BookSortOrder.next(o: BookSortOrder) -> BookSortOrder {
+    match o {
+        .Recent => .TitleAsc
+        .TitleAsc => .AuthorAsc
+        .AuthorAsc => .AddedDesc
+        .AddedDesc => .ProgressDesc
+        .ProgressDesc => .Recent
+    }
+}
+
 @derive(sql.Row)
 priv struct BookRow {
     id: str
@@ -143,6 +200,48 @@ pub fn list_books() -> Vec<hoofy.core.Book> needs { sql.Db } fails { sql.Error }
     out
 }
 
+/// List books in the requested library sort order.
+pub fn list_books_sorted(order: BookSortOrder) -> Vec<hoofy.core.Book> needs { sql.Db } fails { sql.Error } {
+    let rows = match order {
+        .Recent => sql"""
+            SELECT id, file_path, title, author, format, total_units, cover_key, added_at, last_opened_at
+            FROM books
+            ORDER BY last_opened_at DESC, added_at DESC, id ASC
+        """.query_as<BookRow>()?
+        .TitleAsc => sql"""
+            SELECT id, file_path, title, author, format, total_units, cover_key, added_at, last_opened_at
+            FROM books
+            ORDER BY title COLLATE NOCASE ASC, author COLLATE NOCASE ASC, id ASC
+        """.query_as<BookRow>()?
+        .AuthorAsc => sql"""
+            SELECT id, file_path, title, author, format, total_units, cover_key, added_at, last_opened_at
+            FROM books
+            ORDER BY author COLLATE NOCASE ASC, title COLLATE NOCASE ASC, id ASC
+        """.query_as<BookRow>()?
+        .AddedDesc => sql"""
+            SELECT id, file_path, title, author, format, total_units, cover_key, added_at, last_opened_at
+            FROM books
+            ORDER BY added_at DESC, id ASC
+        """.query_as<BookRow>()?
+        .ProgressDesc => sql"""
+            SELECT b.id, b.file_path, b.title, b.author, b.format, b.total_units, b.cover_key, b.added_at, b.last_opened_at
+            FROM books b
+            LEFT JOIN reading_state rs ON rs.book_id = b.id
+            ORDER BY COALESCE(rs.progress_bp, 0) DESC, b.last_opened_at DESC, b.added_at DESC, b.id ASC
+        """.query_as<BookRow>()?
+    }
+    let out: Vec<hoofy.core.Book> = []
+    for r in move rows {
+        out.push(book_from_row(move r))
+    }
+    out
+}
+
+/// Point a book at a moved/renamed file without touching notes, highlights, bookmarks, shelves, or reading state.
+pub fn relocate_book_path(book_id: str, new_path: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE books SET file_path = $new_path WHERE id = $book_id".exec()?
+}
+
 pub fn get_book(book_id: str) -> Option<hoofy.core.Book> needs { sql.Db } fails { sql.Error } {
     let row = sql"""
         SELECT id, file_path, title, author, format, total_units, cover_key, added_at, last_opened_at
@@ -178,6 +277,7 @@ pub fn delete_book(book_id: str) needs { sql.Db } fails { sql.Error } {
         let _ = tx.exec(sql"DELETE FROM bookmarks WHERE book_id = $book_id")?
         let _ = tx.exec(sql"DELETE FROM notes WHERE book_id = $book_id")?
         let _ = tx.exec(sql"DELETE FROM highlights WHERE book_id = $book_id")?
+        let _ = tx.exec(sql"DELETE FROM sync_tombstones WHERE book_id = $book_id")?
         let _ = tx.exec(sql"DELETE FROM reading_state WHERE book_id = $book_id")?
         if has_fts {
             let _ = tx.exec(sql"DELETE FROM search_fts WHERE book_id = $book_id")?
@@ -205,6 +305,23 @@ pub fn save_reading_state(s: hoofy.core.ReadingState) needs { sql.Db } fails { s
             theme_override = excluded.theme_override,
             updated_at = excluded.updated_at
     """.exec()?
+}
+
+@derive(sql.Row)
+priv struct BookProgressRow {
+    book_id: str
+    progress_bp: i64
+}
+
+/// Load every book's progress in basis points keyed by `book_id` (for library progress bars).
+pub fn list_all_progress_bp() -> Map<str, u16> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT book_id, progress_bp FROM reading_state".query_as<BookProgressRow>()?
+    let out = Map.new<str, u16>()
+    for r in move rows {
+        let bp: u16 = std.num.clamp<i64>(r.progress_bp, 0i64, 10000i64).to_u64().to_u16()
+        out.insert(r.book_id, bp)
+    }
+    out
 }
 
 pub fn load_reading_state(book_id: str) -> Option<hoofy.core.ReadingState> needs { sql.Db } fails { sql.Error } {
@@ -272,6 +389,12 @@ pub fn delete_highlight(id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"DELETE FROM highlights WHERE id = $id".exec()?
 }
 
+/// Delete a highlight and record a sync tombstone so the deletion propagates across devices.
+pub fn delete_highlight_with_tombstone(id: str, book_id: str, now_s: i64) needs { sql.Db } fails { sql.Error } {
+    delete_highlight(id)?
+    record_tombstone("highlight", id, book_id, now_s)?
+}
+
 /// Insert or update a page/location-anchored user note.
 pub fn save_note(n: hoofy.core.Note) needs { sql.Db } fails { sql.Error } {
     let anchor_json = n.anchor.to_json()
@@ -333,6 +456,12 @@ pub fn delete_note(id: str) needs { sql.Db } fails { sql.Error } {
             let _ = tx.exec(sql"DELETE FROM search_fts WHERE kind = 'note' AND item_id = $id")?
         }
     })?
+}
+
+/// Delete a note and record a sync tombstone so the deletion propagates across devices.
+pub fn delete_note_with_tombstone(id: str, book_id: str, now_s: i64) needs { sql.Db } fails { sql.Error } {
+    delete_note(id)?
+    record_tombstone("note", id, book_id, now_s)?
 }
 
 pub fn save_bookmark(bm: hoofy.core.Bookmark) needs { sql.Db } fails { sql.Error } {
