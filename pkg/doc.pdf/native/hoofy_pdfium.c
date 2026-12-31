@@ -19,9 +19,9 @@
 #include "fpdf_annot.h"
 #include "fpdf_save.h"
 
-static FILE *hoofy_fopen_utf8_wb(const char *utf8_path) {
-    if (!utf8_path || !*utf8_path) return NULL;
 #ifdef _WIN32
+static wchar_t *hoofy_utf8_to_wide_alloc(const char *utf8_path) {
+    if (!utf8_path || !*utf8_path) return NULL;
     int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_path, -1, NULL, 0);
     if (wlen <= 0) return NULL;
     wchar_t *wpath = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
@@ -30,6 +30,15 @@ static FILE *hoofy_fopen_utf8_wb(const char *utf8_path) {
         free(wpath);
         return NULL;
     }
+    return wpath;
+}
+#endif
+
+static FILE *hoofy_fopen_utf8_wb(const char *utf8_path) {
+    if (!utf8_path || !*utf8_path) return NULL;
+#ifdef _WIN32
+    wchar_t *wpath = hoofy_utf8_to_wide_alloc(utf8_path);
+    if (!wpath) return NULL;
     FILE *fp = _wfopen(wpath, L"wb");
     free(wpath);
     return fp;
@@ -61,6 +70,26 @@ typedef struct {
     uint32_t title_len;
 } HoofyPdfTocItem;
 
+typedef struct {
+    uint32_t page_index;
+    uint32_t block_index;
+    uint32_t match_byte;
+    uint32_t match_len;
+    uint32_t snippet_off;
+    uint32_t snippet_len;
+} HoofyPdfSearchHit;
+
+typedef struct {
+    uint32_t target_page;
+    uint32_t has_target;
+    uint32_t uri_off;
+    uint32_t uri_len;
+    float x;
+    float y;
+    float w;
+    float h;
+} HoofyPdfLink;
+
 static int g_pdfium_inited = 0;
 
 static void hoofy_pdf_ensure_init(void) {
@@ -71,6 +100,35 @@ static void hoofy_pdf_ensure_init(void) {
         FPDF_InitLibraryWithConfig(&cfg);
         g_pdfium_inited = 1;
     }
+}
+
+static size_t unicode_cp_to_utf8(uint32_t cp, uint8_t *dst, size_t cap) {
+    if (cp == 0u) return 0u;
+    if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFDu;
+    if (cp <= 0x7Fu) {
+        if (cap < 1u) return 0u;
+        dst[0] = (uint8_t)cp;
+        return 1u;
+    }
+    if (cp <= 0x7FFu) {
+        if (cap < 2u) return 0u;
+        dst[0] = (uint8_t)(0xC0u | (cp >> 6));
+        dst[1] = (uint8_t)(0x80u | (cp & 0x3Fu));
+        return 2u;
+    }
+    if (cp <= 0xFFFFu) {
+        if (cap < 3u) return 0u;
+        dst[0] = (uint8_t)(0xE0u | (cp >> 12));
+        dst[1] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+        dst[2] = (uint8_t)(0x80u | (cp & 0x3Fu));
+        return 3u;
+    }
+    if (cap < 4u) return 0u;
+    dst[0] = (uint8_t)(0xF0u | (cp >> 18));
+    dst[1] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
+    dst[2] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
+    dst[3] = (uint8_t)(0x80u | (cp & 0x3Fu));
+    return 4u;
 }
 
 static size_t utf16le_to_utf8(const uint16_t *src, size_t units, uint8_t *dst, size_t cap) {
@@ -85,48 +143,120 @@ static size_t utf16le_to_utf8(const uint16_t *src, size_t units, uint8_t *dst, s
                 i++;
             }
         }
-        if (cp <= 0x7Fu) {
-            if (out + 1 > cap) break;
-            dst[out++] = (uint8_t)cp;
-        } else if (cp <= 0x7FFu) {
-            if (out + 2 > cap) break;
-            dst[out++] = (uint8_t)(0xC0u | (cp >> 6));
-            dst[out++] = (uint8_t)(0x80u | (cp & 0x3Fu));
-        } else if (cp <= 0xFFFFu) {
-            if (out + 3 > cap) break;
-            dst[out++] = (uint8_t)(0xE0u | (cp >> 12));
-            dst[out++] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
-            dst[out++] = (uint8_t)(0x80u | (cp & 0x3Fu));
-        } else if (cp <= 0x10FFFFu) {
-            if (out + 4 > cap) break;
-            dst[out++] = (uint8_t)(0xF0u | (cp >> 18));
-            dst[out++] = (uint8_t)(0x80u | ((cp >> 12) & 0x3Fu));
-            dst[out++] = (uint8_t)(0x80u | ((cp >> 6) & 0x3Fu));
-            dst[out++] = (uint8_t)(0x80u | (cp & 0x3Fu));
-        }
+        size_t n = unicode_cp_to_utf8(cp, dst + out, cap - out);
+        if (n == 0u) break;
+        out += n;
     }
     return out;
 }
 
-uint64_t hoofy_pdf_open_file(const uint8_t *path, size_t path_len) {
+static uint64_t hoofy_pdf_wrap_doc(FPDF_DOCUMENT doc, uint8_t *owned_buf) {
+    HoofyPdfHandle *h = (HoofyPdfHandle *)calloc(1, sizeof(HoofyPdfHandle));
+    if (!h) {
+        FPDF_CloseDocument(doc);
+        if (owned_buf) free(owned_buf);
+        return 0;
+    }
+    h->doc = doc;
+    h->owned_buf = owned_buf;
+    return (uint64_t)(uintptr_t)h;
+}
+
+#ifdef _WIN32
+static int hoofy_read_file_utf8(const char *utf8_path, uint8_t **out_buf, size_t *out_len) {
+    wchar_t *wpath = hoofy_utf8_to_wide_alloc(utf8_path);
+    if (!wpath) return 0;
+    FILE *fp = _wfopen(wpath, L"rb");
+    free(wpath);
+    if (!fp) return 0;
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        return 0;
+    }
+    long len = ftell(fp);
+    if (len <= 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        return 0;
+    }
+    uint8_t *buf = (uint8_t *)malloc((size_t)len);
+    if (!buf) {
+        fclose(fp);
+        return 0;
+    }
+    size_t got = fread(buf, 1, (size_t)len, fp);
+    fclose(fp);
+    if (got != (size_t)len) {
+        free(buf);
+        return 0;
+    }
+    *out_buf = buf;
+    *out_len = got;
+    return 1;
+}
+#endif
+
+static uint64_t hoofy_pdf_open_path_impl(
+    const uint8_t *path,
+    size_t path_len,
+    const uint8_t *password,
+    size_t password_len
+) {
     if (!path || path_len == 0) return 0;
     hoofy_pdf_ensure_init();
-    char *cpath = (char *)malloc(path_len + 1);
+    char *cpath = (char *)malloc(path_len + 1u);
     if (!cpath) return 0;
     memcpy(cpath, path, path_len);
     cpath[path_len] = '\0';
 
-    FPDF_DOCUMENT doc = FPDF_LoadDocument(cpath, NULL);
-    free(cpath);
-    if (!doc) return 0;
+    char *cpass = NULL;
+    if (password && password_len > 0u) {
+        cpass = (char *)malloc(password_len + 1u);
+        if (!cpass) {
+            free(cpath);
+            return 0;
+        }
+        memcpy(cpass, password, password_len);
+        cpass[password_len] = '\0';
+    }
 
-    HoofyPdfHandle *h = (HoofyPdfHandle *)calloc(1, sizeof(HoofyPdfHandle));
-    if (!h) {
-        FPDF_CloseDocument(doc);
+    FPDF_DOCUMENT doc = NULL;
+    uint8_t *owned_buf = NULL;
+#ifdef _WIN32
+    size_t file_len = 0u;
+    if (!hoofy_read_file_utf8(cpath, &owned_buf, &file_len)) {
+        free(cpath);
+        free(cpass);
         return 0;
     }
-    h->doc = doc;
-    return (uint64_t)(uintptr_t)h;
+    doc = FPDF_LoadMemDocument(owned_buf, (int)file_len, cpass);
+    if (!doc) {
+        free(owned_buf);
+        owned_buf = NULL;
+    }
+#else
+    doc = FPDF_LoadDocument(cpath, cpass);
+#endif
+    free(cpath);
+    free(cpass);
+    if (!doc) return 0;
+    return hoofy_pdf_wrap_doc(doc, owned_buf);
+}
+
+uint64_t hoofy_pdf_open_file(const uint8_t *path, size_t path_len) {
+    return hoofy_pdf_open_path_impl(path, path_len, NULL, 0u);
+}
+
+uint64_t hoofy_pdf_open_file_password(
+    const uint8_t *path,
+    size_t path_len,
+    const uint8_t *password,
+    size_t password_len
+) {
+    return hoofy_pdf_open_path_impl(path, path_len, password, password_len);
+}
+
+uint32_t hoofy_pdf_last_error(void) {
+    return (uint32_t)FPDF_GetLastError();
 }
 
 uint64_t hoofy_pdf_open_mem(const uint8_t *data, size_t data_len) {
@@ -203,6 +333,72 @@ int32_t hoofy_pdf_page_size(uint64_t handle, uint32_t page_index, float *out_w, 
     return 1;
 }
 
+static void dark_ink_transform_pixel(uint8_t *rp, uint8_t *gp, uint8_t *bp) {
+    double r = (double)*rp / 255.0;
+    double g = (double)*gp / 255.0;
+    double b = (double)*bp / 255.0;
+    double mx = fmax(r, fmax(g, b));
+    double mn = fmin(r, fmin(g, b));
+    double delta = mx - mn;
+    double l = 0.5 * (mx + mn);
+    double s = mx > 1e-6 ? delta / mx : 0.0;
+    double h = 0.0;
+    if (delta > 1e-6) {
+        if (mx == r) {
+            h = fmod((g - b) / delta, 6.0);
+        } else if (mx == g) {
+            h = (b - r) / delta + 2.0;
+        } else {
+            h = (r - g) / delta + 4.0;
+        }
+        h *= 60.0;
+        if (h < 0.0) h += 360.0;
+    }
+
+    // Invert lightness into the warm archival range [18..236] while preserving hue/saturation.
+    const double lo = 18.0 / 255.0;
+    const double hi = 236.0 / 255.0;
+    double l2 = lo + (1.0 - l) * (hi - lo);
+    double denom = 1.0 - 0.5 * s;
+    double v = denom > 1e-6 ? l2 / denom : l2;
+    if (v > 1.0) v = 1.0;
+    double c = v * s;
+    double hp = h / 60.0;
+    double x = c * (1.0 - fabs(fmod(hp, 2.0) - 1.0));
+    double r1 = 0.0, g1 = 0.0, b1 = 0.0;
+    if (hp < 1.0) {
+        r1 = c; g1 = x;
+    } else if (hp < 2.0) {
+        r1 = x; g1 = c;
+    } else if (hp < 3.0) {
+        g1 = c; b1 = x;
+    } else if (hp < 4.0) {
+        g1 = x; b1 = c;
+    } else if (hp < 5.0) {
+        r1 = x; b1 = c;
+    } else {
+        r1 = c; b1 = x;
+    }
+    double m = v - c;
+    double out_r = (r1 + m) * 255.0;
+    double out_g = (g1 + m) * 255.0;
+    double out_b = (b1 + m) * 255.0;
+    // Warm archival tint for neutral paper/ink without shifting saturated hues.
+    double neutral = 1.0 - s;
+    out_r += 2.0 * neutral;
+    out_g += 0.5 * neutral;
+    out_b -= 3.0 * neutral;
+    if (out_r < 18.0) out_r = 18.0;
+    if (out_r > 236.0) out_r = 236.0;
+    if (out_g < 18.0) out_g = 18.0;
+    if (out_g > 236.0) out_g = 236.0;
+    if (out_b < 18.0) out_b = 18.0;
+    if (out_b > 236.0) out_b = 236.0;
+    *rp = (uint8_t)(out_r + 0.5);
+    *gp = (uint8_t)(out_g + 0.5);
+    *bp = (uint8_t)(out_b + 0.5);
+}
+
 int32_t hoofy_pdf_render_rgba(
     uint64_t handle,
     uint32_t page_index,
@@ -241,13 +437,7 @@ int32_t hoofy_pdf_render_rgba(
             uint8_t r = row[x * 4 + 2];
             uint8_t a = row[x * 4 + 3];
             if (dark_ink) {
-                // Soft warm luminance inversion for comfortable night PDF study
-                r = (uint8_t)(255u - r);
-                g = (uint8_t)(255u - g);
-                b = (uint8_t)(255u - b);
-                r = (uint8_t)((r * 232u) / 255u + 16u);
-                g = (uint8_t)((g * 228u) / 255u + 15u);
-                b = (uint8_t)((b * 220u) / 255u + 14u);
+                dark_ink_transform_pixel(&r, &g, &b);
             }
             dst[x * 4 + 0] = r;
             dst[x * 4 + 1] = g;
@@ -307,6 +497,7 @@ uint32_t hoofy_pdf_extract_text_lines(
     double min_l = 0.0, max_r = 0.0, min_b = 0.0, max_t = 0.0;
     double prev_y_mid = 0.0;
 
+    int skip_encode_i = -1;
     for (int i = 0; i <= count; i++) {
         uint32_t ch = (i < count) ? FPDFText_GetUnicode(tp, i) : 10u;
         double l = 0, r = 0, b = 0, t = 0;
@@ -372,8 +563,25 @@ uint32_t hoofy_pdf_extract_text_lines(
                     prev_y_mid = 0.5 * (b + t);
                 }
             }
-            uint16_t u16 = (uint16_t)(ch & 0xFFFFu);
-            text_pos += utf16le_to_utf8(&u16, 1, text_buf + text_pos, text_cap - text_pos);
+            if (i != skip_encode_i) {
+                uint32_t cp = ch;
+                if (ch >= 0xD800u && ch <= 0xDBFFu) {
+                    if (i + 1 < count) {
+                        uint32_t lo = FPDFText_GetUnicode(tp, i + 1);
+                        if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                            cp = 0x10000u + (((ch - 0xD800u) << 10) | (lo - 0xDC00u));
+                            skip_encode_i = i + 1;
+                        } else {
+                            cp = 0xFFFDu;
+                        }
+                    } else {
+                        cp = 0xFFFDu;
+                    }
+                } else if (ch >= 0xDC00u && ch <= 0xDFFFu) {
+                    cp = 0xFFFDu;
+                }
+                text_pos += unicode_cp_to_utf8(cp, text_buf + text_pos, text_cap - text_pos);
+            }
         }
     }
 
@@ -696,4 +904,329 @@ uint32_t hoofy_pdf_annot_count(uint64_t handle, uint32_t page_index) {
     int count = FPDFPage_GetAnnotCount(page);
     FPDF_ClosePage(page);
     return count > 0 ? (uint32_t)count : 0u;
+}
+
+typedef struct {
+    uint8_t *data;
+    size_t len;
+    size_t cap;
+} HoofyByteBuf;
+
+static int hoofy_buf_reserve(HoofyByteBuf *b, size_t need) {
+    if (need <= b->cap) return 1;
+    size_t cap = b->cap ? b->cap : 256u;
+    while (cap < need) {
+        if (cap > ((size_t)-1) / 2u) return 0;
+        cap *= 2u;
+    }
+    uint8_t *p = (uint8_t *)realloc(b->data, cap);
+    if (!p) return 0;
+    b->data = p;
+    b->cap = cap;
+    return 1;
+}
+
+static int hoofy_buf_append(HoofyByteBuf *b, const void *src, size_t n) {
+    if (n == 0u) return 1;
+    if (!hoofy_buf_reserve(b, b->len + n)) return 0;
+    memcpy(b->data + b->len, src, n);
+    b->len += n;
+    return 1;
+}
+
+static int hoofy_build_page_utf8(
+    FPDF_TEXTPAGE tp,
+    int count,
+    HoofyByteBuf *out,
+    uint32_t **out_offsets
+) {
+    uint32_t *offsets = (uint32_t *)malloc((size_t)(count + 1) * sizeof(uint32_t));
+    if (!offsets) return 0;
+    for (int i = 0; i < count; i++) {
+        offsets[i] = (uint32_t)out->len;
+        uint32_t cp = FPDFText_GetUnicode(tp, i);
+        if (cp == 0u) continue;
+        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < count) {
+            uint32_t lo = FPDFText_GetUnicode(tp, i + 1);
+            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
+                cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+                offsets[i + 1] = (uint32_t)out->len;
+                i++;
+            } else {
+                cp = 0xFFFDu;
+            }
+        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            cp = 0xFFFDu;
+        }
+        if (cp < 32u) {
+            if (cp == 10u || cp == 13u) {
+                uint8_t nl = (uint8_t)'\n';
+                if (!hoofy_buf_append(out, &nl, 1u)) {
+                    free(offsets);
+                    return 0;
+                }
+            } else if (cp == 9u) {
+                uint8_t sp = (uint8_t)' ';
+                if (!hoofy_buf_append(out, &sp, 1u)) {
+                    free(offsets);
+                    return 0;
+                }
+            }
+            continue;
+        }
+        uint8_t tmp[4];
+        size_t n = unicode_cp_to_utf8(cp, tmp, sizeof(tmp));
+        if (!hoofy_buf_append(out, tmp, n)) {
+            free(offsets);
+            return 0;
+        }
+    }
+    offsets[count] = (uint32_t)out->len;
+    *out_offsets = offsets;
+    return 1;
+}
+
+static int hoofy_is_utf8_cont(uint8_t b) {
+    return (b & 0xC0u) == 0x80u;
+}
+
+static size_t hoofy_build_search_snippet(
+    const uint8_t *text,
+    size_t text_len,
+    size_t match_start,
+    size_t match_end,
+    uint8_t *dst,
+    size_t cap
+) {
+    static const uint8_t ellipsis[3] = {0xE2u, 0x80u, 0xA6u};
+    if (cap == 0u) return 0u;
+    if (match_start > text_len) match_start = text_len;
+    if (match_end > text_len) match_end = text_len;
+    if (match_end < match_start) match_end = match_start;
+    const size_t radius = 48u;
+    size_t start = match_start > radius ? match_start - radius : 0u;
+    while (start < match_start && hoofy_is_utf8_cont(text[start])) start++;
+    size_t end = match_end + radius < text_len ? match_end + radius : text_len;
+    while (end > match_end && end < text_len && hoofy_is_utf8_cont(text[end])) end--;
+    size_t out = 0u;
+    if (start > 0u) {
+        if (out + 3u > cap) return 0u;
+        memcpy(dst + out, ellipsis, 3u);
+        out += 3u;
+    }
+    int prev_space = 1;
+    size_t body_start = out;
+    for (size_t i = start; i < end; i++) {
+        uint8_t b = text[i];
+        int is_ws = (b == 32u || b == 9u || b == 10u || b == 13u);
+        if (is_ws) {
+            if (!prev_space) {
+                if (out >= cap) return 0u;
+                dst[out++] = 32u;
+                prev_space = 1;
+            }
+        } else {
+            if (out >= cap) return 0u;
+            dst[out++] = b;
+            prev_space = 0;
+        }
+    }
+    while (out > body_start && dst[out - 1u] == 32u) out--;
+    if (end < text_len) {
+        if (out + 3u > cap) return 0u;
+        memcpy(dst + out, ellipsis, 3u);
+        out += 3u;
+    }
+    return out;
+}
+
+uint32_t hoofy_pdf_search_doc(
+    uint64_t handle,
+    const uint8_t *query,
+    size_t query_len,
+    uint32_t max_hits,
+    HoofyPdfSearchHit *out_hits,
+    size_t max_out_hits,
+    uint8_t *snippet_buf,
+    size_t snippet_cap,
+    uint32_t *out_snippet_len
+) {
+    if (out_snippet_len) *out_snippet_len = 0u;
+    if (!handle || !query || query_len == 0u || !out_hits || max_out_hits == 0u ||
+        !snippet_buf || snippet_cap == 0u) {
+        return 0u;
+    }
+    HoofyPdfHandle *h = (HoofyPdfHandle *)(uintptr_t)handle;
+    uint32_t limit = max_hits;
+    if (limit == 0u || (size_t)limit > max_out_hits) limit = (uint32_t)max_out_hits;
+    if (limit == 0u) return 0u;
+
+    FPDF_WCHAR *wquery = utf8_to_utf16le_alloc(query, query_len);
+    if (!wquery) return 0u;
+
+    size_t snippet_pos = 0u;
+    uint32_t hits = 0u;
+    int pages = FPDF_GetPageCount(h->doc);
+    for (int p = 0; p < pages && hits < limit; p++) {
+        FPDF_PAGE page = FPDF_LoadPage(h->doc, p);
+        if (!page) continue;
+        FPDF_TEXTPAGE tp = FPDFText_LoadPage(page);
+        if (!tp) {
+            FPDF_ClosePage(page);
+            continue;
+        }
+        int count = FPDFText_CountChars(tp);
+        HoofyByteBuf text;
+        memset(&text, 0, sizeof(text));
+        uint32_t *offsets = NULL;
+        if (count > 0 && hoofy_build_page_utf8(tp, count, &text, &offsets)) {
+            FPDF_SCHHANDLE sch = FPDFText_FindStart(tp, wquery, 0, 0);
+            if (sch) {
+                int guard = 0;
+                int guard_max = count + 8;
+                while (hits < limit && guard < guard_max && FPDFText_FindNext(sch)) {
+                    guard++;
+                    int idx = FPDFText_GetSchResultIndex(sch);
+                    int cnt = FPDFText_GetSchCount(sch);
+                    if (idx < 0 || cnt <= 0 || idx >= count) continue;
+                    int end_idx = idx + cnt;
+                    if (end_idx > count) end_idx = count;
+                    size_t mb0 = offsets[idx];
+                    size_t mb1 = offsets[end_idx];
+                    if (mb1 < mb0) mb1 = mb0;
+                    if (snippet_pos >= snippet_cap) break;
+                    size_t sl = hoofy_build_search_snippet(
+                        text.data, text.len, mb0, mb1,
+                        snippet_buf + snippet_pos, snippet_cap - snippet_pos
+                    );
+                    if (sl == 0u) break;
+                    uint32_t block = 0u;
+                    for (size_t k = 0u; k < mb0 && k < text.len; k++) {
+                        if (text.data[k] == (uint8_t)'\n') block++;
+                    }
+                    HoofyPdfSearchHit *out = &out_hits[hits];
+                    out->page_index = (uint32_t)p;
+                    out->block_index = block;
+                    out->match_byte = (uint32_t)mb0;
+                    out->match_len = (uint32_t)(mb1 - mb0);
+                    out->snippet_off = (uint32_t)snippet_pos;
+                    out->snippet_len = (uint32_t)sl;
+                    snippet_pos += sl;
+                    hits++;
+                }
+                FPDFText_FindClose(sch);
+            }
+        }
+        free(offsets);
+        free(text.data);
+        FPDFText_ClosePage(tp);
+        FPDF_ClosePage(page);
+    }
+    free(wquery);
+    if (out_snippet_len) *out_snippet_len = (uint32_t)snippet_pos;
+    return hits;
+}
+
+uint32_t hoofy_pdf_extract_links(
+    uint64_t handle,
+    uint32_t page_index,
+    HoofyPdfLink *out_links,
+    size_t max_links,
+    uint8_t *uri_buf,
+    size_t uri_cap,
+    uint32_t *out_uri_len
+) {
+    if (out_uri_len) *out_uri_len = 0u;
+    if (!handle || !out_links || max_links == 0u || !uri_buf || uri_cap == 0u) return 0u;
+    HoofyPdfHandle *h = (HoofyPdfHandle *)(uintptr_t)handle;
+    FPDF_PAGE page = FPDF_LoadPage(h->doc, (int)page_index);
+    if (!page) return 0u;
+    double pw = FPDF_GetPageWidth(page);
+    double ph = FPDF_GetPageHeight(page);
+    if (pw <= 0.0 || ph <= 0.0) {
+        FPDF_ClosePage(page);
+        return 0u;
+    }
+
+    uint32_t count = 0u;
+    size_t uri_pos = 0u;
+    int start_pos = 0;
+    FPDF_LINK link = NULL;
+    int guard = 0;
+    while (FPDFLink_Enumerate(page, &start_pos, &link) && count < max_links && guard < 4096) {
+        guard++;
+        FS_RECTF rect;
+        if (!FPDFLink_GetAnnotRect(link, &rect)) continue;
+        double left = fmin((double)rect.left, (double)rect.right);
+        double right = fmax((double)rect.left, (double)rect.right);
+        double bottom = fmin((double)rect.bottom, (double)rect.top);
+        double top = fmax((double)rect.bottom, (double)rect.top);
+
+        uint32_t target_page = 0u;
+        uint32_t has_target = 0u;
+        FPDF_DEST dest = FPDFLink_GetDest(h->doc, link);
+        if (dest) {
+            int pg = FPDFDest_GetDestPageIndex(h->doc, dest);
+            if (pg >= 0) {
+                target_page = (uint32_t)pg;
+                has_target = 1u;
+            }
+        }
+
+        uint32_t uri_off = (uint32_t)uri_pos;
+        uint32_t uri_len = 0u;
+        FPDF_ACTION action = FPDFLink_GetAction(link);
+        if (action) {
+            unsigned long atype = FPDFAction_GetType(action);
+            if (atype == PDFACTION_URI) {
+                unsigned long needed = FPDFAction_GetURIPath(h->doc, action, NULL, 0);
+                if (needed > 1u) {
+                    char *tmp = (char *)malloc(needed);
+                    if (tmp) {
+                        unsigned long got = FPDFAction_GetURIPath(h->doc, action, tmp, needed);
+                        if (got > 1u) {
+                            size_t len = (size_t)(got - 1u);
+                            if (len <= uri_cap - uri_pos) {
+                                memcpy(uri_buf + uri_pos, tmp, len);
+                                uri_off = (uint32_t)uri_pos;
+                                uri_len = (uint32_t)len;
+                                uri_pos += len;
+                            }
+                        }
+                        free(tmp);
+                    }
+                }
+            } else if (atype == PDFACTION_GOTO && !has_target) {
+                FPDF_DEST adest = FPDFAction_GetDest(h->doc, action);
+                if (adest) {
+                    int pg = FPDFDest_GetDestPageIndex(h->doc, adest);
+                    if (pg >= 0) {
+                        target_page = (uint32_t)pg;
+                        has_target = 1u;
+                    }
+                }
+            }
+        }
+
+        float nx = clamp01((float)(left / pw));
+        float ny = clamp01((float)((ph - top) / ph));
+        float nw = clamp01((float)((right - left) / pw));
+        float nh = clamp01((float)((top - bottom) / ph));
+        if (nx + nw > 1.0f) nw = 1.0f - nx;
+        if (ny + nh > 1.0f) nh = 1.0f - ny;
+
+        HoofyPdfLink *out = &out_links[count];
+        out->target_page = target_page;
+        out->has_target = has_target;
+        out->uri_off = uri_off;
+        out->uri_len = uri_len;
+        out->x = nx;
+        out->y = ny;
+        out->w = nw;
+        out->h = nh;
+        count++;
+    }
+    FPDF_ClosePage(page);
+    if (out_uri_len) *out_uri_len = (uint32_t)uri_pos;
+    return count;
 }
