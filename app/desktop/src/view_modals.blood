@@ -54,19 +54,23 @@ pub fn draw_export_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
                 v.text_box("eprev_txt", s.export_preview, .Fill, .Hug, pre_txt_st)
             }
 
-            v.row("efoot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+            v.col("efoot", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
                 let plain = make_btn_style_s(mut v, s, t.clone(), false)
-                v.row("efoot_l", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
+                v.row("efoot_exports", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
                     let is_pdf = match s.active_book { .Some(b) => b.format == .Pdf, .None => false }
                     if is_pdf {
                         v.button_styled("e_pdf", "PDF anotado (.pdf)", plain, .DoExportAnnotatedPdf)
                     }
                     v.button_styled("e_anki", "Anki (.tsv)", plain, .DoExportAnkiTsv)
-                    v.button_styled("e_sync", "Obsidian / Sync...", plain, .OpenSyncModal)
+                    v.button_styled("e_ankic", "Enviar a AnkiConnect", plain, .DoPushAnkiConnect)
+                    v.button_styled("e_digest", "Exportar Digest (.md)", plain, .DoExportDigestMd)
                 }
-                v.row("efoot_r", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
-                    v.button_styled("ecancel", "Cerrar", ghost, .CloseModal)
-                    v.button_styled("esave", "Guardar archivo...", save_st, .DoExportFile)
+                v.row("efoot_bot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                    v.button_styled("e_sync", "Obsidian / Sync...", plain, .OpenSyncModal)
+                    v.row("efoot_r", ui.Box { w: .Hug, h: .Hug, gap: 8.0 }) { mut v =>
+                        v.button_styled("ecancel", "Cerrar", ghost, .CloseModal)
+                        v.button_styled("esave", "Guardar archivo...", save_st, .DoExportFile)
+                    }
                 }
             }
         }
@@ -177,6 +181,7 @@ pub fn draw_command_palette(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.
             draw_cmd_row("cmd_open", "Abrir libro desde disco...", q, cmd_st, .OpenFileDialog, mut v)
             draw_cmd_row("cmd_path", "Abrir ruta o enlace hoofy://...", q, cmd_st, .OpenPathModal, mut v)
             draw_cmd_row("cmd_find", "Buscar en este libro (${mod_k}+F)", q, cmd_st, .ToggleBookSearch, mut v)
+            draw_cmd_row("cmd_goto", "Ir a página (Ctrl+G)", q, cmd_st, .OpenGoToPageModal, mut v)
             draw_cmd_row("cmd_gfind", "Búsqueda global FTS5 (${mod_k}+Shift+F)", q, cmd_st, .OpenGlobalSearch, mut v)
             draw_cmd_row("cmd_digest", "Vista Resumen (Book Digest / Squeeze)", q, cmd_st, .ToggleDigestMode, mut v)
             draw_cmd_row("cmd_portal", "Fijar Portal de referencia", q, cmd_st, .PinCurrentToPortal, mut v)
@@ -184,7 +189,11 @@ pub fn draw_command_palette(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.
             draw_cmd_row("cmd_stats", "Estadísticas y rachas de lectura", q, cmd_st, .OpenStatsModal, mut v)
             draw_cmd_row("cmd_review", "Repaso Espaciado (SM-2) + Cloze", q, cmd_st, .OpenReviewModal, mut v)
             draw_cmd_row("cmd_sync", "Sincronización Obsidian / Local-First", q, cmd_st, .OpenSyncModal, mut v)
+            draw_cmd_row("cmd_sync_all", "Sincronizar toda la biblioteca (Local-First)", q, cmd_st, .SyncAllLocalNow, mut v)
             draw_cmd_row("cmd_smart", "Aplicar Perfil Inteligente ahora", q, cmd_st, .ApplySmartProfileNow, mut v)
+            draw_cmd_row("cmd_import_dir", "Importar carpeta de libros...", q, cmd_st, .ImportFolderDialog, mut v)
+            draw_cmd_row("cmd_tts", "Leer en voz alta (TTS)", q, cmd_st, .ToggleTtsReadAloud, mut v)
+            draw_cmd_row("cmd_lang", "Cambiar idioma ES / EN", q, cmd_st, .CycleUiLang, mut v)
             if hoofy.platform.is_linux() || s.omarchy.is_some() {
                 draw_cmd_row("cmd_omarchy", "Sincronizar tema con Omarchy (en vivo)", q, cmd_st, .SelectTheme { id: "omarchy" }, mut v)
             }
@@ -193,6 +202,8 @@ pub fn draw_command_palette(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.
                 draw_cmd_row("cmd_th_${bth.id}", "Tema: ${bth.name}", q, cmd_st, .SelectTheme { id: tid }, mut v)
             }
             draw_cmd_row("cmd_export", "Exportar notas (Markdown / Obsidian / PDF / Anki / JSON)", q, cmd_st, .OpenExportModal, mut v)
+            draw_cmd_row("cmd_export_digest", "Exportar Digest a Markdown", q, cmd_st, .DoExportDigestMd, mut v)
+            draw_cmd_row("cmd_anki_connect", "Enviar tarjetas a AnkiConnect", q, cmd_st, .DoPushAnkiConnect, mut v)
             draw_cmd_row("cmd_zen", "Alternar Modo Zen", q, cmd_st, .ToggleZen, mut v)
         }
     }
@@ -203,6 +214,159 @@ priv fn draw_cmd_row(key: str, label: str, query: str, st: ui.StyleId, move msg:
     v.button_styled(key, label, st, move msg)
 }
 
+priv fn modal_file_name(path: str) -> str {
+    let clean = path.trim()
+    let last_sep: u64 = 0u64
+    let found = false
+    for i in 0..clean.len() {
+        let b = clean.byte(i)
+        if b == 47u8 || b == 92u8 {
+            last_sep = i
+            found = true
+        }
+    }
+    if found && last_sep + 1u64 < clean.len() {
+        return clean[(last_sep + 1u64)..clean.len()].clone()
+    }
+    clean.clone()
+}
+
 /// Dispatch v0.3 modals (`GoToPage`, `PdfPassword`, `ConfirmDeleteBook`).
-pub fn draw_v03_modal(_s: AppState, _t: hoofy.theme.AtelierTheme, mut _v: ui.View<AppMsg>) {
+pub fn draw_v03_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.54))
+        overlay: true
+        blocks_input: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.32
+    })
+    let h_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(18.0, FACE_DISPLAY)
+    })
+    let sub_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(12.0, ui_face_regular(s))
+    })
+    let hint_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(10.5, ui_face_mono(s))
+    })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 8.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui_face_regular(s))
+    })
+    let err_st = v.style(ui.Style {
+        color: .Some(rgb(t.hl_rose, 1.0))
+        font: ui.Font.sized(12.0, ui_face_medium(s))
+    })
+    let book_title_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(14.0, FACE_SERIF_BOLD)
+    })
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let accent = make_accent_btn_style_s(mut v, s, t.clone())
+    let danger_st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 5.0)
+        radius: t.radius_sm
+        bg: .Some(rgb(t.hl_rose, 1.0))
+        hover_bg: .Some(ui.Color.mix_srgb(rgb(t.hl_rose, 1.0), ui.Color.srgb(255u8, 255u8, 255u8, 1.0), 0.12))
+        pressed_bg: .Some(ui.Color.mix_srgb(rgb(t.hl_rose, 1.0), rgb(t.bg, 1.0), 0.16))
+        color: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 1.0))
+        font: ui.Font.sized(12.0, ui_face_semibold(s))
+    })
+
+    match s.modal {
+        .GoToPage => {
+            v.col("goto_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+                v.col("goto_box", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+                    v.row("goto_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("goto_t", "Ir a página", h_st)
+                        v.button_styled("goto_x", "✕", ghost, .CloseModal)
+                    }
+                    v.text("goto_range", "Página actual ${s.current_page + 1u32} · Rango 1 .. ${s.total_pages}", sub_st)
+                    v.field(
+                        "goto_in",
+                        "Número de página (1 .. ${s.total_pages})",
+                        s.goto_page_input,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: field_st },
+                    ) { move val => AppMsg.SetGoToPageInput { value: move val } }
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SubmitGoToPage)
+                    v.row("goto_foot", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+                        v.button_styled("goto_cancel", "Cancelar", ghost, .CloseModal)
+                        v.button_styled("goto_go", "Ir", accent, .SubmitGoToPage)
+                    }
+                }
+            }
+        }
+        .PdfPassword => {
+            let raw_name = modal_file_name(s.pdf_password_path)
+            let fname = if raw_name.is_empty() { "PDF protegido" } else { raw_name }
+            v.col("pdfp_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+                v.col("pdfp_box", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+                    v.row("pdfp_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                        v.col("pdfp_titles", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                            v.text("pdfp_t", "PDF protegido con contraseña", h_st)
+                            v.text("pdfp_fn", truncate_label(fname, 60u64), sub_st)
+                            v.text("pdfp_path", truncate_label(s.pdf_password_path, 70u64), hint_st)
+                        }
+                        v.button_styled("pdfp_x", "✕", ghost, .CloseModal)
+                    }
+                    if !s.pdf_password_error.is_empty() {
+                        v.text_box("pdfp_err", s.pdf_password_error, .Fill, .Hug, err_st)
+                    }
+                    v.text("pdfp_lbl", "CONTRASEÑA", hint_st)
+                    v.field(
+                        "pdfp_in",
+                        "Contraseña del PDF...",
+                        s.pdf_password_input,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: field_st },
+                    ) { move val => AppMsg.SetPdfPasswordInput { value: move val } }
+                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .SubmitPdfPassword)
+                    v.row("pdfp_foot", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+                        v.button_styled("pdfp_cancel", "Cancelar", ghost, .CloseModal)
+                        v.button_styled("pdfp_go", "Desbloquear", accent, .SubmitPdfPassword)
+                    }
+                }
+            }
+        }
+        .ConfirmDeleteBook => {
+            let found_title = book_title_for_id(s, s.deleting_book_id)
+            let shown_title = if !found_title.trim().is_empty() {
+                found_title
+            } else if !s.deleting_book_id.trim().is_empty() {
+                s.deleting_book_id.clone()
+            } else {
+                "Libro sin título"
+            }
+            v.col("del_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+                v.col("del_box", ui.Box { w: .Fixed { pt: 500.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+                    v.row("del_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("del_t", "Eliminar de la biblioteca", h_st)
+                        v.button_styled("del_x", "✕", ghost, .CloseModal)
+                    }
+                    v.text("del_book", shown_title, book_title_st)
+                    v.text_box("del_warn", "Se eliminarán las notas, subrayados, marcadores y tarjetas de repaso de este libro dentro de Hoofy. El archivo original en disco NO se borra.", .Fill, .Hug, sub_st)
+                    v.row("del_foot", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+                        v.button_styled("del_cancel", "Cancelar", ghost, .CloseModal)
+                        v.button_styled("del_confirm", "Eliminar de la biblioteca", danger_st, .ConfirmDeleteBook)
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
 }
