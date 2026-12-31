@@ -23,8 +23,34 @@ priv struct CPdfTocItem {
     title_len: u32 = 0u32
 }
 
+@repr(C)
+@derive(Copy)
+priv struct CPdfSearchHit {
+    page_index: u32 = 0u32
+    block_index: u32 = 0u32
+    match_byte: u32 = 0u32
+    match_len: u32 = 0u32
+    snippet_off: u32 = 0u32
+    snippet_len: u32 = 0u32
+}
+
+@repr(C)
+@derive(Copy)
+priv struct CPdfLink {
+    target_page: u32 = 0u32
+    has_target: u32 = 0u32
+    uri_off: u32 = 0u32
+    uri_len: u32 = 0u32
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
 pub extern service PdfiumC {
     fn open_file(path: [u8]) -> u64 = "hoofy_pdf_open_file"
+    fn open_file_password(path: [u8], password: [u8]) -> u64 = "hoofy_pdf_open_file_password"
+    fn last_error() -> u32 = "hoofy_pdf_last_error"
     fn open_mem(data: [u8]) -> u64 = "hoofy_pdf_open_mem"
     fn close(handle: u64) = "hoofy_pdf_close"
     fn page_count(handle: u64) -> u32 = "hoofy_pdf_page_count"
@@ -69,6 +95,21 @@ pub extern service PdfiumC {
     ) -> i32 = "hoofy_pdf_add_text_note_annot"
     fn save_copy(handle: u64, out_path: [u8]) -> i32 = "hoofy_pdf_save_copy"
     fn annot_count(handle: u64, page_index: u32) -> u32 = "hoofy_pdf_annot_count"
+    fn search_doc(
+        handle: u64,
+        query: [u8],
+        max_hits: u32,
+        mut out_hits: [CPdfSearchHit],
+        mut snippet_buf: [u8],
+        mut out_snippet_len: u32,
+    ) -> u32 = "hoofy_pdf_search_doc"
+    fn extract_links(
+        handle: u64,
+        page_index: u32,
+        mut out_links: [CPdfLink],
+        mut uri_buf: [u8],
+        mut out_uri_len: u32,
+    ) -> u32 = "hoofy_pdf_extract_links"
 }
 
 /// Active PDFium document handle wrapped in a clean Blood struct.
@@ -78,6 +119,14 @@ pub struct PdfDoc {
     pub author: str
     pub pages: u32
     pub toc: Vec<hoofy.doc.TocEntry>
+}
+
+/// Clickable link annotation on a rendered PDF page.
+@derive(Eq)
+pub struct PdfLink {
+    pub rect: hoofy.core.NormRect
+    pub target_page: Option<u32>
+    pub uri: str
 }
 
 priv fn read_meta_field(handle: u64, tag: str) -> str needs { PdfiumC } {
@@ -144,9 +193,21 @@ priv fn is_junk_pdf_title(raw: str) -> bool {
         || lo.starts_with("scan")
 }
 
+/// Whether a `DocError` reports a PDF that requires a password (or had a wrong one).
+pub fn is_password_error(err: hoofy.doc.DocError) -> bool {
+    match err {
+        .Malformed { msg } => msg.starts_with("PASSWORD_REQUIRED:")
+        _ => false
+    }
+}
+
 priv fn finalize_open(handle: u64, fallback_title: str) -> PdfDoc needs { PdfiumC } fails { hoofy.doc.DocError } {
     if handle == 0u64 {
-        fail hoofy.doc.DocError.Malformed { msg: "PDFium no pudo abrir el documento PDF" }
+        let code = PdfiumC.last_error()
+        if code == 4u32 {
+            fail hoofy.doc.DocError.Malformed { msg: "PASSWORD_REQUIRED: El PDF requiere contraseña o la contraseña es incorrecta" }
+        }
+        fail hoofy.doc.DocError.Malformed { msg: "PDFium no pudo abrir el documento PDF (código ${code})" }
     }
     let pages = PdfiumC.page_count(handle)
     if pages == 0u32 {
@@ -186,6 +247,14 @@ priv fn finalize_open(handle: u64, fallback_title: str) -> PdfDoc needs { Pdfium
 pub fn PdfDoc.open_path(path: str) -> PdfDoc needs { PdfiumC } fails { hoofy.doc.DocError } {
     let pbytes = std.bytes.of_str(path)
     let h = PdfiumC.open_file(pbytes.view_of())
+    finalize_open(h, hoofy.doc.title_from_path(path))?
+}
+
+/// Open a password-protected PDF file from disk using PDFium.
+pub fn PdfDoc.open_path_with_password(path: str, password: str) -> PdfDoc needs { PdfiumC } fails { hoofy.doc.DocError } {
+    let pbytes = std.bytes.of_str(path)
+    let pwbytes = std.bytes.of_str(password)
+    let h = PdfiumC.open_file_password(pbytes.view_of(), pwbytes.view_of())
     finalize_open(h, hoofy.doc.title_from_path(path))?
 }
 
@@ -233,9 +302,9 @@ pub fn PdfDoc.render_page(
     if pw <= 1.0 { pw = 612.0 }
     if ph <= 1.0 { ph = 792.0 }
 
-    let w = std.num.clamp<u32>(target_width_px, 128u32, 2400u32)
+    let w = std.num.clamp<u32>(target_width_px, 128u32, 3600u32)
     let aspect = ph / pw
-    let h = std.num.clamp<u32>((w.to_f32() * aspect + 0.5).to_u32(), 128u32, 3600u32)
+    let h = std.num.clamp<u32>((w.to_f32() * aspect + 0.5).to_u32(), 128u32, 5400u32)
 
     let byte_len = w.to_u64() * h.to_u64() * 4u64
     let rgba: Vec<u8> = Vec.with_capacity(byte_len)
@@ -296,4 +365,96 @@ pub fn PdfDoc.render_page(
         rgba: move rgba
         text_quads: move quads
     }
+}
+
+/// Full-document case-insensitive text search across every PDF page without rasterizing.
+pub fn PdfDoc.search_text(doc: PdfDoc, query: str, max_hits: u64) -> Vec<hoofy.doc.SearchHit> needs { PdfiumC } {
+    let hits: Vec<hoofy.doc.SearchHit> = []
+    let trimmed = query.trim()
+    if doc.handle == 0u64 || trimmed.is_empty() || max_hits == 0u64 {
+        return hits
+    }
+    let cap = std.num.min<u64>(max_hits, 512u64)
+    if cap == 0u64 {
+        return hits
+    }
+    let snippet_cap: u64 = 131072u64
+    let out: Vec<CPdfSearchHit> = Vec.with_capacity(cap)
+    for _i in 0..cap { out.push(CPdfSearchHit {}) }
+    let sbuf: Vec<u8> = Vec.with_capacity(snippet_cap)
+    for _i in 0..snippet_cap { sbuf.push(0u8) }
+    let slen_u32: u32 = 0u32
+    let qbytes = std.bytes.of_str(trimmed)
+
+    let count = PdfiumC.search_doc(
+        doc.handle,
+        qbytes.view_of(),
+        cap.to_u32(),
+        mut out.slice_mut(0u64, cap),
+        mut sbuf.slice_mut(0u64, snippet_cap),
+        mut slen_u32,
+    )
+    let limit = std.num.min<u64>(count.to_u64(), cap)
+    let slen = std.num.min<u64>(slen_u32.to_u64(), snippet_cap)
+    for i in 0..limit {
+        let h = out[i]
+        let off = h.snippet_off.to_u64()
+        let end = off + h.snippet_len.to_u64()
+        if end <= slen {
+            let snip = try { std.text.from_utf8_slice(sbuf.view_of()[off..end])? } catch { std.Malformed { .. } => "" }
+            if !snip.is_empty() {
+                hits.push(hoofy.doc.SearchHit {
+                    spine_index: h.page_index
+                    block_index: h.block_index
+                    match_byte: h.match_byte
+                    match_len: h.match_len
+                    chapter_title: "Pág. ${h.page_index + 1u32}"
+                    snippet: snip
+                })
+            }
+        }
+    }
+    hits
+}
+
+/// Extract clickable link annotations (URI and internal page jumps) from a PDF page.
+pub fn PdfDoc.extract_links(doc: PdfDoc, page_index: u32) -> Vec<PdfLink> needs { PdfiumC } {
+    let links: Vec<PdfLink> = []
+    if doc.handle == 0u64 || page_index >= doc.pages {
+        return links
+    }
+    let max_links: u64 = 256u64
+    let uri_cap: u64 = 16384u64
+    let out: Vec<CPdfLink> = Vec.with_capacity(max_links)
+    for _i in 0..max_links { out.push(CPdfLink {}) }
+    let ubuf: Vec<u8> = Vec.with_capacity(uri_cap)
+    for _i in 0..uri_cap { ubuf.push(0u8) }
+    let ulen_u32: u32 = 0u32
+
+    let count = PdfiumC.extract_links(
+        doc.handle,
+        page_index,
+        mut out.slice_mut(0u64, max_links),
+        mut ubuf.slice_mut(0u64, uri_cap),
+        mut ulen_u32,
+    )
+    let limit = std.num.min<u64>(count.to_u64(), max_links)
+    let ulen = std.num.min<u64>(ulen_u32.to_u64(), uri_cap)
+    for i in 0..limit {
+        let it = out[i]
+        let off = it.uri_off.to_u64()
+        let end = off + it.uri_len.to_u64()
+        let uri = if end <= ulen {
+            try { std.text.from_utf8_slice(ubuf.view_of()[off..end])? } catch { std.Malformed { .. } => "" }
+        } else {
+            ""
+        }
+        let target: Option<u32> = if it.has_target != 0u32 { .Some(it.target_page) } else { .None }
+        links.push(PdfLink {
+            rect: hoofy.core.NormRect { x: it.x, y: it.y, w: it.w, h: it.h }.clamped()
+            target_page: target
+            uri
+        })
+    }
+    links
 }
