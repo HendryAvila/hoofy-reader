@@ -12,7 +12,7 @@
 
 # Hoofy Reader
 
-**Hoofy Reader** es un lector de escritorio **open source**, nativo y acelerado por GPU, escrito en **[Blood (`0.0.22`)](https://blood-lang.org)**, diseñado como un estudio completo de lectura, subrayado, anotaciones ancladas y síntesis de conocimiento para **PDF, EPUB, MOBI y Manga**.
+**Hoofy Reader** es un lector de escritorio **open source**, nativo y acelerado por GPU, escrito en **[Blood (`0.0.22`)](https://blood-lang.org)**, diseñado como un estudio completo de lectura, subrayado, anotaciones ancladas y síntesis de conocimiento para **PDF, EPUB, MOBI, Manga, Markdown, texto plano, HTML y FB2**.
 
 Su estética nace del sistema **01 · Atelier Editorial**: papel cálido de archivo (`#F6F2E9`), tipografía editorial serif (`Noto Serif Display` + `Noto Serif`), marginalia viva junto al texto, temas curados y sincronización automática en vivo con el tema activo de **Omarchy Linux**.
 
@@ -31,13 +31,23 @@ El ecosistema actual de lectura en escritorio está fragmentado:
 
 ## Características Principales
 
+### Novedades v0.3
+- **PDF avanzado:** búsqueda multipágina, selección directa de texto para subrayar, enlaces internos/externos, apertura de PDFs protegidos con contraseña, modo tinta oscura que preserva el matiz y apertura UTF-8 de rutas PDF en Windows.
+- **EPUB / HTML / texto:** soporte EPUB3 `nav.xhtml`, spans inline (negrita/cursiva/código/superíndice/enlaces), popovers de notas al pie y apertura nativa de `.md`, `.txt`, `.html` y `.fb2` con capítulos y TOC automáticos.
+- **Búsqueda insensible a acentos** en libros, PDF, EPUB y formatos de texto.
+- **Manga:** lectura de `ComicInfo.xml`, corrección de `.cbr`/`.cb7` anidados y poda de caché LRU de páginas.
+- **Biblioteca:** importación por lotes de carpetas y carpetas vigiladas, ordenación (`Recientes / Título / Autor / Añadidos / Progreso`), barras de progreso, reubicación de archivos movidos y borrado con confirmación y cascada.
+- **Estudio y sync:** exportación de *Book Digest* a Markdown, envío de tarjetas a **AnkiConnect**, sincronización LWW de biblioteca completa con tombstones de borrado y promoción de comentarios en subrayados de Obsidian a notas enlazadas.
+- **Escritorio:** instancia única con IPC `hoofy://`, lectura en voz alta TTS offline, interfaz bilingüe **ES / EN**, carga progresiva de portadas y páginas PDF, y manifiestos de empaquetado AUR, Homebrew y WinGet en [`packaging/`](packaging/).
+
 ### Lectura Adaptable Multiformato
 | Formato | Motor | Capacidades |
 |---|---|---|
-| **PDF** (`.pdf`) | **PDFium** (C FFI delgado, Apache-2.0) | Renderizado HiDPI RGBA, modo tinta oscura, recorte automático de márgenes, modo 2 columnas / texto limpio, extracción de texto (`TextQuad`), exportación con anotaciones PDF incrustadas |
-| **EPUB** (`.epub`) | **Blood puro** (`pkg/zip` + OPF/NCX/XHTML) | Lectura vertical continua multicapítulo sin cortes, imágenes y diagramas embebidos, portada real, tipografía (`Serif / Sans / Mono`), tamaño y ancho ajustables |
+| **PDF** (`.pdf`) | **PDFium** (C FFI delgado, Apache-2.0) | Renderizado HiDPI RGBA, modo tinta oscura con matiz preservado, recorte automático de márgenes, modo 2 columnas / texto limpio, búsqueda multipágina, selección directa de texto, enlaces y contraseñas, exportación con anotaciones PDF incrustadas |
+| **EPUB** (`.epub`) | **Blood puro** (`pkg/zip` + OPF/NCX/nav.xhtml/XHTML) | Lectura vertical continua multicapítulo sin cortes, imágenes y diagramas embebidos, portada real, spans inline, popovers de notas al pie, EPUB3 `nav.xhtml`, tipografía (`Serif / Sans / Mono`), tamaño y ancho ajustables |
 | **MOBI** (`.mobi`, `.prc`, `.azw`) | **Blood puro** (PalmDB + LZ77 + EXTH) | Descompresión PalmDOC LZ77, metadatos y portadas EXTH, lectura continua compartida |
-| **Manga** (`.cbz`, `.cbr`, `.cb7`, `.zip`, carpetas) | **Blood puro** (`pkg/image` + extractor seguro) | Ordenación natural, modos *Página única*, *Doble página (spread)*, *Webtoon vertical*, dirección **RTL / LTR**, **Panel Zoom** viñeta por viñeta y caché LRU de páginas |
+| **Manga** (`.cbz`, `.cbr`, `.cb7`, `.zip`, carpetas) | **Blood puro** (`pkg/image` + extractor seguro) | Ordenación natural, `ComicInfo.xml`, `.cbr`/`.cb7` anidados, modos *Página única*, *Doble página (spread)*, *Webtoon vertical*, dirección **RTL / LTR**, **Panel Zoom** viñeta por viñeta y caché LRU de páginas |
+| **Texto / Markdown** (`.md`, `.markdown`, `.txt`, `.html`, `.htm`, `.fb2`) | **Blood puro** (`pkg/doc`) | Capítulos y TOC automáticos, Markdown (encabezados, listas, citas, código), texto plano, HTML con spans inline/tablas/imágenes y FB2 con metadatos de autor |
 
 ### Subrayado, Notas Ancladas y Estudio Profundo
 - **Huella BLAKE3 resistente a renombres:** Si mueves o renombras un libro en disco, tus notas y subrayados permanecen vinculados.
@@ -78,6 +88,9 @@ curl -fsSL https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/ins
 irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps1 | iex
 ```
 - Instala `hoofy-reader.exe` + `pdfium.dll` en `%LOCALAPPDATA%\Programs\Hoofy Reader`, agrega `hoofy-reader` a tu `PATH` de usuario, crea el acceso directo en el **Menú Inicio** y registra el protocolo `hoofy://` para Obsidian.
+
+### Paquetes nativos (AUR, Homebrew y WinGet)
+Manifiestos listos para empaquetar y publicar en [`packaging/`](packaging/): `hoofy-reader-bin` (AUR), Homebrew Tap y WinGet.
 
 ### Desinstalar (1 comando)
 ```sh
@@ -139,7 +152,7 @@ Requisitos: **Blood `0.0.22`**, Clang 19+ (o Xcode CLT 16.3+ en macOS), y en Lin
 
 # 3. Compilar binario nativo optimizado (o empaquetar release)
 ./scripts/dev-env.sh build hoofy.desktop.main --release -o target/hoofy-reader
-./scripts/package-release.sh 0.2.0 dist
+./scripts/package-release.sh 0.3.0 dist
 
 # 4. (Linux) Instalar localmente desde el repo
 ./scripts/install-local.sh
@@ -157,13 +170,13 @@ Requisitos: **Blood `0.0.22`** (`blood.exe`), LLVM Clang + `lld-link`, Visual St
 .\scripts\dev-env.ps1 test pkg/core pkg/theme pkg/storage pkg/export pkg/doc pkg/doc.manga pkg/doc.epub pkg/doc.mobi pkg/doc.pdf pkg/platform app/desktop
 
 # 3. Compilar y empaquetar .zip autocontenido
-.\scripts\package-release.ps1 -Version 0.2.0 -OutDir dist -Build
+.\scripts\package-release.ps1 -Version 0.3.0 -OutDir dist -Build
 ```
 
 ### Uso desde terminal
 ```sh
 hoofy-reader                              # Abre tu último libro o la biblioteca
-hoofy-reader /ruta/a/libro.epub           # Abre directamente un EPUB/PDF/MOBI/CBZ
+hoofy-reader /ruta/a/libro.epub           # Abre directamente PDF/EPUB/MOBI/CBZ/MD/TXT/HTML/FB2
 hoofy-reader "hoofy://open/<id>/<anchor>" # Deep-link directo a una cita o nota
 ```
 
@@ -176,11 +189,13 @@ hoofy-reader "hoofy://open/<id>/<anchor>" # Deep-link directo a una cita o nota
 | `Ctrl+F` | Buscar dentro del libro abierto |
 | `Ctrl+Shift+F` | Búsqueda global (libros, citas y notas FTS5) |
 | `Ctrl+K` | Paleta de Comandos (temas, Omarchy, exportar, vistas) |
-| `Ctrl+O` | Abrir archivo (PDF, EPUB, MOBI, CBZ/CBR/CB7) |
+| `Ctrl+O` | Abrir archivo (PDF, EPUB, MOBI, CBZ/CBR/CB7, MD, TXT, HTML, FB2) |
 | `Ctrl+E` | Abrir estudio de exportación |
 | `Ctrl+B` | Guardar marcador en la ubicación actual |
+| `Ctrl+G` | Ir a una página concreta |
 | `Ctrl+Shift+Z` | Alternar Modo Zen |
 | `←` / `→` | Página anterior / siguiente (en PDF y Manga) |
+| `Alt+←` / `Alt+→` | Atrás / adelante en el historial de navegación |
 | `Esc` | Cerrar modal / cancelar nota / limpiar selección / salir de Zen |
 
 ---

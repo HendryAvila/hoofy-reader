@@ -2,8 +2,18 @@
 
 Todos los cambios notables en **Hoofy Reader** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
-## [Unreleased]
+## [0.3.0]
 ### Added
+- **PDF v0.3:** búsqueda multipágina, selección directa de texto para subrayar, enlaces internos/externos, apertura de PDFs protegidos con contraseña, modo tinta oscura con matiz preservado y apertura UTF-8 de rutas PDF en Windows.
+- **EPUB / HTML v0.3:** soporte EPUB3 `nav.xhtml`, spans inline (negrita/cursiva/código/superíndice/enlaces) y popovers de notas al pie (`OpenFootnote` / `DismissFootnote`).
+- **Formatos de texto:** apertura nativa de `.md`, `.markdown`, `.txt`, `.html`, `.htm` y `.fb2` con capítulos y TOC automáticos.
+- **Búsqueda insensible a acentos** en libros, PDF, EPUB y formatos de texto.
+- **Manga v0.3:** lectura de metadatos `ComicInfo.xml`, corrección de `.cbr`/`.cb7` anidados y poda de la caché LRU de páginas.
+- **Biblioteca v0.3:** importación por lotes de carpetas y carpetas vigiladas, ordenación (`Recientes / Título / Autor / Añadidos / Progreso`), barras de progreso, reubicación de libros movidos y borrado con confirmación y cascada.
+- **Estudio v0.3:** exportación de *Book Digest* a Markdown, envío de tarjetas a AnkiConnect y promoción de comentarios en subrayados de Obsidian a notas enlazadas.
+- **Sync local-first v0.3:** sincronización LWW de biblioteca completa con tombstones de borrado que se conservan y fusionan en la carpeta de sync.
+- **Escritorio v0.3:** instancia única con IPC `hoofy://`, lectura en voz alta TTS offline, interfaz bilingüe **ES / EN** y carga progresiva de portadas y páginas PDF.
+- **Empaquetado v0.3:** manifiestos de AUR (`hoofy-reader-bin`), Homebrew Tap y WinGet en `packaging/`.
 - **Soporte nativo para macOS (Metal / AppKit / CoreText) y Windows (Direct3D 12 / DirectWrite / Win32):**
   - Rutas nativas por OS (`~/Library/Application Support/hoofy-reader` en macOS, `%APPDATA%\hoofy-reader` y `%LOCALAPPDATA%\hoofy-reader\cache` en Windows, XDG en Linux).
   - Diálogos nativos de abrir/guardar (`osascript` en macOS, WinForms vía PowerShell en Windows, `zenity`/`kdialog` en Linux).
