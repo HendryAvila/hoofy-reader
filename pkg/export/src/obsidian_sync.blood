@@ -2,10 +2,13 @@
 namespace hoofy.export
 
 /// Edited note body parsed back from an Obsidian vault Markdown file.
+/// `is_highlight` marks standalone `<!-- hoofy:hl:<id> -->` blocks that received commentary
+/// so callers can promote them into linked notes.
 @derive(Eq)
 pub struct SyncedNoteEdit {
     pub note_id: str
     pub body_md: str
+    pub is_highlight: bool = false
 }
 
 priv fn obsidian_yaml_escape(s: str) -> str {
@@ -219,9 +222,15 @@ pub fn parse_obsidian_edits(md_text: str) -> Vec<SyncedNoteEdit> {
             .None => break
         }
         let body_md = slice_bytes(md_text, content_start, end_pos).trim()
+        let hl_marker = "<!-- hoofy:hl:${note_id} -->"
+        let is_highlight = match find_bytes_from(md_text, hl_marker, cursor) {
+            .Some(pos) => pos < start_pos
+            .None => false
+        }
         edits.push(SyncedNoteEdit {
             note_id
             body_md
+            is_highlight
         })
         cursor = end_pos + end_marker.len()
     }
@@ -340,6 +349,7 @@ test "obsidian live sync writes frontmatter, markers, deep-links, and pulls edit
         assert edits[1] == SyncedNoteEdit {
             note_id: "hl-2"
             body_md: "Comparar con Raft."
+            is_highlight: true
         }
     }
 }
