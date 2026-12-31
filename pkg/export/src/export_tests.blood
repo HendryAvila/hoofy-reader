@@ -100,3 +100,370 @@ test "export_to_file writes output cleanly under MemFs" {
         assert back.contains("# Ficciones")
     }
 }
+
+// ---------------------------------------------------------------------------
+// v0.3 export / sync feature tests
+// ---------------------------------------------------------------------------
+
+priv fn sample_review_card_v03() -> hoofy.core.ReviewCard {
+    hoofy.core.ReviewCard {
+        id: "rc1"
+        book_id: "blake3-sample-01"
+        note_id: .Some("n1")
+        anchor: hoofy.core.Anchor.PdfText { page: 4u32, start_char: 0u32, end_char: 12u32, quads: [] }
+        location_label: "Pág. 5"
+        front: "¿Qué es un índice?"
+        back: "Una estructura que acelera lecturas."
+    }
+}
+
+priv fn sample_digest_v03() -> hoofy.doc.BookDigest {
+    hoofy.doc.BookDigest {
+        total_blocks: 10u64
+        highlighted_blocks: 2u64
+        compression_pct: 80u8
+        items: [
+            hoofy.doc.DigestItem {
+                spine_index: 0u32
+                block_index: 1u32
+                chapter_title: "Capítulo I"
+                location_label: "Cap. I · 12%"
+                color: .Yellow
+                context_before: .Some("Antes del pasaje.")
+                passage: "El pasaje clave."
+                context_after: .Some("Después del pasaje.")
+                note_bodies: ["Nota adjunta uno.", "Nota adjunta dos."]
+                tags: ["#datos", "#clave"]
+            },
+            hoofy.doc.DigestItem {
+                spine_index: 1u32
+                block_index: 2u32
+                chapter_title: "Capítulo II"
+                location_label: "Cap. II · 65%"
+                color: .Blue
+                context_before: .None
+                passage: "Segundo pasaje."
+                context_after: .None
+                note_bodies: []
+                tags: []
+            },
+        ]
+    }
+}
+
+test "ankiconnect endpoint validator only allows local loopback http endpoints" {
+    assert is_allowed_ankiconnect_endpoint("http://127.0.0.1:8765")
+    assert is_allowed_ankiconnect_endpoint("http://localhost:8765")
+    assert is_allowed_ankiconnect_endpoint("http://127.0.0.1")
+    assert is_allowed_ankiconnect_endpoint("http://LOCALHOST:8765/")
+    assert is_allowed_ankiconnect_endpoint("http://127.0.0.1:8765/ankiconnect")
+
+    assert !is_allowed_ankiconnect_endpoint("")
+    assert !is_allowed_ankiconnect_endpoint("https://127.0.0.1:8765")
+    assert !is_allowed_ankiconnect_endpoint("http://192.168.1.10:8765")
+    assert !is_allowed_ankiconnect_endpoint("http://127.0.0.1.evil.example:8765")
+    assert !is_allowed_ankiconnect_endpoint("http://localhost@evil.example")
+    assert !is_allowed_ankiconnect_endpoint("http://127.0.0.1:99999")
+    assert !is_allowed_ankiconnect_endpoint("http://127.0.0.1:abc")
+    assert !is_allowed_ankiconnect_endpoint("http://127.0.0.1:8765 bad")
+}
+
+test "ankiconnect createDeck payload and addNotes response parser count accurately" {
+    let create_json = build_ankiconnect_create_deck_json("Hoofy::DDIA")
+    assert create_json == "{\"action\":\"createDeck\",\"version\":6,\"params\":{\"deck\":\"Hoofy::DDIA\"}}"
+
+    let mixed = parse_ankiconnect_add_notes_response("{\"result\":[101,null,103],\"error\":null}", 3u64)
+    assert mixed.added_count == 2u64
+    assert mixed.duplicate_or_failed == 1u64
+    assert mixed.error.is_empty()
+
+    let short_res = parse_ankiconnect_add_notes_response("{\"result\":[101],\"error\":null}", 3u64)
+    assert short_res.added_count == 1u64
+    assert short_res.duplicate_or_failed == 2u64
+    assert short_res.error.is_empty()
+
+    let all_null = parse_ankiconnect_add_notes_response("{\"result\":[null,null],\"error\":null}", 2u64)
+    assert all_null.added_count == 0u64
+    assert all_null.duplicate_or_failed == 2u64
+
+    let errored = parse_ankiconnect_add_notes_response("{\"result\":null,\"error\":\"deck missing\"}", 2u64)
+    assert errored.added_count == 0u64
+    assert errored.duplicate_or_failed == 2u64
+    assert errored.error == "deck missing"
+
+    let null_result = parse_ankiconnect_add_notes_response("{\"result\":null,\"error\":null}", 2u64)
+    assert null_result.added_count == 0u64
+    assert null_result.duplicate_or_failed == 2u64
+    assert !null_result.error.is_empty()
+
+    let bad_json = parse_ankiconnect_add_notes_response("not-json", 2u64)
+    assert bad_json.added_count == 0u64
+    assert bad_json.duplicate_or_failed == 2u64
+    assert !bad_json.error.is_empty()
+}
+
+test "push_cards_to_ankiconnect rejects unsafe endpoints and degrades gracefully under Process.Test" {
+    provide { std.sys.Process.Test } {
+        let cards: Vec<hoofy.core.ReviewCard> = [sample_review_card_v03()]
+
+        let rejected = push_cards_to_ankiconnect("Hoofy", cards.view_of(), "http://evil.example:8765")
+        assert rejected.added_count == 0u64
+        assert rejected.duplicate_or_failed == 1u64
+        assert !rejected.error.is_empty()
+
+        let empty_ok = push_cards_to_ankiconnect("Hoofy", [], "http://127.0.0.1:8765")
+        assert empty_ok.added_count == 0u64
+        assert empty_ok.duplicate_or_failed == 0u64
+        assert empty_ok.error.is_empty()
+
+        // Process.Test returns exit 0 with empty stdout, so createDeck response is empty/unparseable.
+        let degraded = push_cards_to_ankiconnect("Hoofy", cards.view_of(), "http://localhost:8765")
+        assert degraded.added_count == 0u64
+        assert degraded.duplicate_or_failed == 1u64
+        assert !degraded.error.is_empty()
+
+        let default_ep = push_cards_to_ankiconnect("Hoofy", cards.view_of(), "")
+        assert default_ep.added_count == 0u64
+        assert default_ep.duplicate_or_failed == 1u64
+        assert !default_ep.error.is_empty()
+    }
+}
+
+test "render_digest_markdown emits YAML frontmatter, stats, context, notes, and export_digest_to_file writes under MemFs" {
+    provide { std.sys.MemFs } {
+        let digest = sample_digest_v03()
+        let md = render_digest_markdown(sample_book(), digest.clone())
+        assert md.starts_with("---\n")
+        assert md.contains("title: \"Ficciones\"")
+        assert md.contains("author: \"Jorge Luis Borges\"")
+        assert md.contains("format: epub")
+        assert md.contains("book_id: \"blake3-sample-01\"")
+        assert md.contains("total_blocks: 10")
+        assert md.contains("highlighted_blocks: 2")
+        assert md.contains("compression_pct: 80")
+        assert md.contains("tags: [hoofy-reader, digest, epub]")
+        assert md.contains("# Digest — Ficciones")
+        assert md.contains("2 de 10 bloques · 80% comprimido")
+        assert md.contains("## Capítulo I")
+        assert md.contains("## Capítulo II")
+        assert md.contains("### Cap. I · 12% · [Idea clave]")
+        assert md.contains("_Antes del pasaje._")
+        assert md.contains("> El pasaje clave.")
+        assert md.contains("_Después del pasaje._")
+        assert md.contains("- Nota adjunta uno.")
+        assert md.contains("- Nota adjunta dos.")
+        assert md.contains("Etiquetas: #datos #clave")
+
+        let empty_digest = hoofy.doc.BookDigest { total_blocks: 0u64, highlighted_blocks: 0u64, compression_pct: 0u8, items: [] }
+        let empty_md = render_digest_markdown(sample_book(), empty_digest)
+        assert empty_md.starts_with("---\n")
+        assert empty_md.contains("_No hay pasajes destacados para este filtro._")
+
+        let written = export_digest_to_file("/exports/digest/ficciones.md", sample_book(), digest)?
+        assert written == md.len()
+        let back = std.sys.Fs.read_text("/exports/digest/ficciones.md")?
+        assert back == md
+    }
+}
+
+test "book journal tombstones encode deterministically and write/read under MemFs" {
+    provide { std.sys.MemFs } {
+        let book = sample_book()
+        let notes = sample_notes()
+        let hls = sample_highlights()
+        let deleted_notes: [(str, i64)] = [("n-old", 450i64)]
+        let deleted_hls: [(str, i64)] = [("h-old", 460i64)]
+
+        let jsonl = encode_book_journal_with_tombstones(
+            book,
+            hls.view_of(),
+            notes.view_of(),
+            [],
+            .None,
+            deleted_notes,
+            deleted_hls,
+        )
+        let entries = decode_book_journal(jsonl)
+        let note_tomb = entries.filter { e => e.kind == "note" && e.id == "n-old" }
+        let hl_tomb = entries.filter { e => e.kind == "highlight" && e.id == "h-old" }
+        assert note_tomb.len() == 1u64
+        assert note_tomb[0u64].deleted
+        assert note_tomb[0u64].updated_at == 450i64
+        assert note_tomb[0u64].payload_json.is_empty()
+        assert hl_tomb.len() == 1u64
+        assert hl_tomb[0u64].deleted
+        assert hl_tomb[0u64].updated_at == 460i64
+
+        // Tombstones participate in LWW merges and remove local items older than them.
+        let local_note = hoofy.core.Note {
+            id: "n-old"
+            book_id: book.id.clone()
+            anchor: hoofy.core.Anchor.PdfText { page: 1u32, start_char: 0u32, end_char: 4u32, quads: [] }
+            location_label: "Pág. 2"
+            body_md: "Vieja"
+            updated_at: 100i64
+        }
+        let (merged_notes, n_applied, _n_skipped) = merge_notes_lww([local_note], entries.view_of())
+        assert n_applied >= 1u64
+        let has_n_old = merged_notes.any { n => n.id == "n-old" }
+        assert !has_n_old
+
+        std.sys.Fs.make_dir_all("/sync")?
+        let written = write_book_sync_journal_with_tombstones(
+            "/sync",
+            book,
+            hls.view_of(),
+            notes.view_of(),
+            [],
+            .None,
+            deleted_notes,
+            deleted_hls,
+        )?
+        assert written == jsonl.len()
+        let roundtrip = read_book_sync_journal("/sync", book.id)
+        assert roundtrip.len() == entries.len()
+    }
+}
+
+test "merge_bookmarks_lww merges updates, tombstones, and skipped stale entries" {
+    let local: Vec<hoofy.core.Bookmark> = [
+        hoofy.core.Bookmark {
+            id: "bm1"
+            book_id: "b1"
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 1u32, spine_index: .None, progress_bp: 100u16 }
+            location_label: "Pág. 2"
+            label: "Uno"
+            created_at: 100i64
+        },
+        hoofy.core.Bookmark {
+            id: "bm2"
+            book_id: "b1"
+            anchor: hoofy.core.Anchor.BookmarkSpot { page: 2u32, spine_index: .None, progress_bp: 200u16 }
+            location_label: "Pág. 3"
+            label: "Dos"
+            created_at: 200i64
+        },
+    ]
+    let updated_bm1 = hoofy.core.Bookmark {
+        id: "bm1"
+        book_id: "b1"
+        anchor: hoofy.core.Anchor.BookmarkSpot { page: 9u32, spine_index: .None, progress_bp: 900u16 }
+        location_label: "Pág. 10"
+        label: "Uno actualizado"
+        created_at: 300i64
+    }
+    let stale_bm2 = hoofy.core.Bookmark {
+        id: "bm2"
+        book_id: "b1"
+        anchor: hoofy.core.Anchor.BookmarkSpot { page: 2u32, spine_index: .None, progress_bp: 200u16 }
+        location_label: "Pág. 3"
+        label: "Viejo"
+        created_at: 150i64
+    }
+    let new_bm = hoofy.core.Bookmark {
+        id: "bm3"
+        book_id: "b1"
+        anchor: hoofy.core.Anchor.BookmarkSpot { page: 4u32, spine_index: .None, progress_bp: 400u16 }
+        location_label: "Pág. 5"
+        label: "Nuevo"
+        created_at: 250i64
+    }
+    let remote: Vec<SyncJournalEntry> = [
+        SyncJournalEntry { kind: "bookmark", id: "bm1", updated_at: 300i64, deleted: false, payload_json: std.json.encode(updated_bm1) },
+        SyncJournalEntry { kind: "bookmark", id: "bm2", updated_at: 150i64, deleted: false, payload_json: std.json.encode(stale_bm2) },
+        SyncJournalEntry { kind: "bookmark", id: "bm2", updated_at: 400i64, deleted: true, payload_json: "" },
+        SyncJournalEntry { kind: "bookmark", id: "bm3", updated_at: 250i64, deleted: false, payload_json: std.json.encode(new_bm) },
+    ]
+    let (merged, applied, skipped) = merge_bookmarks_lww(local.view_of(), remote.view_of())
+    assert applied == 3u64
+    assert skipped == 1u64
+    assert merged.len() == 2u64
+    assert merged[0u64].id == "bm1"
+    assert merged[0u64].label == "Uno actualizado"
+    assert merged[0u64].created_at == 300i64
+    assert merged[1u64].id == "bm3"
+    assert merged[1u64].label == "Nuevo"
+}
+
+test "merge_reading_state_lww handles newer updates, stale entries, tombstones, and empty local" {
+    let local = hoofy.core.ReadingState {
+        book_id: "b1"
+        anchor: hoofy.core.Anchor.BookmarkSpot { page: 1u32, spine_index: .None, progress_bp: 100u16 }
+        progress_bp: 100u16
+        updated_at: 100i64
+    }
+    let older = hoofy.core.ReadingState {
+        book_id: "b1"
+        anchor: hoofy.core.Anchor.BookmarkSpot { page: 0u32, spine_index: .None, progress_bp: 50u16 }
+        progress_bp: 50u16
+        updated_at: 50i64
+    }
+    let newer = hoofy.core.ReadingState {
+        book_id: "b1"
+        anchor: hoofy.core.Anchor.BookmarkSpot { page: 5u32, spine_index: .None, progress_bp: 500u16 }
+        progress_bp: 500u16
+        updated_at: 200i64
+    }
+    let stale_entries: Vec<SyncJournalEntry> = [
+        SyncJournalEntry { kind: "reading_state", id: "b1", updated_at: 50i64, deleted: false, payload_json: std.json.encode(older) },
+    ]
+    let (same, changed_stale) = merge_reading_state_lww(.Some(local.clone()), stale_entries.view_of())
+    assert !changed_stale
+    assert same is .Some(s0) && s0.progress_bp == 100u16
+
+    let newer_entries: Vec<SyncJournalEntry> = [
+        SyncJournalEntry { kind: "reading_state", id: "b1", updated_at: 200i64, deleted: false, payload_json: std.json.encode(newer) },
+    ]
+    let (updated, changed_newer) = merge_reading_state_lww(.Some(local.clone()), newer_entries.view_of())
+    assert changed_newer
+    assert updated is .Some(s1) && s1.progress_bp == 500u16
+
+    let tombstone: Vec<SyncJournalEntry> = [
+        SyncJournalEntry { kind: "reading_state", id: "b1", updated_at: 300i64, deleted: true, payload_json: "" },
+    ]
+    let (deleted, changed_deleted) = merge_reading_state_lww(.Some(local), tombstone.view_of())
+    assert changed_deleted
+    assert deleted is .None
+
+    let from_none: Vec<SyncJournalEntry> = [
+        SyncJournalEntry { kind: "reading_state", id: "b9", updated_at: 150i64, deleted: false, payload_json: std.json.encode(hoofy.core.ReadingState { book_id: "b9", anchor: hoofy.core.Anchor.BookmarkSpot { page: 2u32, spine_index: .None, progress_bp: 200u16 }, progress_bp: 200u16, updated_at: 150i64 }) },
+    ]
+    let (fresh, changed_fresh) = merge_reading_state_lww(.None, from_none.view_of())
+    assert changed_fresh
+    assert fresh is .Some(s2) && s2.book_id == "b9"
+
+    // A newer tombstone on a missing local prevents older remote state from resurrecting it.
+    let tomb_and_old: Vec<SyncJournalEntry> = [
+        SyncJournalEntry { kind: "reading_state", id: "b9", updated_at: 300i64, deleted: true, payload_json: "" },
+        SyncJournalEntry { kind: "reading_state", id: "b9", updated_at: 150i64, deleted: false, payload_json: std.json.encode(hoofy.core.ReadingState { book_id: "b9", anchor: hoofy.core.Anchor.BookmarkSpot { page: 2u32, spine_index: .None, progress_bp: 200u16 }, progress_bp: 200u16, updated_at: 150i64 }) },
+    ]
+    let (still_none, changed_none) = merge_reading_state_lww(.None, tomb_and_old.view_of())
+    assert still_none is .None
+    assert !changed_none
+}
+
+test "list_sync_journal_book_ids scans journals directory sorted and ignores non-jsonl" {
+    provide { std.sys.MemFs } {
+        assert list_sync_journal_book_ids("/missing").is_empty()
+        std.sys.Fs.make_dir_all("/libsync/journals/sub.jsonl")?
+        std.sys.write_text("/libsync/journals/book-b.jsonl", "{}\n")?
+        std.sys.write_text("/libsync/journals/book-a.jsonl", "{}\n")?
+        std.sys.write_text("/libsync/journals/notes.txt", "ignore")?
+        std.sys.write_text("/libsync/journals/.jsonl", "ignore")?
+        let ids = list_sync_journal_book_ids("/libsync")
+        assert ids.len() == 2u64
+        assert ids[0u64] == "book-a"
+        assert ids[1u64] == "book-b"
+    }
+}
+
+test "parse_obsidian_edits flags standalone highlight blocks with is_highlight" {
+    let md = "<!-- hoofy:note:note-1 -->\n<!-- hoofy:body:start:note-1 -->\nNota normal\n<!-- hoofy:body:end:note-1 -->\n\n<!-- hoofy:hl:hl-2 -->\n> Cita\n<!-- hoofy:body:start:hl-2 -->\nComentario en subrayado\n<!-- hoofy:body:end:hl-2 -->\n"
+    let edits = parse_obsidian_edits(md)
+    assert edits.len() == 2u64
+    assert edits[0u64].note_id == "note-1"
+    assert !edits[0u64].is_highlight
+    assert edits[1u64].note_id == "hl-2"
+    assert edits[1u64].is_highlight
+    assert edits[1u64].body_md == "Comentario en subrayado"
+}

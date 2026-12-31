@@ -1,0 +1,253 @@
+/// Offline Read-Aloud speech engine detection and argv-safe async playback control.
+namespace hoofy.platform
+
+priv fn tts_probe_version(program: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "--version")
+    let res = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return false }
+    let code_ok = match res.status {
+        .Code { code } => code == 0u8
+        _ => false
+    }
+    if !code_ok {
+        return false
+    }
+    !res.stdout.trim().is_empty() || !res.stderr.trim().is_empty()
+}
+
+priv fn tts_probe_say() -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("say")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, "?")
+    let res = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return false }
+    let code_ok = match res.status {
+        .Code { code } => code == 0u8
+        _ => false
+    }
+    code_ok && (!res.stdout.trim().is_empty() || !res.stderr.trim().is_empty())
+}
+
+priv fn tts_probe_windows_speech() -> bool needs { std.sys.Process } {
+    let ps = "Add-Type -AssemblyName System.Speech -ErrorAction Stop; if ([type]::GetType('System.Speech.Synthesis.SpeechSynthesizer, System.Speech')) { Write-Output 'System.Speech.Synthesis.SpeechSynthesizer' }"
+    let cmd = std.sys.command("powershell.exe")
+    std.sys.arg(mut cmd, "-NoProfile")
+    std.sys.arg(mut cmd, "-NonInteractive")
+    std.sys.arg(mut cmd, "-Command")
+    std.sys.arg(mut cmd, ps)
+    let res = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => return false }
+    let code_ok = match res.status {
+        .Code { code } => code == 0u8
+        _ => false
+    }
+    code_ok && (!res.stdout.trim().is_empty() || !res.stderr.trim().is_empty())
+}
+
+/// Detect the available offline speech engine for the current platform.
+/// Linux: `spd-say`, `espeak-ng`, `espeak`; macOS: `say`; Windows: `powershell` System.Speech.
+pub fn detect_tts_engine() -> Option<str> needs { std.sys.Process } {
+    match std.os.target() {
+        .MacOs => {
+            if tts_probe_say() {
+                .Some("say")
+            } else {
+                .None
+            }
+        }
+        .Windows => {
+            if tts_probe_windows_speech() {
+                .Some("powershell")
+            } else {
+                .None
+            }
+        }
+        _ => {
+            if tts_probe_version("spd-say") {
+                return .Some("spd-say")
+            }
+            if tts_probe_version("espeak-ng") {
+                return .Some("espeak-ng")
+            }
+            if tts_probe_version("espeak") {
+                return .Some("espeak")
+            }
+            .None
+        }
+    }
+}
+
+/// Sanitize read-aloud text so a leading `-` can never be parsed as a CLI flag.
+pub fn sanitize_tts_text(text: str) -> str {
+    let trimmed = text.trim()
+    if trimmed.is_empty() {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(trimmed.len() + 1u64)
+    if trimmed.starts_with("-") {
+        out.push_byte(32u8)
+    }
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 0u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => trimmed.clone() }
+}
+
+/// Validate and normalize a BCP-47-ish language code; empty when unsafe or invalid.
+pub fn sanitize_tts_lang_code(lang_code: str) -> str {
+    let trimmed = lang_code.trim()
+    if trimmed.is_empty() || trimmed.starts_with("-") {
+        return ""
+    }
+    let out = std.bytes.Bytes.with_capacity(trimmed.len())
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        let alpha = (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        let digit = b >= 48u8 && b <= 57u8
+        if alpha || digit || b == 45u8 || b == 95u8 {
+            out.push_byte(b)
+        } else {
+            return ""
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Build an argv vector (never a shell string) for the selected speech engine.
+pub fn build_tts_argv(engine: str, text: str, lang_code: str) -> Vec<str> {
+    let clean_text = sanitize_tts_text(text)
+    let lang = sanitize_tts_lang_code(lang_code)
+    let argv: Vec<str> = []
+    if engine == "spd-say" {
+        argv.push("spd-say")
+        if !lang.is_empty() {
+            argv.push("-l")
+            argv.push(lang)
+        }
+        argv.push(clean_text)
+    } else if engine == "espeak-ng" || engine == "espeak" {
+        argv.push(engine.clone())
+        if !lang.is_empty() {
+            argv.push("-v")
+            argv.push(lang)
+        }
+        argv.push(clean_text)
+    } else if engine == "say" {
+        argv.push("say")
+        argv.push(clean_text)
+    } else if engine == "powershell" {
+        argv.push("powershell.exe")
+        argv.push("-NoProfile")
+        argv.push("-NonInteractive")
+        argv.push("-Command")
+        let quoted = ps_single_quote(clean_text)
+        argv.push("Add-Type -AssemblyName System.Speech; $$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $$s.Speak([string]${quoted})")
+    }
+    argv
+}
+
+priv fn tts_run_quiet(argv: Vec<str>) needs { std.sys.Process } {
+    let cmd = std.sys.argv_command(argv)
+    let _ = try { std.sys.Process.run_status(cmd)?; true } catch { _ => false }
+}
+
+/// Start speaking `text` asynchronously with a detached argv-safe engine process.
+/// Returns the selected engine name on success, or `.None` when no engine/spawn is available.
+pub fn speak_text_async(text: str, lang_code: str) -> Option<str> needs { std.sys.Process } {
+    if text.trim().is_empty() {
+        return .None
+    }
+    let engine = detect_tts_engine()?
+    let argv = build_tts_argv(engine, text, lang_code)
+    if argv.is_empty() {
+        return .None
+    }
+    let cmd = std.sys.argv_command(argv)
+    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    let detached_pid = std.sys.IoChild.detach(move child).unwrap_or_else { move e => {
+        std.sys.IoChild.abort(move e.child)
+        0u32
+    } }
+    if detached_pid == 0u32 {
+        .None
+    } else {
+        .Some(engine)
+    }
+}
+
+/// Stop/cancel active read-aloud speech using engine-native cancellation or safe exact-name kills.
+pub fn stop_tts() needs { std.sys.Process } {
+    match std.os.target() {
+        .MacOs => {
+            tts_run_quiet(["pkill", "-x", "say"])
+        }
+        .Windows => {
+            let cmd = std.sys.command("powershell.exe")
+            std.sys.arg(mut cmd, "-NoProfile")
+            std.sys.arg(mut cmd, "-NonInteractive")
+            std.sys.arg(mut cmd, "-Command")
+            std.sys.arg(mut cmd, "Add-Type -AssemblyName System.Speech; $$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; $$s.SpeakAsyncCancelAll()")
+            let _ = try { std.sys.Process.run_status(cmd)?; true } catch { _ => false }
+        }
+        _ => {
+            tts_run_quiet(["spd-say", "-C"])
+            tts_run_quiet(["pkill", "-x", "espeak-ng"])
+            tts_run_quiet(["pkill", "-x", "espeak"])
+        }
+    }
+}
+
+test "sanitize_tts_text and build_tts_argv neutralize leading dashes and shell metacharacters" {
+    assert sanitize_tts_text("   ") == ""
+    assert sanitize_tts_text("hola mundo") == "hola mundo"
+    assert sanitize_tts_text("--help -v") == " --help -v"
+    assert !sanitize_tts_text("-o /tmp/evil").starts_with("-")
+    assert sanitize_tts_text("a\x00b") == "a b"
+
+    assert sanitize_tts_lang_code("es-ES") == "es-ES"
+    assert sanitize_tts_lang_code("es_ES") == "es_ES"
+    assert sanitize_tts_lang_code("-x") == ""
+    assert sanitize_tts_lang_code("es ES") == ""
+    assert sanitize_tts_lang_code("") == ""
+
+    let spd = build_tts_argv("spd-say", "-rf --help", "es-ES")
+    assert spd.len() == 4u64
+    assert spd[0u64] == "spd-say"
+    assert spd[1u64] == "-l"
+    assert spd[2u64] == "es-ES"
+    assert spd[3u64] == " -rf --help"
+
+    let esp = build_tts_argv("espeak-ng", "hola", "es")
+    assert esp.len() == 4u64
+    assert esp[0u64] == "espeak-ng"
+    assert esp[1u64] == "-v"
+    assert esp[2u64] == "es"
+    assert esp[3u64] == "hola"
+
+    let say = build_tts_argv("say", "-x", "")
+    assert say.len() == 2u64
+    assert say[0u64] == "say"
+    assert say[1u64] == " -x"
+
+    let ps = build_tts_argv("powershell", "hola", "es")
+    assert ps.len() == 5u64
+    assert ps[0u64] == "powershell.exe"
+    assert ps[4u64].contains("System.Speech.Synthesis.SpeechSynthesizer")
+    assert ps[4u64].contains("'hola'")
+
+    assert build_tts_argv("unknown-engine", "hola", "es").is_empty()
+}
+
+test "detect_tts_engine, speak_text_async, and stop_tts degrade safely under Process.Test" {
+    provide { std.sys.Process.Test } {
+        assert detect_tts_engine() is .None
+        assert speak_text_async("hola", "es") is .None
+        assert speak_text_async("", "es") is .None
+        stop_tts()
+    }
+}

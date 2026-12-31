@@ -447,6 +447,157 @@ pub fn pick_export_save_dialog(default_path: str) -> Option<str> needs { std.sys
     }
 }
 
+/// Try opening a native folder chooser on Linux (`zenity`/`kdialog`), macOS (`osascript`),
+/// or Windows (WinForms `FolderBrowserDialog` via PowerShell), returning `.None` on cancel.
+pub fn pick_folder_dialog() -> Option<str> needs { std.sys.Process } {
+    match std.os.target() {
+        .MacOs => {
+            let script = "POSIX path of (choose folder with prompt \"Seleccionar carpeta para Hoofy Reader\")"
+            let cmd = std.sys.command("osascript")
+            std.sys.arg(mut cmd, "-e")
+            std.sys.arg(mut cmd, script)
+            let _ = try {
+                let res = std.sys.Process.run(cmd)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+            .None
+        }
+        .Windows => {
+            let ps = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; $$d=New-Object System.Windows.Forms.FolderBrowserDialog; $$d.Description='Seleccionar carpeta para Hoofy Reader'; $$d.ShowNewFolderButton=$$true; if($$d.ShowDialog() -eq 'OK'){ Write-Output $$d.SelectedPath }"
+            let cmd = std.sys.command("powershell.exe")
+            std.sys.arg(mut cmd, "-NoProfile")
+            std.sys.arg(mut cmd, "-NonInteractive")
+            std.sys.arg(mut cmd, "-STA")
+            std.sys.arg(mut cmd, "-Command")
+            std.sys.arg(mut cmd, ps)
+            let _ = try {
+                let res = std.sys.Process.run(cmd)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+            .None
+        }
+        _ => {
+            let z = std.sys.command("zenity")
+            std.sys.arg(mut z, "--file-selection")
+            std.sys.arg(mut z, "--directory")
+            std.sys.arg(mut z, "--title=Seleccionar carpeta para Hoofy Reader")
+            let _ = try {
+                let res = std.sys.Process.run(z)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+
+            let k = std.sys.command("kdialog")
+            std.sys.arg(mut k, "--getexistingdirectory")
+            std.sys.arg(mut k, ".")
+            std.sys.arg(mut k, "--title=Seleccionar carpeta para Hoofy Reader")
+            let _ = try {
+                let res = std.sys.Process.run(k)?
+                let trimmed = res.stdout.trim()
+                if !trimmed.is_empty() { return .Some(trimmed) }
+                false
+            } catch { _ => false }
+
+            .None
+        }
+    }
+}
+
+/// True for book/document file extensions supported by Hoofy Reader (case-insensitive).
+pub fn is_supported_book_filename(name: str) -> bool {
+    let lower = hoofy.core.to_ascii_lower(name.trim())
+    if lower.is_empty() {
+        return false
+    }
+    lower.ends_with(".pdf") || lower.ends_with(".epub") || lower.ends_with(".mobi") ||
+    lower.ends_with(".prc") || lower.ends_with(".azw") || lower.ends_with(".cbz") ||
+    lower.ends_with(".cbr") || lower.ends_with(".cb7") || lower.ends_with(".md") ||
+    lower.ends_with(".markdown") || lower.ends_with(".txt") || lower.ends_with(".html") ||
+    lower.ends_with(".htm") || lower.ends_with(".fb2")
+}
+
+priv fn scan_books_recursive(dir: str, depth: u8, max_depth: u8, mut out: Vec<str>) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for de in entries {
+        let name = de.name.clone()
+        if name.is_empty() || name == "." || name == ".." {
+            continue
+        }
+        if name.starts_with(".") {
+            continue
+        }
+        let lower = hoofy.core.to_ascii_lower(name.clone())
+        if lower == "__macosx" {
+            continue
+        }
+        let full = std.path.join(dir, name.clone())
+        if de.kind == .Dir {
+            if depth < max_depth {
+                scan_books_recursive(full, depth + 1u8, max_depth, mut out)
+            }
+        } else if is_supported_book_filename(name) {
+            out.push(full)
+        }
+    }
+}
+
+/// Recursively scan `root_dir` for supported book files, skipping hidden entries and `__MACOSX`.
+/// `max_depth` counts subdirectory levels below the root (`0` scans only root files).
+/// Returns lexicographically sorted absolute/joined paths.
+pub fn scan_books_in_folder(root_dir: str, max_depth: u8) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let root = root_dir.trim()
+    if root.is_empty() {
+        return out
+    }
+    scan_books_recursive(root, 0u8, max_depth, mut out)
+    out.sort_by { (a: str, b: str) -> std.Ordering =>
+        if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }
+    out
+}
+
+priv fn fingerprint_open_fd(fd: std.os.Fd) -> Option<str> needs { std.sys.Fs } {
+    let size = try { std.sys.Fs.size(fd)? } catch { std.sys.IoError { .. } => return .None }
+    let cap: u64 = 65536u64
+    let head_len = std.num.min<u64>(size, cap)
+    let tail_len = head_len
+    let tail_start = if size > cap { size - cap } else { 0u64 }
+    let head = std.bytes.Bytes.with_capacity(head_len)
+    if head_len > 0u64 {
+        let _ = try { std.sys.Fs.read_at(fd, 0u64, head_len, mut head)? } catch {
+            std.sys.IoError { .. } => return .None
+        }
+    }
+    let tail = std.bytes.Bytes.with_capacity(tail_len)
+    if tail_len > 0u64 {
+        let _ = try { std.sys.Fs.read_at(fd, tail_start, tail_len, mut tail)? } catch {
+            std.sys.IoError { .. } => return .None
+        }
+    }
+    .Some(hoofy.core.fingerprint_book(size, head.view_of(), tail.view_of()))
+}
+
+/// Fast, move/rename-resilient BLAKE3 fingerprint reading only file size + first/last 64KB via
+/// `Fs.open`/`size`/`read_at` so large books never load fully into memory.
+pub fn fingerprint_file_fast(path: str) -> str needs { std.sys.Fs } {
+    let clean = path.trim()
+    let fd = try { std.sys.Fs.open(clean, .Read)? } catch {
+        std.sys.IoError { .. } => return hoofy.core.hash_bytes_hex(std.bytes.of_str(clean).view_of())
+    }
+    let computed = fingerprint_open_fd(fd)
+    std.sys.Fs.close_quiet(fd)
+    match computed {
+        .Some(fp) => fp
+        .None => hoofy.core.hash_bytes_hex(std.bytes.of_str(clean).view_of())
+    }
+}
+
 test "platform paths and user theme directory loading work cleanly under MemFs" {
     provide { std.sys.MemFs } {
         let p = AppPaths {
@@ -515,4 +666,121 @@ test "font parsing and cross-platform dialog quoting helpers are safe and determ
     assert applescript_quote("a\"b\\c.md") == "\"a\\\"b\\\\c.md\""
     assert basename_of("C:\\Users\\Alex\\libro.md") == "libro.md"
     assert basename_of("/Users/alex/libro.md") == "libro.md"
+}
+
+test "is_supported_book_filename recognizes all supported extensions case-insensitively" {
+    assert is_supported_book_filename("book.pdf")
+    assert is_supported_book_filename("BOOK.EPUB")
+    assert is_supported_book_filename("a.mobi")
+    assert is_supported_book_filename("a.prc")
+    assert is_supported_book_filename("a.azw")
+    assert is_supported_book_filename("a.cbz")
+    assert is_supported_book_filename("a.cbr")
+    assert is_supported_book_filename("a.cb7")
+    assert is_supported_book_filename("notes.md")
+    assert is_supported_book_filename("notes.MARKDOWN")
+    assert is_supported_book_filename("notes.txt")
+    assert is_supported_book_filename("page.html")
+    assert is_supported_book_filename("page.htm")
+    assert is_supported_book_filename("book.fb2")
+
+    assert !is_supported_book_filename("archive.zip")
+    assert !is_supported_book_filename("cover.jpg")
+    assert !is_supported_book_filename("book.epubx")
+    assert !is_supported_book_filename("README")
+    assert !is_supported_book_filename("")
+}
+
+test "pick_folder_dialog degrades gracefully under Process.Test" {
+    provide { std.sys.Process.Test } {
+        assert pick_folder_dialog() is .None
+    }
+}
+
+test "scan_books_in_folder recurses with depth limit, skips hidden and __MACOSX, and sorts paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/library/sub/deep")?
+        std.sys.Fs.make_dir_all("/library/.hidden")?
+        std.sys.Fs.make_dir_all("/library/__MACOSX")?
+        std.sys.Fs.make_dir_all("/library/sub/__MACOSX")?
+        std.sys.write_text("/library/a.pdf", "pdf")?
+        std.sys.write_text("/library/b.epub", "epub")?
+        std.sys.write_text("/library/cover.jpg", "jpg")?
+        std.sys.write_text("/library/.secret.pdf", "pdf")?
+        std.sys.write_text("/library/sub/c.md", "md")?
+        std.sys.write_text("/library/sub/deep/d.txt", "txt")?
+        std.sys.write_text("/library/.hidden/e.pdf", "pdf")?
+        std.sys.write_text("/library/__MACOSX/f.pdf", "pdf")?
+        std.sys.write_text("/library/sub/__MACOSX/g.pdf", "pdf")?
+        std.sys.write_text("/library/sub/.hidden.pdf", "pdf")?
+
+        let d0 = scan_books_in_folder("/library", 0u8)
+        assert d0.len() == 2u64
+        assert d0[0u64] == "/library/a.pdf"
+        assert d0[1u64] == "/library/b.epub"
+
+        let d1 = scan_books_in_folder("/library", 1u8)
+        assert d1.len() == 3u64
+        assert d1[0u64] == "/library/a.pdf"
+        assert d1[1u64] == "/library/b.epub"
+        assert d1[2u64] == "/library/sub/c.md"
+
+        let d2 = scan_books_in_folder("/library", 2u8)
+        assert d2.len() == 4u64
+        assert d2[3u64] == "/library/sub/deep/d.txt"
+
+        assert scan_books_in_folder("/missing", 3u8).is_empty()
+        assert scan_books_in_folder("", 3u8).is_empty()
+    }
+}
+
+test "fingerprint_file_fast matches head/tail BLAKE3 fingerprint and never needs full read" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/books")?
+        let small_text = "Hoofy small book"
+        std.sys.write_text("/books/small.bin", small_text)?
+        let small_raw = std.sys.Fs.read("/books/small.bin")?
+        let small_n = small_raw.len()
+        let expected_small = hoofy.core.fingerprint_book(small_n, small_raw.view_of()[0u64..small_n], small_raw.view_of()[0u64..small_n])
+        assert fingerprint_file_fast("/books/small.bin") == expected_small
+
+        let big_buf = std.bytes.Bytes.with_capacity(150000u64)
+        for i in 0..150000u64 {
+            let code = 65u64 + (i % 26u64)
+            big_buf.push_byte(code.to_u8())
+        }
+        let big_text = big_buf.to_str() catch { std.Malformed { .. } => "" }
+        std.sys.write_text("/books/big.bin", big_text)?
+
+        let big_raw = std.sys.Fs.read("/books/big.bin")?
+        let n = big_raw.len()
+        let cap: u64 = 65536u64
+        let expected_big = hoofy.core.fingerprint_book(
+            n,
+            big_raw.view_of()[0u64..cap],
+            big_raw.view_of()[(n - cap)..n],
+        )
+        let fast_big = fingerprint_file_fast("/books/big.bin")
+        assert fast_big == expected_big
+
+        // Different trailing byte changes the fingerprint.
+        let altered_buf = std.bytes.Bytes.with_capacity(150000u64)
+        for i in 0..150000u64 {
+            let code = if i + 1u64 == 150000u64 { 90u64 } else { 65u64 + (i % 26u64) }
+            altered_buf.push_byte(code.to_u8())
+        }
+        let altered_text = altered_buf.to_str() catch { std.Malformed { .. } => "" }
+        std.sys.write_text("/books/big-altered.bin", altered_text)?
+        assert fingerprint_file_fast("/books/big-altered.bin") != fast_big
+
+        std.sys.write_text("/books/empty.bin", "")?
+        let empty_raw = std.sys.Fs.read("/books/empty.bin")?
+        let expected_empty = hoofy.core.fingerprint_book(0u64, empty_raw.view_of()[0u64..0u64], empty_raw.view_of()[0u64..0u64])
+        assert fingerprint_file_fast("/books/empty.bin") == expected_empty
+
+        let missing_a = fingerprint_file_fast("/books/missing.bin")
+        let missing_b = fingerprint_file_fast("/books/missing.bin")
+        assert missing_a == missing_b
+        assert missing_a.len() == 64u64
+    }
 }
