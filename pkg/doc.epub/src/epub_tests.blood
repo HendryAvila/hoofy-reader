@@ -61,3 +61,143 @@ test "epub parser reads container, OPF metadata, NCX TOC and chapters" {
     assert doc.chapters[0u64].blocks[2u64].text.contains("galerías hexagonales")
     assert doc.chapters[1u64].blocks[1u64].text.contains("Pensé en un laberinto")
 }
+
+test "epub3 parser prefers nav.xhtml hierarchical TOC and reads series language RTL metadata" {
+    let container = r##"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"##
+    let opf = r##"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Crónicas del sur</dc:title>
+    <dc:creator>Autora Ejemplo</dc:creator>
+    <dc:language>es</dc:language>
+    <meta property="belongs-to-collection" id="c01">Crónicas</meta>
+    <meta property="group-position">3</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="c1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx" page-progression-direction="rtl">
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>"##
+    let old_ncx = r##"<?xml version="1.0"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/"><navMap>
+  <navPoint id="old"><navLabel><text>Viejo índice</text></navLabel><content src="text/ch1.xhtml"/></navPoint>
+</navMap></ncx>"##
+    let nav = r##"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+  <nav epub:type="toc" id="toc">
+    <h1>Contenidos</h1>
+    <ol>
+      <li><a href="text/ch1.xhtml">Capítulo 1</a>
+        <ol>
+          <li><a href="text/ch1.xhtml#s1">Sección 1.1</a></li>
+          <li><a href="text/ch1.xhtml#s2">Sección 1.2</a></li>
+        </ol>
+      </li>
+      <li><a href="text/ch2.xhtml">Capítulo 2</a></li>
+    </ol>
+  </nav>
+  <nav epub:type="landmarks"><ol><li><a href="text/ch2.xhtml">Fin</a></li></ol></nav>
+</body></html>"##
+    let ch1 = "<html><body><h1 id=\"c1\">Capítulo 1</h1><p id=\"fn1\">Texto con <b>énfasis</b>.</p></body></html>"
+    let ch2 = "<html><body><h1>Capítulo 2</h1><p>Segundo capítulo.</p></body></html>"
+
+    let z = zip.Archive.new()
+    z.put("mimetype", std.bytes.of_str("application/epub+zip").view_of(), .Stored)?
+    z.put("META-INF/container.xml", std.bytes.of_str(container).view_of(), .Deflated)?
+    z.put("OEBPS/content.opf", std.bytes.of_str(opf).view_of(), .Deflated)?
+    z.put("OEBPS/toc.ncx", std.bytes.of_str(old_ncx).view_of(), .Deflated)?
+    z.put("OEBPS/nav.xhtml", std.bytes.of_str(nav).view_of(), .Deflated)?
+    z.put("OEBPS/text/ch1.xhtml", std.bytes.of_str(ch1).view_of(), .Deflated)?
+    z.put("OEBPS/text/ch2.xhtml", std.bytes.of_str(ch2).view_of(), .Deflated)?
+    let wire = zip.Archive.to_bytes(z)
+
+    let doc = EpubDoc.open_bytes("fallback", wire.view_of())?
+    assert doc.language == "es"
+    assert doc.series == "Crónicas"
+    assert doc.series_index == 3u32
+    assert doc.is_rtl
+    assert doc.toc.len() == 4u64
+    assert doc.toc[0u64].title == "Capítulo 1" && doc.toc[0u64].level == 0u8 && doc.toc[0u64].page_index == 0u32
+    assert doc.toc[1u64].title == "Sección 1.1" && doc.toc[1u64].level == 1u8 && doc.toc[1u64].page_index == 0u32
+    assert doc.toc[2u64].title == "Sección 1.2" && doc.toc[2u64].level == 1u8 && doc.toc[2u64].page_index == 0u32
+    assert doc.toc[3u64].title == "Capítulo 2" && doc.toc[3u64].level == 0u8 && doc.toc[3u64].page_index == 1u32
+    // Old NCX entry must not leak in when nav is present
+    assert doc.toc[0u64].title != "Viejo índice"
+    assert doc.chapters[0u64].blocks[0u64].anchor_id == "c1"
+    assert doc.chapters[0u64].blocks[1u64].anchor_id == "fn1"
+    assert doc.chapters[0u64].blocks[1u64].spans.len() == 1u64
+    assert doc.chapters[0u64].blocks[1u64].spans[0u64].bold
+}
+
+test "epub2 parser preserves NCX nesting depth and fragment subsections with calibre metadata" {
+    let container = r##"<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"##
+    let opf = r##"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Fundación</dc:title>
+    <dc:creator>Isaac Asimov</dc:creator>
+    <dc:language>en</dc:language>
+    <meta name="calibre:series" content="Ciclo Trántor"/>
+    <meta name="calibre:series_index" content="2.0"/>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="c1" href="text/chapitre-%C3%A9.xhtml" media-type="application/xhtml+xml"/>
+    <item id="c2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="c1"/>
+    <itemref idref="c2"/>
+  </spine>
+</package>"##
+    let ncx = r##"<?xml version="1.0" encoding="utf-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+  <navMap>
+    <navPoint id="p1"><navLabel><text>Parte I</text></navLabel><content src="text/chapitre-%C3%A9.xhtml"/>
+      <navPoint id="s1"><navLabel><text>Sección A</text></navLabel><content src="text/chapitre-%C3%A9.xhtml#a"/></navPoint>
+      <navPoint id="s2"><navLabel><text>Sección B</text></navLabel><content src="text/chapitre-%C3%A9.xhtml#b"/></navPoint>
+    </navPoint>
+    <navPoint id="p2"><navLabel><text>Parte II</text></navLabel><content src="text/ch2.xhtml"/></navPoint>
+  </navMap>
+</ncx>"##
+    let ch1 = "<html><body><h1>Parte I</h1><p>Texto.</p></body></html>"
+    let ch2 = "<html><body><h1>Parte II</h1><p>Más texto.</p></body></html>"
+
+    let z = zip.Archive.new()
+    z.put("mimetype", std.bytes.of_str("application/epub+zip").view_of(), .Stored)?
+    z.put("META-INF/container.xml", std.bytes.of_str(container).view_of(), .Deflated)?
+    z.put("OEBPS/content.opf", std.bytes.of_str(opf).view_of(), .Deflated)?
+    z.put("OEBPS/toc.ncx", std.bytes.of_str(ncx).view_of(), .Deflated)?
+    z.put("OEBPS/text/chapitre-é.xhtml", std.bytes.of_str(ch1).view_of(), .Deflated)?
+    z.put("OEBPS/text/ch2.xhtml", std.bytes.of_str(ch2).view_of(), .Deflated)?
+    let wire = zip.Archive.to_bytes(z)
+
+    let doc = EpubDoc.open_bytes("fallback", wire.view_of())?
+    assert doc.language == "en"
+    assert doc.series == "Ciclo Trántor"
+    assert doc.series_index == 2u32
+    assert !doc.is_rtl
+    assert doc.chapters.len() == 2u64
+    assert doc.toc.len() == 4u64
+    assert doc.toc[0u64].title == "Parte I" && doc.toc[0u64].level == 0u8 && doc.toc[0u64].page_index == 0u32
+    assert doc.toc[1u64].title == "Sección A" && doc.toc[1u64].level == 1u8 && doc.toc[1u64].page_index == 0u32
+    assert doc.toc[2u64].title == "Sección B" && doc.toc[2u64].level == 1u8 && doc.toc[2u64].page_index == 0u32
+    assert doc.toc[3u64].title == "Parte II" && doc.toc[3u64].level == 0u8 && doc.toc[3u64].page_index == 1u32
+}

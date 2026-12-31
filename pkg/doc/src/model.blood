@@ -48,12 +48,26 @@ pub enum ReflowBlockKind {
     Image,
 }
 
+/// Inline formatting range inside a reflowable block, in UTF-8 byte offsets over `ReflowBlock.text`.
+@derive(Eq, std.Json)
+pub struct InlineStyleSpan {
+    pub start_byte: u32
+    pub end_byte: u32
+    pub bold: bool = false
+    pub italic: bool = false
+    pub code: bool = false
+    pub sup: bool = false
+    pub href: str = ""
+}
+
 /// One reflowable text block with a stable `block_index` used by `Anchor.ReflowRange`.
 @derive(Eq, std.Json)
 pub struct ReflowBlock {
     pub block_index: u32
     pub kind: ReflowBlockKind
     pub text: str
+    pub spans: Vec<InlineStyleSpan> = []
+    pub anchor_id: str = ""
 }
 
 /// One spine chapter in an EPUB or MOBI book.
