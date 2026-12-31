@@ -27,12 +27,12 @@ paru -S hoofy-reader-bin
    makepkg --printsrcinfo > .SRCINFO
    ```
 
-4. Build locally to verify, then push `PKGBUILD`, `.SRCINFO`, and
-   `hoofy-reader.xml` to the AUR repository:
+4. Build locally to verify, then push `PKGBUILD`, `.SRCINFO`,
+   `hoofy-reader-bin.install`, and `hoofy-reader.xml` to the AUR repository:
 
    ```sh
    makepkg -si
-   git add PKGBUILD .SRCINFO hoofy-reader.xml
+   git add PKGBUILD .SRCINFO hoofy-reader-bin.install hoofy-reader.xml
    git commit -m "Update to <version>"
    git push aur master
    ```

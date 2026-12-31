@@ -277,6 +277,7 @@ pub fn delete_book(book_id: str) needs { sql.Db } fails { sql.Error } {
         let _ = tx.exec(sql"DELETE FROM bookmarks WHERE book_id = $book_id")?
         let _ = tx.exec(sql"DELETE FROM notes WHERE book_id = $book_id")?
         let _ = tx.exec(sql"DELETE FROM highlights WHERE book_id = $book_id")?
+        let _ = tx.exec(sql"DELETE FROM sync_tombstones WHERE book_id = $book_id")?
         let _ = tx.exec(sql"DELETE FROM reading_state WHERE book_id = $book_id")?
         if has_fts {
             let _ = tx.exec(sql"DELETE FROM search_fts WHERE book_id = $book_id")?

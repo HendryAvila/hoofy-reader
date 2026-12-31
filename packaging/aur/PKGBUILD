@@ -20,10 +20,11 @@ depends=(
     'vulkan-icd-loader'
 )
 makedepends=('tar')
+install=hoofy-reader-bin.install
 source=('hoofy-reader.xml')
 source_x86_64=("${_name}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download/v${pkgver}/${_name}-${pkgver}-linux-x86_64.tar.gz")
 source_aarch64=("${_name}-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/${_name}-${pkgver}-linux-arm64.tar.gz")
-noextract=()
+noextract=("${_name}-${pkgver}-linux-x86_64.tar.gz" "${_name}-${pkgver}-linux-aarch64.tar.gz")
 # Replace SKIP with the SHA-256 values from the release SHA256SUMS.txt before publishing.
 sha256sums=('SKIP')
 sha256sums_x86_64=('SKIP')
@@ -58,15 +59,4 @@ package() {
     install -Dm644 "${srcdir}/${_name}.desktop" "$pkgdir/usr/share/applications/${_name}.desktop"
 
     ln -s "/opt/${_name}/bin/${_name}" "$pkgdir/usr/bin/${_name}"
-}
-
-post_install() {
-    update-desktop-database -q usr/share/applications 2>/dev/null || true
-    update-mime-database usr/share/mime 2>/dev/null || true
-    gtk-update-icon-cache -q -t usr/share/icons/hicolor 2>/dev/null || true
-    xdg-mime default hoofy-reader.desktop x-scheme-handler/hoofy 2>/dev/null || true
-}
-
-post_upgrade() {
-    post_install
 }

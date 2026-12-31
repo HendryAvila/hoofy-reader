@@ -204,6 +204,11 @@ test "delete_book cascades related tables and incremental FTS stays consistent" 
             created_at: 37i64
         })?
 
+        // Record tombstones for both books: deleting b-1 must clean only its own tombstones.
+        record_tombstone("note", "n-tomb", "b-1", 38i64)?
+        record_tombstone("highlight", "h-tomb", "b-1", 39i64)?
+        record_tombstone("note", "n-keep", "b-2", 40i64)?
+
         // Incremental sync indexes only this book's rows and is immediately searchable.
         sync_book_search_index("b-1")?
         assert search_global("B-trees", 10u32)?.len() >= 1u64
@@ -233,6 +238,8 @@ test "delete_book cascades related tables and incremental FTS stays consistent" 
         assert sql"SELECT COUNT(*) FROM review_cards".scalar<i64>()? == 0i64
         assert sql"SELECT COUNT(*) FROM note_links".scalar<i64>()? == 0i64
         assert sql"SELECT COUNT(*) FROM search_fts WHERE book_id = 'b-1'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM sync_tombstones WHERE book_id = 'b-1'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM sync_tombstones WHERE book_id = 'b-2'".scalar<i64>()? == 1i64
         // Shelf itself survives with no memberships.
         assert sql"SELECT COUNT(*) FROM shelves".scalar<i64>()? == 1i64
         assert search_global("B-trees", 10u32)?.len() == 0u64
