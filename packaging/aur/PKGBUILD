@@ -26,7 +26,7 @@ source_x86_64=("${_name}-${pkgver}-linux-x86_64.tar.gz::${url}/releases/download
 source_aarch64=("${_name}-${pkgver}-linux-aarch64.tar.gz::${url}/releases/download/v${pkgver}/${_name}-${pkgver}-linux-arm64.tar.gz")
 noextract=("${_name}-${pkgver}-linux-x86_64.tar.gz" "${_name}-${pkgver}-linux-aarch64.tar.gz")
 sha256sums=('6b6c50685e3c63f69d74609174b43be9b762cac0d01d792ac07861474ed28de8')
-sha256sums_x86_64=('0eb12f9bc4e40fa58fc558986647d515dbf602cd569f3bc258a7f9bd511c405f')
+sha256sums_x86_64=('5e52406445870c26652486c8dd0d51ae2c35a50133a3a1517d1589962a297251')
 sha256sums_aarch64=('d6dc746ac4ac33e036d2411acb66ecb63192e0f46c60827d0b34ac0d2f0cc9de')
 
 package() {
