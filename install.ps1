@@ -1,4 +1,4 @@
-﻿# Compatible with Windows PowerShell 5.1 and PowerShell 7+.
+﻿# Compatible with Windows PowerShell 5.1 and PowerShell 7+ (both `irm ... | iex` and direct invocation).
 <#
 .SYNOPSIS
 Hoofy Reader — One-command installer for Windows 10/11 (no administrator rights required).
@@ -9,18 +9,33 @@ irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps
 .EXAMPLE
 $env:HOOFY_UNINSTALL="1"; irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps1 | iex
 #>
-[CmdletBinding()]
-param(
-    [string]$Version = $(if ($env:HOOFY_VERSION) { $env:HOOFY_VERSION } else { "latest" }),
-    [string]$Repo = $(if ($env:HOOFY_REPO) { $env:HOOFY_REPO } else { "HendryAvila/hoofy-reader" }),
-    [string]$InstallDir = $(if ($env:HOOFY_INSTALL_DIR) { $env:HOOFY_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\Hoofy Reader" }),
-    [string]$LocalArchive = $(if ($env:HOOFY_LOCAL_ARCHIVE) { $env:HOOFY_LOCAL_ARCHIVE } else { "" }),
-    [string]$LocalChecksums = $(if ($env:HOOFY_LOCAL_CHECKSUMS) { $env:HOOFY_LOCAL_CHECKSUMS } else { "" }),
-    [switch]$NoPath = $(if ($env:HOOFY_NO_PATH -eq "1") { $true } else { $false }),
-    [switch]$NoShortcut = $(if ($env:HOOFY_NO_SHORTCUT -eq "1") { $true } else { $false }),
-    [switch]$NoRegistry = $(if ($env:HOOFY_NO_REGISTRY -eq "1") { $true } else { $false }),
-    [switch]$Uninstall = $(if ($env:HOOFY_UNINSTALL -eq "1") { $true } else { $false })
-)
+
+$Version = if ($env:HOOFY_VERSION) { $env:HOOFY_VERSION } else { "latest" }
+$Repo = if ($env:HOOFY_REPO) { $env:HOOFY_REPO } else { "HendryAvila/hoofy-reader" }
+$InstallDir = if ($env:HOOFY_INSTALL_DIR) { $env:HOOFY_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\Hoofy Reader" }
+$LocalArchive = if ($env:HOOFY_LOCAL_ARCHIVE) { $env:HOOFY_LOCAL_ARCHIVE } else { "" }
+$LocalChecksums = if ($env:HOOFY_LOCAL_CHECKSUMS) { $env:HOOFY_LOCAL_CHECKSUMS } else { "" }
+$NoPath = ($env:HOOFY_NO_PATH -eq "1")
+$NoShortcut = ($env:HOOFY_NO_SHORTCUT -eq "1")
+$NoRegistry = ($env:HOOFY_NO_REGISTRY -eq "1")
+$Uninstall = ($env:HOOFY_UNINSTALL -eq "1")
+
+# Parse optional CLI arguments when invoked directly (`./install.ps1 -LocalArchive ...`)
+for ($ai = 0; $ai -lt $args.Count; $ai++) {
+    $tok = [string]$args[$ai]
+    switch -Regex ($tok) {
+        '^-Version$'        { if ($ai + 1 -lt $args.Count) { $ai++; $Version = [string]$args[$ai] } }
+        '^-Repo$'           { if ($ai + 1 -lt $args.Count) { $ai++; $Repo = [string]$args[$ai] } }
+        '^-InstallDir$'     { if ($ai + 1 -lt $args.Count) { $ai++; $InstallDir = [string]$args[$ai] } }
+        '^-LocalArchive$'   { if ($ai + 1 -lt $args.Count) { $ai++; $LocalArchive = [string]$args[$ai] } }
+        '^-LocalChecksums$' { if ($ai + 1 -lt $args.Count) { $ai++; $LocalChecksums = [string]$args[$ai] } }
+        '^-NoPath$'         { $NoPath = $true }
+        '^-NoShortcut$'     { $NoShortcut = $true }
+        '^-NoRegistry$'     { $NoRegistry = $true }
+        '^-Uninstall$'      { $Uninstall = $true }
+        default             { throw "Unknown option: $tok" }
+    }
+}
 
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
