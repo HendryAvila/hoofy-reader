@@ -925,5 +925,9 @@ pub fn run_desktop_session(
     }
     flush_reading_session(mut state, now_secs())
     done = true
+    if state.relaunch_after_exit {
+        hoofy.platform.clear_instance_heartbeat(paths.data_dir)
+        let _ = hoofy.platform.relaunch_updated_app()
+    }
     0u8
 }
