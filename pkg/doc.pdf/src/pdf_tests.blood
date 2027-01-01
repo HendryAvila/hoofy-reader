@@ -71,9 +71,16 @@ test "pdfium renders valid PDF to RGBA and extracts selectable text quads" {
     }
 }
 
+priv fn test_temp_pdf_path(filename: str) -> str {
+    match std.os.target() {
+        .Windows => filename.clone()
+        _ => "/tmp/${filename}"
+    }
+}
+
 test "export_annotated_pdf_from_bytes embeds native highlight and sticky note annotations" {
-    let tmp_path = "/tmp/hoofy_test_annotated.pdf"
     provide { PdfiumC, std.sys.Host } {
+        let tmp_path = test_temp_pdf_path("hoofy_test_annotated.pdf")
         let src_bytes = make_minimal_pdf()
         let hl_quad = hoofy.core.NormRect { x: 0.11, y: 0.09, w: 0.42, h: 0.04 }
         let highlights: Vec<hoofy.core.Highlight> = [
@@ -446,8 +453,8 @@ test "PdfDoc.extract_links extracts URI and internal GOTO links with normalized 
 }
 
 test "password-protected PDFs emit PASSWORD_REQUIRED and open with the correct password" {
-    let tmp_path = "/tmp/hoofy_test_locked.pdf"
     provide { PdfiumC, std.sys.Host } {
+        let tmp_path = test_temp_pdf_path("hoofy_test_locked.pdf")
         let locked = locked_pdf_bytes()
         std.sys.Fs.write(tmp_path, locked)?
         defer { let _ = try { std.sys.Fs.remove(tmp_path)?; true } catch { _ => false } }

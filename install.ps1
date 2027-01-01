@@ -1,7 +1,7 @@
-﻿# Compatible with Windows PowerShell 5.1 and PowerShell 7+ (both `irm ... | iex` and direct invocation).
+# Hoofy Reader one-command installer for Windows PowerShell 5.1 and PowerShell 7+
 <#
 .SYNOPSIS
-Hoofy Reader — One-command installer for Windows 10/11 (no administrator rights required).
+Hoofy Reader - One-command installer for Windows 10/11 (no administrator rights required).
 
 .EXAMPLE
 irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps1 | iex
@@ -145,7 +145,7 @@ $Arch = switch ($ProcArch) {
     default { "x86_64" }
 }
 if ($Arch -eq "arm64") {
-    Write-Warning "Windows ARM64 detected — falling back to x86_64 build (runs via Windows 11 Prism emulation)."
+    Write-Warning "Windows ARM64 detected - falling back to x86_64 build (runs via Windows 11 Prism emulation)."
     $Arch = "x86_64"
 }
 
