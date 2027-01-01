@@ -1462,3 +1462,61 @@ test "v0.3 auto-update prefs, banner skip/dismiss, and pkg-manager guard" {
         assert hoofy.storage.get_pref("skipped_update_version")? == .Some("0.4.0")
     }
 }
+
+test "PDF wheel scrolling wakes render pipeline and updates current_page across 845 pages" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg"
+            data_dir: "/data"
+            cache_dir: "/cache"
+            themes_dir: "/cfg/themes"
+            exports_dir: "/data/exports"
+            db_path: ":memory:"
+        }
+        let s = AppState {}
+        let book = hoofy.core.Book {
+            id: "ddia-845"
+            file_path: "/books/ddia.pdf"
+            title: "Diseño de aplicaciones mediante el uso intensivo de datos"
+            author: "Martin Kleppmann"
+            format: .Pdf
+            total_units: 845u32
+            added_at: 1i64
+            last_opened_at: 1i64
+        }
+        hoofy.storage.upsert_book(book.clone())?
+        let meta = hoofy.doc.DocumentMeta {
+            title: book.title.clone()
+            author: book.author.clone()
+            format: .Pdf
+            total_units: 845u32
+            toc: []
+        }
+        load_session_into_state(mut s, book, meta, [], [], [], [], .None)
+        s.render_dirty = false
+
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<AppMsg>(4096, 1280.0, 820.0)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+
+        // Dispatch a genuine mouse-wheel scroll over the PDF stage and verify it emits PdfWheelScroll.
+        let wheel_ev = ui.Input.Wheel { x: 640.0, y: 400.0, dy: 9600.0 }
+        scene.input_with(mut s, wheel_ev, draw_app, |mut st, move m, move cmds| {
+            match m {
+                .PdfWheelScroll { dy } => st.pdf_pending_scroll_dy += dy
+                _ => {}
+            }
+            cmds
+        })
+        assert s.pdf_pending_scroll_dy == 9600.0
+
+        let dy = s.pdf_pending_scroll_dy
+        s.pdf_pending_scroll_dy = 0.0
+        assert scene.scroll_id_by(reader_scroll_id(s.scroll_gen), dy)
+        sync_pdf_scroll_position(mut s, scene, 100i64)
+        assert s.current_page >= 5u32
+        assert s.render_dirty
+    }
+}

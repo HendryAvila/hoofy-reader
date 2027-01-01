@@ -30,6 +30,12 @@ if ([string]::IsNullOrWhiteSpace($BloodCmd)) {
 
 Push-Location $Root
 try {
+    # Ensure vendor\pdfium\bin is on PATH so `blood test` native binaries load pdfium.dll
+    $PdfiumBinDir = Join-Path $Root "vendor\pdfium\bin"
+    if ((Test-Path $PdfiumBinDir) -and (($env:PATH -split ";") -notcontains $PdfiumBinDir)) {
+        $env:PATH = "$PdfiumBinDir;$env:PATH"
+    }
+
     & $BloodCmd @BloodArgs
     $Code = $LASTEXITCODE
     if ($Code -ne 0) {

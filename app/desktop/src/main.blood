@@ -508,6 +508,7 @@ priv fn handle_msg_inner(
             }
             s.pdf_stream_start = s.current_page
             s.scroll_gen += 1u64
+            s.pdf_pending_scroll_dy = 0.0
             s.session_units_delta += 1i32
             s.pending_quote = .None
             s.pending_anchor = .None
@@ -523,11 +524,17 @@ priv fn handle_msg_inner(
             }
             s.pdf_stream_start = s.current_page
             s.scroll_gen += 1u64
+            s.pdf_pending_scroll_dy = 0.0
             s.session_units_delta += 1i32
             s.pending_quote = .None
             s.pending_anchor = .None
             s.render_dirty = true
             persist_reading_state(s, ts)
+        }
+        .PdfWheelScroll { dy } => {
+            if std.f32.is_finite(dy) && dy != 0.0 {
+                s.pdf_pending_scroll_dy += dy
+            }
         }
         .GoToPage { page } => {
             let target = if s.total_pages > 0u32 {

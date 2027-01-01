@@ -170,6 +170,20 @@ pub fn draw_reader_stage(s: AppState, t: hoofy.theme.AtelierTheme, side_notes_vi
                     draw_atelier_marginalia(s, t.clone(), mut v)
                 }
             }
+            // Attach after `atelier_stage_row` closes (`mark_input_last` binds to last closed non-Scroll node)
+            // so mouse-wheel/trackpad scrolling over PDFs wakes the render pipeline and updates `current_page`.
+            if book.format == .Pdf && !s.digest_mode && !s.pdf_reflow_mode {
+                v.on_input { move ev =>
+                    match ev.kind {
+                        .Wheel { dy, .. } => if std.f32.is_finite(dy) && dy != 0.0 {
+                            ui.Reply.Send(AppMsg.PdfWheelScroll { dy })
+                        } else {
+                            ui.Reply.Pass
+                        }
+                        _ => ui.Reply.Pass
+                    }
+                }
+            }
         }
     }
 }
@@ -1079,6 +1093,7 @@ priv fn draw_pdf_sheet(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
                         }
                         .None => {
                             v.col("pdf_ph", ui.Box { w: .Fixed { pt: disp_w }, h: .Fixed { pt: disp_h }, align: .Center, justify: .Center }) { mut v =>
+                                v.on_click(.GoToPage { page: p })
                                 v.text("pdf_loading", "Página ${p + 1u32} / ${s.total_pages}", hdr_st)
                             }
                         }

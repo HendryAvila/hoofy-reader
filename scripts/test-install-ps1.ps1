@@ -54,6 +54,47 @@ try {
         throw "FAIL: uninstall did not remove $InstallDir"
     }
 
+    # 4. Piped Invoke-Expression (`irm ... | iex`) MUST work in both PowerShell 7 and Windows PowerShell 5.1
+    $IexDir = Join-Path $Tmp "iex-install-root"
+    $ScriptText = Get-Content -LiteralPath (Join-Path $Root "install.ps1") -Raw
+    $OldArchive = $env:HOOFY_LOCAL_ARCHIVE
+    $OldSums = $env:HOOFY_LOCAL_CHECKSUMS
+    $OldDir = $env:HOOFY_INSTALL_DIR
+    $OldNoPath = $env:HOOFY_NO_PATH
+    $OldNoSc = $env:HOOFY_NO_SHORTCUT
+    $OldNoReg = $env:HOOFY_NO_REGISTRY
+    $OldUninst = $env:HOOFY_UNINSTALL
+    try {
+        $env:HOOFY_LOCAL_ARCHIVE = $ZipPath
+        $env:HOOFY_LOCAL_CHECKSUMS = $GoodSums
+        $env:HOOFY_INSTALL_DIR = $IexDir
+        $env:HOOFY_NO_PATH = "1"
+        $env:HOOFY_NO_SHORTCUT = "1"
+        $env:HOOFY_NO_REGISTRY = "1"
+        $env:HOOFY_UNINSTALL = "0"
+        $ScriptText | Invoke-Expression
+        if (-not (Test-Path -LiteralPath (Join-Path $IexDir "hoofy-reader.exe"))) {
+            throw "FAIL: iex install did not copy hoofy-reader.exe"
+        }
+        if (Get-Command powershell.exe -ErrorAction SilentlyContinue) {
+            $Ps51Dir = Join-Path $Tmp "iex-ps51-root"
+            $env:HOOFY_INSTALL_DIR = $Ps51Dir
+            $Cmd = "Get-Content -LiteralPath '$((Join-Path $Root 'install.ps1'))' -Raw | Invoke-Expression"
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -Command $Cmd
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $Ps51Dir "hoofy-reader.exe"))) {
+                throw "FAIL: Windows PowerShell 5.1 iex install failed"
+            }
+        }
+    } finally {
+        $env:HOOFY_LOCAL_ARCHIVE = $OldArchive
+        $env:HOOFY_LOCAL_CHECKSUMS = $OldSums
+        $env:HOOFY_INSTALL_DIR = $OldDir
+        $env:HOOFY_NO_PATH = $OldNoPath
+        $env:HOOFY_NO_SHORTCUT = $OldNoSc
+        $env:HOOFY_NO_REGISTRY = $OldNoReg
+        $env:HOOFY_UNINSTALL = $OldUninst
+    }
+
     Write-Host "PASS: install.ps1 self-test (Windows)"
 } finally {
     if (Test-Path -LiteralPath $Tmp) { Remove-Item -Recurse -Force -LiteralPath $Tmp -ErrorAction SilentlyContinue }
