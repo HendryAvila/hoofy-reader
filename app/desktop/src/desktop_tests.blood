@@ -1447,13 +1447,22 @@ test "v0.3 auto-update prefs, banner skip/dismiss, and pkg-manager guard" {
         assert s.last_update_check_ts > 0i64
         assert hoofy.storage.get_pref("last_update_check_ts")?.is_some()
 
-        // Simulate available update and verify AUR package-manager guard + skip/dismiss
+        // Simulate available update and verify ConfirmUpdate modal + AUR package-manager guard + skip/dismiss
         s.available_update = .Some(hoofy.platform.UpdateManifest {
             version: "0.4.0",
             tag: "v0.4.0",
         })
+        handle_msg(mut s, mut doc, .RequestConfirmUpdate, paths, false, mut cmds)
+        assert s.modal == .ConfirmUpdate
+        let sh_upd = ui.FakeShell {}
+        let sc_upd = ui.Scene.open<AppMsg>(512, 1280.0, 820.0)
+        sc_upd.invalidate()
+        let _ = sc_upd.step_with(s, mut sh_upd, ui.OutlineText {}, draw_app)
+
         s.install_origin = .Aur
         handle_msg(mut s, mut doc, .ApplyAvailableUpdate, paths, false, mut cmds)
+        assert s.modal == .None
+        assert !s.relaunch_after_exit
         assert s.status_msg.contains("yay")
 
         handle_msg(mut s, mut doc, .SkipAvailableUpdate, paths, false, mut cmds)

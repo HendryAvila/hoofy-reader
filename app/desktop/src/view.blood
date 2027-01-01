@@ -301,7 +301,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<AppMsg>) {
             .ShelfManager => draw_shelf_manager_modal(s, t.clone(), mut v)
             .ShelfAddBooks => draw_shelf_add_books_modal(s, t.clone(), mut v)
             .EditBookMeta => draw_edit_book_modal(s, t.clone(), mut v)
-            .GoToPage | .PdfPassword | .ConfirmDeleteBook => draw_v03_modal(s, t.clone(), mut v)
+            .GoToPage | .PdfPassword | .ConfirmDeleteBook | .ConfirmUpdate => draw_v03_modal(s, t.clone(), mut v)
             .None => {}
         }
 
@@ -431,7 +431,7 @@ priv fn draw_update_banner(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
     } else {
         "Nueva versión de Hoofy Reader v${mf.version} disponible (actual v${hoofy.platform.APP_VERSION})"
     }
-    let btn_upd = if is_en { "Update now" } else { "Actualizar ahora" }
+    let btn_upd = if is_en { "Update & restart" } else { "Actualizar y reiniciar" }
     let btn_skip = if is_en { "Skip" } else { "Omitir" }
     v.col("upd_banner_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.row("upd_banner", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0, style: bar_st }) { mut v =>
@@ -440,7 +440,7 @@ priv fn draw_update_banner(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
                 v.text("upd_msg", title, msg_st)
             }
             v.row("upd_r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
-                v.button_styled("upd_apply", btn_upd, acc_btn, .ApplyAvailableUpdate)
+                v.button_styled("upd_apply", btn_upd, acc_btn, .RequestConfirmUpdate)
                 v.button_styled("upd_skip", btn_skip, ghost, .SkipAvailableUpdate)
                 v.button_styled("upd_x", "✕", ghost, .DismissUpdateBanner)
             }

@@ -2,6 +2,15 @@
 
 Todos los cambios notables en **Hoofy Reader** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.3.2]
+### Added
+- **Barra de desplazamiento interactiva en el lector (*scrollbar scrubber*):** barra vertical en el borde derecho del área de lectura con pista sutil, pulgar resaltado al pasar/arrastrar e indicador flotante (`Pág. X / N` en PDF/Manga o `%` en EPUB/MOBI/MD) para saltar o arrastrar rápidamente a cualquier punto de libros largos (incluidos PDFs de 800+ páginas sin placeholders en blanco).
+- **Confirmación y reinicio automático al actualizar:** al pulsar **Actualizar y reiniciar** se abre un modal claro indicando que Hoofy Reader verificará el SHA-256, instalará la nueva versión y se reiniciará automáticamente guardando tu sesión y posición actual (en Linux, macOS y Windows).
+
+### Fixed
+- **Scroll continuo de PDF con rueda del ratón:** enrutamiento explícito `PdfWheelScroll` + `scene.invalidate()` en precarga progresiva para renderizar páginas al vuelo y actualizar el indicador de página en vivo.
+- **Instalador Windows (`install.ps1`):** script 100% ASCII sin BOM ni `[CmdletBinding()]`/`param` de nivel superior para compatibilidad total con `irm ... | iex` en Windows PowerShell 5.1 y PowerShell 7+.
+
 ## [0.3.1]
 ### Fixed
 - **Instalador y auto-actualizador Linux:** el runtime autocontenido ahora se instala en `~/.local/lib/hoofy-reader` en lugar de `~/.local/share/hoofy-reader`, manteniendo completamente intactos `hoofy.db` y `exports/` durante instalaciones, actualizaciones atómicas y desinstalaciones.

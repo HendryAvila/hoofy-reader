@@ -2456,14 +2456,27 @@ priv fn handle_msg_inner(
                 s.available_update = .None
             }
         }
+        .RequestConfirmUpdate => {
+            if s.available_update.is_some() {
+                s.modal = .ConfirmUpdate
+            }
+        }
         .ApplyAvailableUpdate => {
+            s.modal = .None
             match s.available_update.clone() {
                 .Some(mf) => {
+                    stop_tts_if_speaking(mut s)
+                    flush_reading_session(mut s, ts)
+                    persist_reading_state(s, ts)
                     let res = hoofy.platform.apply_update_for_manifest(mf, paths.cache_dir, s.install_origin)
                     s.update_status_msg = res.message.clone()
                     s.status_msg = res.message
                     if res.ok {
                         s.update_banner_dismissed = true
+                        if res.restart_required {
+                            s.relaunch_after_exit = !res.launched_external
+                            cmds.quit()
+                        }
                     }
                 }
                 .None => {

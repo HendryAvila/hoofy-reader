@@ -39,6 +39,7 @@ pub enum ModalKind {
     GoToPage,
     PdfPassword,
     ConfirmDeleteBook,
+    ConfirmUpdate,
 }
 
 @derive(Copy, Eq, Hash, Show)
@@ -468,6 +469,7 @@ pub enum AppMsg {
 
     // Auto-updates (GitHub Releases)
     CheckForUpdatesNow,
+    RequestConfirmUpdate,
     ApplyAvailableUpdate,
     SkipAvailableUpdate,
     DismissUpdateBanner,
@@ -734,6 +736,7 @@ pub struct AppState {
     pub update_status_msg: str = ""
     pub update_banner_dismissed: bool = false
     pub install_origin: hoofy.platform.InstallOrigin = .Standalone
+    pub relaunch_after_exit: bool = false
     /// Accumulated mouse-wheel / trackpad scroll delta for continuous PDF rendering sync.
     pub pdf_pending_scroll_dy: f32 = 0.0
     // Interactive reader scrollbar/scrubber state & measured track geometry.

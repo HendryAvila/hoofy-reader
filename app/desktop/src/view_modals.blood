@@ -368,6 +368,50 @@ pub fn draw_v03_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<A
                 }
             }
         }
+        .ConfirmUpdate => {
+            let is_en = s.ui_lang == .En
+            let ver = match s.available_update {
+                .Some(mf) => mf.version.clone()
+                .None => ""
+            }
+            let managed = s.install_origin == .Aur || s.install_origin == .Homebrew || s.install_origin == .WinGet
+            let hdr_txt = if is_en {
+                "Update Hoofy Reader to v${ver}"
+            } else {
+                "Actualizar Hoofy Reader a v${ver}"
+            }
+            let body_txt = if managed {
+                hoofy.platform.InstallOrigin.upgrade_hint(s.install_origin)
+            } else if is_en {
+                "Hoofy Reader will download v${ver}, verify its SHA-256 checksum, install the update, and restart automatically. Your library, highlights, notes, and current reading position will be saved."
+            } else {
+                "Hoofy Reader descargará v${ver}, verificará su firma SHA-256, instalará la actualización y se reiniciará automáticamente al terminar. Tus libros, subrayados, notas y posición de lectura quedarán guardados."
+            }
+            let cancel_lbl = if managed {
+                if is_en { "Got it" } else { "Entendido" }
+            } else if is_en {
+                "Later"
+            } else {
+                "Más tarde"
+            }
+            let ok_lbl = if is_en { "Accept & restart" } else { "Aceptar y reiniciar" }
+            v.col("upd_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+                v.col("upd_box", ui.Box { w: .Fixed { pt: 500.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+                    v.row("upd_h", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
+                        v.text("upd_t", hdr_txt, h_st)
+                        v.button_styled("upd_mx", "✕", ghost, .CloseModal)
+                    }
+                    v.text("upd_cur", "v${hoofy.platform.APP_VERSION} → v${ver} · ${hoofy.platform.InstallOrigin.label(s.install_origin)}", hint_st)
+                    v.text_box("upd_body", body_txt, .Fill, .Hug, sub_st)
+                    v.row("upd_foot", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+                        v.button_styled("upd_later", cancel_lbl, ghost, .CloseModal)
+                        if !managed {
+                            v.button_styled("upd_go", ok_lbl, accent, .ApplyAvailableUpdate)
+                        }
+                    }
+                }
+            }
+        }
         _ => {}
     }
 }

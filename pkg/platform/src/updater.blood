@@ -3,7 +3,7 @@
 /// while respecting system package managers (AUR, Homebrew, WinGet).
 namespace hoofy.platform
 
-pub const APP_VERSION: str = "0.3.1"
+pub const APP_VERSION: str = "0.3.2"
 pub const REPO_SLUG: str = "HendryAvila/hoofy-reader"
 pub const LATEST_MANIFEST_URL: str = "https://github.com/HendryAvila/hoofy-reader/releases/latest/download/latest.json"
 pub const GITHUB_API_LATEST_URL: str = "https://api.github.com/repos/HendryAvila/hoofy-reader/releases/latest"
@@ -652,8 +652,71 @@ pub fn apply_update_for_manifest(
                 ok: true
                 restart_required: true
                 launched_external: false
-                message: "Actualizado a Hoofy Reader v${manifest.version} (SHA-256 verificado). Reinicia para usar la nueva versión."
+                message: "Actualizado a Hoofy Reader v${manifest.version} (SHA-256 verificado). Reiniciando automáticamente…"
             }
+        }
+    }
+}
+
+/// Spawn the newly installed Hoofy Reader binary detached after a brief delay so the current
+/// process can finish closing its window, SQLite handle, and single-instance heartbeat cleanly.
+/// On Windows, `apply-update.ps1` already performs the delayed relaunch.
+pub fn relaunch_updated_app() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    match std.os.target() {
+        .Windows => true
+        .MacOs => {
+            let home = std.sys.Env.var("HOME") ?? "."
+            let app_target = if std.sys.Fs.exists("/Applications/Hoofy Reader.app") ?? false {
+                "/Applications/Hoofy Reader.app"
+            } else {
+                std.path.join(std.path.join(home.clone(), "Applications"), "Hoofy Reader.app")
+            }
+            let cmd = std.sys.command("/bin/sh")
+            std.sys.arg(mut cmd, "-c")
+            if std.sys.Fs.exists(app_target.clone()) ?? false {
+                std.sys.arg(mut cmd, "sleep 0.5; open -n \"$1\"")
+                std.sys.arg(mut cmd, "_")
+                std.sys.arg(mut cmd, app_target)
+            } else {
+                let bin = std.path.join(std.path.join(home, ".local/bin"), "hoofy-reader")
+                std.sys.arg(mut cmd, "sleep 0.5; exec \"$1\"")
+                std.sys.arg(mut cmd, "_")
+                std.sys.arg(mut cmd, bin)
+            }
+            try {
+                let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+                let pid = std.sys.IoChild.detach(move child).unwrap_or_else { move e => {
+                    std.sys.IoChild.abort(move e.child)
+                    0u32
+                } }
+                pid != 0u32
+            } catch { _ => false }
+        }
+        _ => {
+            let home = std.sys.Env.var("HOME") ?? "."
+            let bin_link = std.path.join(std.path.join(home.clone(), ".local/bin"), "hoofy-reader")
+            let bin_lib = std.path.join(std.path.join(home, ".local/lib/hoofy-reader/bin"), "hoofy-reader")
+            let target_bin = if std.sys.Fs.exists(bin_link.clone()) ?? false {
+                bin_link
+            } else {
+                bin_lib
+            }
+            if !(std.sys.Fs.exists(target_bin.clone()) ?? false) {
+                return false
+            }
+            let cmd = std.sys.command("/bin/sh")
+            std.sys.arg(mut cmd, "-c")
+            std.sys.arg(mut cmd, "sleep 0.5; exec \"$1\"")
+            std.sys.arg(mut cmd, "_")
+            std.sys.arg(mut cmd, target_bin)
+            try {
+                let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+                let pid = std.sys.IoChild.detach(move child).unwrap_or_else { move e => {
+                    std.sys.IoChild.abort(move e.child)
+                    0u32
+                } }
+                pid != 0u32
+            } catch { _ => false }
         }
     }
 }
