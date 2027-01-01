@@ -407,6 +407,9 @@ pub enum AppMsg {
     TogglePdfTextDrawer,
     ShiftPdfStreamBack,
     PdfWheelScroll { dy: f32 },
+    ReaderWheelScroll { dy: f32 },
+    ReaderScrollbarScrub { ratio: f32 },
+    ReaderScrollbarScrubEnd,
     ToggleTtsReadAloud,
     StopTts,
 
@@ -733,6 +736,13 @@ pub struct AppState {
     pub install_origin: hoofy.platform.InstallOrigin = .Standalone
     /// Accumulated mouse-wheel / trackpad scroll delta for continuous PDF rendering sync.
     pub pdf_pending_scroll_dy: f32 = 0.0
+    // Interactive reader scrollbar/scrubber state & measured track geometry.
+    pub reader_scrub_active: bool = false
+    pub reader_scrub_ratio: f32 = 0.0
+    pub reader_scroll_ratio: f32 = 0.0
+    pub reader_scrollbar_h: f32 = 0.0
+    pub reader_scrub_pending: bool = false
+    pub reader_scrub_dirty: bool = false
 }
 
 /// True when `book_id` belongs to the shelf `shelf_id`.
@@ -923,6 +933,79 @@ pub fn current_progress_bp(s: AppState) -> u16 {
     std.num.clamp<u64>(num / den, 0u64, 10000u64).to_u16()
 }
 
+/// Clamp a scrollbar ratio to `0..1` (non-finite values become `0.0`).
+pub fn reader_clamp_ratio(ratio: f32) -> f32 {
+    if !std.f32.is_finite(ratio) { return 0.0 }
+    std.num.clamp<f32>(ratio, 0.0, 1.0)
+}
+
+/// Map a `0..1` scrollbar ratio to a fixed-page index in `0..total_pages-1`.
+pub fn reader_scrub_page(ratio: f32, total_pages: u32) -> u32 {
+    if total_pages <= 1u32 { return 0u32 }
+    let last = (total_pages - 1u32).to_f32()
+    let idx = std.f32.round(reader_clamp_ratio(ratio) * last)
+    std.num.clamp<f32>(idx, 0.0, last).to_u32()
+}
+
+/// Map a fixed-page index to its `0..1` scrollbar thumb ratio.
+pub fn reader_page_ratio(page: u32, total_pages: u32) -> f32 {
+    if total_pages <= 1u32 { return 0.0 }
+    let last = (total_pages - 1u32).to_f32()
+    std.num.clamp<f32>(page.to_f32() / last, 0.0, 1.0)
+}
+
+/// Thumb height and vertical offset inside a track of `track_h` points.
+pub fn reader_thumb_metrics(track_h: f32, ratio: f32) -> (f32, f32) {
+    let h = if std.f32.is_finite(track_h) && track_h > 0.0 { track_h } else { 0.0 }
+    let min_h = std.num.min<f32>(28.0, h)
+    let max_h = std.num.min<f32>(84.0, h)
+    let thumb_h = std.num.clamp<f32>(h * 0.14, min_h, max_h)
+    let y = std.num.max<f32>(0.0, h - thumb_h) * reader_clamp_ratio(ratio)
+    (thumb_h, y)
+}
+
+/// Overall reflow book progress (`0..1`) from a local distance through the current stream.
+pub fn reader_reflow_progress_ratio(
+    start_ch: u32,
+    end_ch: u64,
+    total_units: u32,
+    local_ratio: f32,
+) -> f32 {
+    let total = std.num.max<u64>(1u64, total_units.to_u64())
+    let start = std.num.min<u64>(start_ch.to_u64(), total)
+    let end = std.num.max<u64>(start, std.num.min<u64>(end_ch, total))
+    let span = if end > start { end - start } else { 1u64 }
+    let pos = start.to_f32() + reader_clamp_ratio(local_ratio) * span.to_f32()
+    reader_clamp_ratio(pos / total.to_f32())
+}
+
+/// Local scroll ratio inside the active reflow stream for an overall book ratio.
+pub fn reader_reflow_local_ratio(
+    start_ch: u32,
+    end_ch: u64,
+    total_units: u32,
+    global_ratio: f32,
+) -> f32 {
+    let total = std.num.max<u64>(1u64, total_units.to_u64())
+    let start = std.num.min<u64>(start_ch.to_u64(), total)
+    let end = std.num.max<u64>(start, std.num.min<u64>(end_ch, total))
+    let span = if end > start { end - start } else { 1u64 }
+    let pos = reader_clamp_ratio(global_ratio) * total.to_f32()
+    reader_clamp_ratio((pos - start.to_f32()) / span.to_f32())
+}
+
+/// Current scrollbar thumb ratio (live drag ratio while scrubbing).
+pub fn reader_scrollbar_ratio(s: AppState) -> f32 {
+    if s.reader_scrub_active { return reader_clamp_ratio(s.reader_scrub_ratio) }
+    match s.active_book {
+        .Some(b) => match b.format {
+            .Pdf | .Manga => reader_page_ratio(s.current_page, s.total_pages)
+            .Epub | .Mobi => reader_clamp_ratio(s.reader_scroll_ratio)
+        }
+        .None => 0.0
+    }
+}
+
 /// Recompute the active `AtelierTheme` whenever theme choice, format, or Omarchy snapshot changes.
 pub fn refresh_effective_theme(mut s: AppState) {
     let fmt = match s.active_book {
@@ -1107,6 +1190,11 @@ pub fn load_session_into_state(
     s.pdf_stream_start = s.current_page
     s.scroll_gen += 1u64
     s.pdf_pending_scroll_dy = 0.0
+    s.reader_scroll_ratio = reader_page_ratio(s.current_page, s.total_pages)
+    s.reader_scrub_active = false
+    s.reader_scrub_ratio = s.reader_scroll_ratio
+    s.reader_scrub_pending = false
+    s.reader_scrub_dirty = false
     s.pdf_tex_invalidate = true
     s.pdf_page_aspects = Map.new<u32, f32>()
     s.pdf_default_aspect = 1.414

@@ -1520,3 +1520,192 @@ test "PDF wheel scrolling wakes render pipeline and updates current_page across 
         assert s.render_dirty
     }
 }
+
+test "v0.4 reader scrollbar geometry and PDF/reflow/manga scrubbing" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg"
+            data_dir: "/data"
+            cache_dir: "/cache"
+            themes_dir: "/cfg/themes"
+            exports_dir: "/data/exports"
+            db_path: ":memory:"
+        }
+        hoofy.platform.ensure_dirs(paths)?
+
+        // Pure ratio/thumb math and edge cases.
+        assert reader_clamp_ratio(-0.4) == 0.0
+        assert reader_clamp_ratio(1.4) == 1.0
+        assert reader_scrub_page(0.0, 845u32) == 0u32
+        assert reader_scrub_page(0.5, 845u32) == 422u32
+        assert reader_scrub_page(1.0, 845u32) == 844u32
+        assert reader_scrub_page(0.5, 1u32) == 0u32
+        assert std.f32.abs(reader_page_ratio(0u32, 845u32) - 0.0) < 0.0001
+        assert std.f32.abs(reader_page_ratio(844u32, 845u32) - 1.0) < 0.0001
+        let (thumb_h, thumb_y0) = reader_thumb_metrics(800.0, 0.0)
+        let (_thumb_h1, thumb_y1) = reader_thumb_metrics(800.0, 1.0)
+        assert thumb_h > 28.0 && thumb_h <= 84.0
+        assert thumb_y0 == 0.0
+        assert std.f32.abs(thumb_y1 - (800.0 - thumb_h)) < 0.001
+        assert std.f32.abs(reader_reflow_progress_ratio(0u32, 4u64, 10u32, 0.5) - 0.2) < 0.001
+        assert std.f32.abs(reader_reflow_local_ratio(0u32, 4u64, 10u32, 0.2) - 0.5) < 0.001
+
+        let cmds = ui.Cmds.new<AppMsg>()
+        let doc = ActiveDoc.None
+        defer doc.close()
+        let sh = ui.FakeShell {}
+
+        // PDF (845 pages): pointer drag on the right-edge track emits proportional ratios.
+        let s = AppState {}
+        let book = hoofy.core.Book {
+            id: "scroll-pdf-845"
+            file_path: "/books/scroll.pdf"
+            title: "Scroll PDF"
+            author: "Pruebas"
+            format: .Pdf
+            total_units: 845u32
+            added_at: 1i64
+            last_opened_at: 1i64
+        }
+        hoofy.storage.upsert_book(book.clone())?
+        let meta = hoofy.doc.DocumentMeta {
+            title: book.title.clone()
+            author: book.author.clone()
+            format: .Pdf
+            total_units: 845u32
+            toc: []
+        }
+        load_session_into_state(mut s, book, meta, [], [], [], [], .None)
+        s.render_dirty = false
+        let scene = ui.Scene.open<AppMsg>(4096, 1280.0, 820.0)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        if scene.rect_of(reader_scrollbar_id()) is .Some(r) {
+            assert r.w >= 14.0 && r.w <= 18.0
+            assert r.h > 100.0
+            let track_x = r.x + r.w * 0.5
+            let y25 = r.y + r.h * 0.25
+            let y75 = r.y + r.h * 0.75
+            scene.input_with(mut s, ui.Input.Down { x: track_x, y: y25 }, draw_app, |mut st, move m, move cmds| {
+                match m {
+                    .ReaderScrollbarScrub { ratio } => {
+                        st.reader_scrub_active = true
+                        st.reader_scrub_ratio = ratio
+                        st.reader_scrub_dirty = true
+                    }
+                    .ReaderScrollbarScrubEnd => { st.reader_scrub_active = false }
+                    _ => {}
+                }
+                cmds
+            })
+            assert s.reader_scrub_active
+            assert std.f32.abs(s.reader_scrub_ratio - 0.25) < 0.02
+            scene.input_with(mut s, ui.Input.Move { x: track_x, y: y75 }, draw_app, |mut st, move m, move cmds| {
+                match m {
+                    .ReaderScrollbarScrub { ratio } => {
+                        st.reader_scrub_active = true
+                        st.reader_scrub_ratio = ratio
+                        st.reader_scrub_dirty = true
+                    }
+                    .ReaderScrollbarScrubEnd => { st.reader_scrub_active = false }
+                    _ => {}
+                }
+                cmds
+            })
+            assert std.f32.abs(s.reader_scrub_ratio - 0.75) < 0.02
+            scene.input_with(mut s, ui.Input.Up { x: track_x, y: y75 }, draw_app, |mut st, move m, move cmds| {
+                match m {
+                    .ReaderScrollbarScrubEnd => { st.reader_scrub_active = false }
+                    _ => {}
+                }
+                cmds
+            })
+            assert !s.reader_scrub_active
+        } else {
+            assert false
+        }
+
+        // PDF click/scrub handler updates current page, stream start, scroll gen and wakes rendering.
+        let gen_before = s.scroll_gen
+        handle_msg(mut s, mut doc, .ReaderScrollbarScrub { ratio: 0.5 }, paths, false, mut cmds)
+        assert s.current_page == 422u32
+        assert s.pdf_stream_start == 422u32
+        assert s.scroll_gen > gen_before
+        assert s.render_dirty
+        assert s.reader_scrub_active
+        assert s.reader_scrub_dirty
+        handle_msg(mut s, mut doc, .ReaderScrollbarScrubEnd, paths, false, mut cmds)
+        assert !s.reader_scrub_active
+
+        // Reflow: sync thumb from live scroll_of, drag scrolls the stream, click jumps chapters.
+        open_path_into_app(mut s, mut doc, ":builtin:welcome", paths.cache_dir, 1200i64)
+        assert s.total_pages == 2u32
+        s.reader_scrub_active = false
+        s.render_dirty = false
+        let rscene = ui.Scene.open<AppMsg>(4096, 1280.0, 360.0)
+        rscene.invalidate()
+        let _ = rscene.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+        sync_reader_scroll_state(mut s, rscene)
+        assert s.reader_scrollbar_h > 100.0
+        handle_msg(mut s, mut doc, .ReaderScrollbarScrub { ratio: 0.25 }, paths, false, mut cmds)
+        assert s.current_page == 0u32
+        assert s.reader_scrub_pending
+        apply_pending_reader_scrub(mut s, mut rscene)
+        assert !s.reader_scrub_pending
+        let scrolled = rscene.scroll_of(reader_scroll_id(s.scroll_gen))
+        assert scrolled > 0.0
+        sync_reader_scroll_state(mut s, rscene)
+        assert s.reader_scroll_ratio > 0.0
+        let ratio_before_wheel = s.reader_scroll_ratio
+        rscene.input_with(mut s, ui.Input.Wheel { x: 520.0, y: 180.0, dy: 240.0 }, draw_app, |mut st, move m, move cmds| {
+            match m {
+                .ReaderWheelScroll { dy } => st.pdf_pending_scroll_dy += dy
+                _ => {}
+            }
+            cmds
+        })
+        assert s.pdf_pending_scroll_dy == 240.0
+        let wheel_dy = s.pdf_pending_scroll_dy
+        s.pdf_pending_scroll_dy = 0.0
+        assert rscene.scroll_id_by(reader_scroll_id(s.scroll_gen), wheel_dy)
+        sync_reader_scroll_state(mut s, rscene)
+        assert s.reader_scroll_ratio > ratio_before_wheel
+        handle_msg(mut s, mut doc, .ReaderScrollbarScrubEnd, paths, false, mut cmds)
+        let reflow_gen = s.scroll_gen
+        handle_msg(mut s, mut doc, .ReaderScrollbarScrub { ratio: 1.0 }, paths, false, mut cmds)
+        assert s.current_page == 1u32
+        assert s.scroll_gen > reflow_gen
+        assert s.render_dirty
+        handle_msg(mut s, mut doc, .ReaderScrollbarScrubEnd, paths, false, mut cmds)
+
+        // Manga: click/drag scrubber jumps directly to the proportional page.
+        let manga_book = hoofy.core.Book {
+            id: "scroll-manga-10"
+            file_path: "/books/scroll.cbz"
+            title: "Scroll Manga"
+            author: "Pruebas"
+            format: .Manga
+            total_units: 10u32
+            added_at: 1i64
+            last_opened_at: 1i64
+        }
+        hoofy.storage.upsert_book(manga_book.clone())?
+        let manga_meta = hoofy.doc.DocumentMeta {
+            title: manga_book.title.clone()
+            author: manga_book.author.clone()
+            format: .Manga
+            total_units: 10u32
+            toc: []
+        }
+        load_session_into_state(mut s, manga_book, manga_meta, [], [], [], [], .None)
+        s.render_dirty = false
+        handle_msg(mut s, mut doc, .ReaderScrollbarScrub { ratio: 0.67 }, paths, false, mut cmds)
+        assert s.current_page == 6u32
+        assert s.pdf_stream_start == 6u32
+        assert s.render_dirty
+        assert s.reader_scrub_active
+        handle_msg(mut s, mut doc, .ReaderScrollbarScrubEnd, paths, false, mut cmds)
+        assert !s.reader_scrub_active
+    }
+}

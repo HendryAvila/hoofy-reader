@@ -17,7 +17,7 @@ class HoofyReader < Formula
   on_linux do
     on_intel do
       url "https://github.com/HendryAvila/hoofy-reader/releases/download/v#{version}/hoofy-reader-#{version}-linux-x86_64.tar.gz"
-      sha256 "0eb12f9bc4e40fa58fc558986647d515dbf602cd569f3bc258a7f9bd511c405f"
+      sha256 "5e52406445870c26652486c8dd0d51ae2c35a50133a3a1517d1589962a297251"
     end
     on_arm do
       url "https://github.com/HendryAvila/hoofy-reader/releases/download/v#{version}/hoofy-reader-#{version}-linux-arm64.tar.gz"

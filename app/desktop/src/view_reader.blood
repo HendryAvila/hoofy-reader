@@ -105,6 +105,96 @@ priv fn draw_footnote_popover(s: AppState, t: hoofy.theme.AtelierTheme, mut v: u
     }
 }
 
+/// Right-edge interactive scrollbar/scrubber (drag or click track to jump through the book).
+priv fn draw_reader_scrollbar(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let track_st = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(rgb(t.bg_subtle, 0.90))
+        border: .Some(rgb(t.border, 0.85))
+        border_w: 1.0
+    })
+    let hot = s.reader_scrub_active || v.is_hovered(reader_scrollbar_id())
+    let thumb_st = v.style(ui.Style {
+        corners: .Capsule
+        bg: .Some(if hot { rgb(t.accent, 0.95) } else { rgb(t.border_strong, 0.95) })
+        hover_bg: .Some(rgb(t.accent, 0.95))
+        pressed_bg: .Some(rgb(t.accent, 1.0))
+        inherit_hover: true
+    })
+    let h = if s.reader_scrollbar_h > 0.0 {
+        s.reader_scrollbar_h
+    } else {
+        std.num.max<f32>(120.0, v.height() - 120.0)
+    }
+    let (thumb_h, thumb_y) = reader_thumb_metrics(h, reader_scrollbar_ratio(s))
+
+    v.stack("reader_scrollbar", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fill }) { mut v =>
+        v.on_drag(|ev: ui.DragEvent| -> Option<AppMsg> {
+            let ratio = std.num.clamp<f32>(ev.ratio_y(), 0.0, 1.0)
+            match ev.kind {
+                .Start => .Some(AppMsg.ReaderScrollbarScrub { ratio })
+                .Move => if !s.reader_scrub_active || std.f32.abs(ratio - s.reader_scrub_ratio) >= 0.0005 {
+                    .Some(AppMsg.ReaderScrollbarScrub { ratio })
+                } else {
+                    .None
+                }
+                .End => .Some(AppMsg.ReaderScrollbarScrubEnd)
+                .Cancel => .Some(AppMsg.ReaderScrollbarScrubEnd)
+            }
+        })
+        v.stack("sb_visual", ui.Box.fill()) { mut v =>
+            v.decorative()
+            v.row("sb_track_row", ui.Box { w: .Fill, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                v.rect("sb_track", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: track_st })
+            }
+            v.col("sb_thumb_col", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.spacer("sb_top", .Fixed { pt: 0.0 }, .Fixed { pt: thumb_y })
+                v.rect("sb_thumb", ui.Box { w: .Fixed { pt: 8.0 }, h: .Fixed { pt: thumb_h }, style: thumb_st })
+                v.spacer("sb_bottom", .Fixed { pt: 0.0 }, .Fill)
+            }
+        }
+    }
+}
+
+/// Compact destination pill shown while scrubbing the reader scrollbar.
+priv fn draw_reader_scrub_hud(s: AppState, book: hoofy.core.Book, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let wrap_st = v.style(ui.Style { overlay: true, blocks_input: false })
+    let pill_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 0.97))
+        border: .Some(rgb(t.accent, 0.72))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.xy(12.0, 6.0)
+        shadow_blur: 12.0
+        shadow_dy: 3.0
+        shadow_alpha: 0.22
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(11.5, ui_face_mono(s))
+    })
+    let label = if book.format == .Pdf || book.format == .Manga {
+        let pg = if s.reader_scrub_active { reader_scrub_page(s.reader_scrub_ratio, s.total_pages) } else { s.current_page }
+        "Pág. ${pg + 1u32} / ${s.total_pages}"
+    } else {
+        let pct = (reader_scrollbar_ratio(s) * 100.0 + 0.5).to_u32()
+        "${pct}%"
+    }
+
+    v.row("reader_scrub_hud_wrap", ui.Box {
+        w: .Fill
+        h: .Fill
+        justify: .End
+        align: .Start
+        pad: ui.Insets { left: 0.0, top: 14.0, right: 28.0, bottom: 0.0, specified: true }
+        style: wrap_st
+    }) { mut v =>
+        v.row("reader_scrub_hud", ui.Box { w: .Hug, h: .Hug, style: pill_st }) { mut v =>
+            v.text("reader_scrub_hud_lbl", label, txt_st)
+        }
+    }
+}
+
 pub fn draw_reader_stage(s: AppState, t: hoofy.theme.AtelierTheme, side_notes_visible: bool, mut v: ui.View<AppMsg>) {
     let book = match s.active_book {
         .Some(b) => b
@@ -136,53 +226,67 @@ pub fn draw_reader_stage(s: AppState, t: hoofy.theme.AtelierTheme, side_notes_vi
             draw_pdf_controls(s, t.clone(), mut v)
         }
 
-        // Generous full-height scrollable reading stage + optional Atelier Marginalia
-        v.scroll("reader_scroll_${s.scroll_gen}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(24.0, 20.0) }) { mut v =>
-            v.row("atelier_stage_row", ui.Box { w: .Fill, h: .Hug, justify: .Center, align: .Start, gap: 26.0 }) { mut v =>
-                if s.digest_mode {
-                    v.col("digest_stage_col", ui.Box { w: .Fill, h: .Hug, max_w: s.typography.col_width, gap: 8.0, align: .Center }) { mut v =>
-                        let digest_export_st = make_accent_btn_style_s(mut v, s, t.clone())
-                        v.row("digest_export_bar", ui.Box { w: .Fill, h: .Hug, justify: .End, align: .Center }) { mut v =>
-                            v.button_styled("dg_export_md", "Exportar Digest (.md)", digest_export_st, .DoExportDigestMd)
-                        }
-                        draw_digest_sheet(s, book, t.clone(), mut v)
-                    }
-                } else {
-                    match book.format {
-                        .Epub | .Mobi => draw_reflow_sheet(s, book, t.clone(), mut v)
-                        .Pdf => {
-                            if s.pdf_reflow_mode {
-                                if s.pdf_reflow_chapter is .Some(ch) {
-                                    draw_pdf_reflow_sheet(s, book, ch, t.clone(), mut v)
-                                } else {
-                                    draw_pdf_sheet(s, t.clone(), mut v)
+        // Generous full-height scrollable reading stage + right-edge interactive scrollbar
+        v.stack("reader_body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.row("reader_viewport", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.scroll("reader_scroll_${s.scroll_gen}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(24.0, 20.0) }) { mut v =>
+                    v.row("atelier_stage_row", ui.Box { w: .Fill, h: .Hug, justify: .Center, align: .Start, gap: 26.0 }) { mut v =>
+                        if s.digest_mode {
+                            v.col("digest_stage_col", ui.Box { w: .Fill, h: .Hug, max_w: s.typography.col_width, gap: 8.0, align: .Center }) { mut v =>
+                                let digest_export_st = make_accent_btn_style_s(mut v, s, t.clone())
+                                v.row("digest_export_bar", ui.Box { w: .Fill, h: .Hug, justify: .End, align: .Center }) { mut v =>
+                                    v.button_styled("dg_export_md", "Exportar Digest (.md)", digest_export_st, .DoExportDigestMd)
                                 }
-                            } else {
-                                draw_pdf_sheet(s, t.clone(), mut v)
+                                draw_digest_sheet(s, book, t.clone(), mut v)
+                            }
+                        } else {
+                            match book.format {
+                                .Epub | .Mobi => draw_reflow_sheet(s, book, t.clone(), mut v)
+                                .Pdf => {
+                                    if s.pdf_reflow_mode {
+                                        if s.pdf_reflow_chapter is .Some(ch) {
+                                            draw_pdf_reflow_sheet(s, book, ch, t.clone(), mut v)
+                                        } else {
+                                            draw_pdf_sheet(s, t.clone(), mut v)
+                                        }
+                                    } else {
+                                        draw_pdf_sheet(s, t.clone(), mut v)
+                                    }
+                                }
+                                .Manga => draw_manga_sheet(s, t.clone(), mut v)
                             }
                         }
-                        .Manga => draw_manga_sheet(s, t.clone(), mut v)
-                    }
-                }
 
-                // Signature Atelier Editorial Live Marginalia Column (shown beside sheet when side notes pane is closed)
-                if !s.zen_mode && !side_notes_visible && !s.digest_mode && book.format != .Manga {
-                    draw_atelier_marginalia(s, t.clone(), mut v)
-                }
-            }
-            // Attach after `atelier_stage_row` closes (`mark_input_last` binds to last closed non-Scroll node)
-            // so mouse-wheel/trackpad scrolling over PDFs wakes the render pipeline and updates `current_page`.
-            if book.format == .Pdf && !s.digest_mode && !s.pdf_reflow_mode {
-                v.on_input { move ev =>
-                    match ev.kind {
-                        .Wheel { dy, .. } => if std.f32.is_finite(dy) && dy != 0.0 {
-                            ui.Reply.Send(AppMsg.PdfWheelScroll { dy })
-                        } else {
-                            ui.Reply.Pass
+                        // Signature Atelier Editorial Live Marginalia Column (shown beside sheet when side notes pane is closed)
+                        if !s.zen_mode && !side_notes_visible && !s.digest_mode && book.format != .Manga {
+                            draw_atelier_marginalia(s, t.clone(), mut v)
                         }
-                        _ => ui.Reply.Pass
+                    }
+                    // Attach after `atelier_stage_row` closes (`mark_input_last` binds to last closed non-Scroll node)
+                    // so mouse-wheel/trackpad scrolling wakes the render pipeline and updates `current_page`/thumb.
+                    let wheel_is_pdf = book.format == .Pdf && !s.digest_mode && !s.pdf_reflow_mode
+                    let wheel_is_reflow = (book.format == .Epub || book.format == .Mobi) && !s.digest_mode
+                    if wheel_is_pdf || wheel_is_reflow {
+                        v.on_input { move ev =>
+                            match ev.kind {
+                                .Wheel { dy, .. } => if std.f32.is_finite(dy) && dy != 0.0 {
+                                    if wheel_is_pdf {
+                                        ui.Reply.Send(AppMsg.PdfWheelScroll { dy })
+                                    } else {
+                                        ui.Reply.Send(AppMsg.ReaderWheelScroll { dy })
+                                    }
+                                } else {
+                                    ui.Reply.Pass
+                                }
+                                _ => ui.Reply.Pass
+                            }
+                        }
                     }
                 }
+                draw_reader_scrollbar(s, t.clone(), mut v)
+            }
+            if s.reader_scrub_active {
+                draw_reader_scrub_hud(s, book, t.clone(), mut v)
             }
         }
     }
