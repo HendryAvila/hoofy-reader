@@ -194,6 +194,7 @@ pub fn draw_command_palette(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.
             draw_cmd_row("cmd_import_dir", "Importar carpeta de libros...", q, cmd_st, .ImportFolderDialog, mut v)
             draw_cmd_row("cmd_tts", "Leer en voz alta (TTS)", q, cmd_st, .ToggleTtsReadAloud, mut v)
             draw_cmd_row("cmd_lang", "Cambiar idioma ES / EN", q, cmd_st, .CycleUiLang, mut v)
+            draw_cmd_row("cmd_update", "Buscar actualizaciones (v${hoofy.platform.APP_VERSION})", q, cmd_st, .CheckForUpdatesNow, mut v)
             if hoofy.platform.is_linux() || s.omarchy.is_some() {
                 draw_cmd_row("cmd_omarchy", "Sincronizar tema con Omarchy (en vivo)", q, cmd_st, .SelectTheme { id: "omarchy" }, mut v)
             }

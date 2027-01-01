@@ -596,6 +596,31 @@ pub fn run_desktop_session(
 ) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, sql.Db, hoofy.doc.pdf.PdfiumC, ui.WindowHost } {
     let args = std.os.args()
     let ts = now_secs()
+    if args.len() > 0u64 {
+        let a0 = args[0u64].trim()
+        if a0 == "--version" || a0 == "-V" {
+            let _ = try { std.sys.Stdio.write_out("hoofy-reader v${hoofy.platform.APP_VERSION}\n")?; true } catch { _ => false }
+            return 0u8
+        }
+        if a0 == "--check-update" {
+            let res = hoofy.platform.check_for_updates(hoofy.platform.APP_VERSION)
+            let _ = try { std.sys.Stdio.write_out("${res.message}\n")?; true } catch { _ => false }
+            return if res.ok { 0u8 } else { 1u8 }
+        }
+        if a0 == "--update" {
+            let chk = hoofy.platform.check_for_updates(hoofy.platform.APP_VERSION)
+            let _ = try { std.sys.Stdio.write_out("${chk.message}\n")?; true } catch { _ => false }
+            if !chk.ok { return 1u8 }
+            if !chk.update_available { return 0u8 }
+            if chk.manifest is .Some(mf) {
+                let origin = hoofy.platform.detect_install_origin()
+                let app_res = hoofy.platform.apply_update_for_manifest(mf, paths.cache_dir, origin)
+                let _ = try { std.sys.Stdio.write_out("${app_res.message}\n")?; true } catch { _ => false }
+                return if app_res.ok { 0u8 } else { 1u8 }
+            }
+            return 0u8
+        }
+    }
     if args.len() > 0u64 && !args[0u64].starts_with("-")
         && hoofy.platform.is_another_instance_fresh(paths.data_dir, ts, 6i64) {
         let _ = hoofy.platform.enqueue_inbox_target(paths.data_dir, args[0u64].clone())
@@ -665,6 +690,16 @@ pub fn run_desktop_session(
     if try { hoofy.storage.get_pref("ankiconnect_url")? } catch { _ => .None } is .Some(au) {
         if !au.trim().is_empty() { state.ankiconnect_url = au }
     }
+    if try { hoofy.storage.get_pref("auto_check_updates")? } catch { _ => .None } is .Some(ac) {
+        state.auto_check_updates = ac != "0"
+    }
+    if try { hoofy.storage.get_pref("last_update_check_ts")? } catch { _ => .None } is .Some(lt) {
+        state.last_update_check_ts = try { std.num.parse_i64(lt.trim())? } catch { _ => 0i64 }
+    }
+    if try { hoofy.storage.get_pref("skipped_update_version")? } catch { _ => .None } is .Some(sv) {
+        state.skipped_update_version = sv.trim()
+    }
+    state.install_origin = hoofy.platform.detect_install_origin()
     state.tts_engine = hoofy.platform.detect_tts_engine() ?? ""
     refresh_library_books(mut state)
     state.system_fonts = hoofy.platform.discover_system_fonts()
@@ -726,11 +761,37 @@ pub fn run_desktop_session(
     let done = false
     defer { if !done { drv.abort(mut scene) } }
     let last_heartbeat = ts
+    let startup_frames: u32 = 0u32
+    let startup_update_done = false
 
     loop {
         match move pump {
             .Done => break
             .Draw => {
+                if !startup_update_done && startup_frames >= 2u32 {
+                    startup_update_done = true
+                    let now_u = now_secs()
+                    if state.auto_check_updates
+                        && (now_u - state.last_update_check_ts) >= hoofy.platform.UPDATE_CHECK_INTERVAL_SECS
+                    {
+                        state.last_update_check_ts = now_u
+                        let _ = try { hoofy.storage.set_pref("last_update_check_ts", "${now_u}")?; true } catch { _ => false }
+                        let chk = hoofy.platform.check_for_updates(hoofy.platform.APP_VERSION)
+                        state.update_status_msg = chk.message
+                        if chk.update_available {
+                            if chk.manifest is .Some(mf) {
+                                if mf.version != state.skipped_update_version {
+                                    state.available_update = .Some(mf)
+                                    state.update_banner_dismissed = false
+                                }
+                            }
+                        }
+                    }
+                }
+                if startup_frames < 4u32 { startup_frames += 1u32 }
+                if !startup_update_done && startup_frames <= 2u32 {
+                    scene.invalidate()
+                }
                 last_heartbeat = service_instance_and_inbox(mut state, mut active_doc, paths, mut last_heartbeat, mut scene)
                 omarchy_watcher = poll_omarchy_watch(mut state, move omarchy_watcher, mut scene)
                 let cur_dark = effective_display_theme(state).is_dark

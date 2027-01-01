@@ -1236,6 +1236,31 @@ priv fn draw_settings_sync(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.V
                 v.button_styled("st_ak_push", "Probar / Enviar tarjetas", acc_btn, .DoPushAnkiConnect)
             }
         }
+
+        v.col("sy_updates", ui.Box { w: .Fill, h: .Hug, gap: 9.0, style: card_st }) { mut v =>
+            let is_en = s.ui_lang == .En
+            let u_title = if is_en { "Software Updates (v${hoofy.platform.APP_VERSION})" } else { "Actualizaciones de Hoofy Reader (v${hoofy.platform.APP_VERSION})" }
+            let u_desc = "${s.install_origin.label()} · ${s.install_origin.upgrade_hint()}"
+            v.text("st_up_t", u_title, title_st)
+            v.text("st_up_d", u_desc, desc_st)
+            if !s.update_status_msg.trim().is_empty() {
+                v.text("st_up_st", s.update_status_msg, desc_st)
+            }
+            let auto_lbl = if s.auto_check_updates {
+                if is_en { "Auto-check (24h): On" } else { "Comprobación automática (24 h): Activa" }
+            } else {
+                if is_en { "Auto-check (24h): Off" } else { "Comprobación automática (24 h): Inactiva" }
+            }
+            let check_lbl = if is_en { "Check for updates now" } else { "Buscar actualizaciones ahora" }
+            v.row("st_up_b", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                v.button_styled("st_up_auto", auto_lbl, if s.auto_check_updates { acc_btn } else { plain_btn }, .ToggleAutoCheckUpdates)
+                v.button_styled("st_up_chk", check_lbl, plain_btn, .CheckForUpdatesNow)
+                if s.available_update is .Some(mf) {
+                    let apply_lbl = if is_en { "Update to v${mf.version}" } else { "Actualizar a v${mf.version}" }
+                    v.button_styled("st_up_go", apply_lbl, acc_btn, .ApplyAvailableUpdate)
+                }
+            }
+        }
     }
 }
 

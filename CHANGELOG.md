@@ -2,6 +2,11 @@
 
 Todos los cambios notables en **Hoofy Reader** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.3.1]
+### Fixed
+- **Instalador y auto-actualizador Linux:** el runtime autocontenido ahora se instala en `~/.local/lib/hoofy-reader` en lugar de `~/.local/share/hoofy-reader`, manteniendo completamente intactos `hoofy.db` y `exports/` durante instalaciones, actualizaciones atómicas y desinstalaciones.
+- **Banner de actualización al arrancar:** invalida automáticamente los primeros frames de arranque para comprobar actualizaciones y mostrar el aviso sin requerir interacción previa con el ratón.
+
 ## [0.3.0]
 ### Added
 - **PDF v0.3:** búsqueda multipágina, selección directa de texto para subrayar, enlaces internos/externos, apertura de PDFs protegidos con contraseña, modo tinta oscura con matiz preservado y apertura UTF-8 de rutas PDF en Windows.
@@ -13,6 +18,7 @@ Todos los cambios notables en **Hoofy Reader** se documentan en este archivo sig
 - **Estudio v0.3:** exportación de *Book Digest* a Markdown, envío de tarjetas a AnkiConnect y promoción de comentarios en subrayados de Obsidian a notas enlazadas.
 - **Sync local-first v0.3:** sincronización LWW de biblioteca completa con tombstones de borrado que se conservan y fusionan en la carpeta de sync.
 - **Escritorio v0.3:** instancia única con IPC `hoofy://`, lectura en voz alta TTS offline, interfaz bilingüe **ES / EN** y carga progresiva de portadas y páginas PDF.
+- **Auto-actualización multiplataforma:** manifiesto `latest.json` publicado automáticamente en GitHub Releases con URLs y SHA-256 por plataforma; comprobación automática cada 24 h (no bloqueante), banner in-app, tarjeta en **Configuración → Sync y Datos**, acción en la paleta de comandos y CLI (`hoofy-reader --version`, `--check-update`, `--update`), con verificación estricta SHA-256, intercambio atómico con rollback y detección de gestores de paquetes (AUR, Homebrew, WinGet) para no sobrescribir instalaciones gestionadas.
 - **Empaquetado v0.3:** manifiestos de AUR (`hoofy-reader-bin`), Homebrew Tap y WinGet en `packaging/`.
 - **Soporte nativo para macOS (Metal / AppKit / CoreText) y Windows (Direct3D 12 / DirectWrite / Win32):**
   - Rutas nativas por OS (`~/Library/Application Support/hoofy-reader` en macOS, `%APPDATA%\hoofy-reader` y `%LOCALAPPDATA%\hoofy-reader\cache` en Windows, XDG en Linux).

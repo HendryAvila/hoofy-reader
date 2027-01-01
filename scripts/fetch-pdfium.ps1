@@ -55,7 +55,9 @@ try {
     Invoke-WebRequest -Uri $Url -OutFile $TarPath -UseBasicParsing
 
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
-    & tar.exe -xzf $TarPath -C $Dest
+    $SysTar = Join-Path $env:SystemRoot "System32\tar.exe"
+    if (-not (Test-Path $SysTar)) { $SysTar = "tar.exe" }
+    & $SysTar -xzf $TarPath -C $Dest
     if ($LASTEXITCODE -ne 0) {
         throw "tar.exe failed to extract $Asset"
     }

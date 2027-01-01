@@ -461,6 +461,13 @@ pub enum AppMsg {
     OpenReviewModal,
     RevealReviewAnswer,
     RateReviewCard { rating: hoofy.core.ReviewRating },
+
+    // Auto-updates (GitHub Releases)
+    CheckForUpdatesNow,
+    ApplyAvailableUpdate,
+    SkipAvailableUpdate,
+    DismissUpdateBanner,
+    ToggleAutoCheckUpdates,
 }
 
 /// Complete reactive state rendered by `draw_app`.
@@ -714,6 +721,15 @@ pub struct AppState {
     pub review_idx: u64 = 0u64
     pub review_revealed: bool = false
     pub total_review_cards: u64 = 0u64
+
+    // Auto-updates (GitHub Releases)
+    pub auto_check_updates: bool = true
+    pub last_update_check_ts: i64 = 0i64
+    pub skipped_update_version: str = ""
+    pub available_update: Option<hoofy.platform.UpdateManifest> = .None
+    pub update_status_msg: str = ""
+    pub update_banner_dismissed: bool = false
+    pub install_origin: hoofy.platform.InstallOrigin = .Standalone
 }
 
 /// True when `book_id` belongs to the shelf `shelf_id`.

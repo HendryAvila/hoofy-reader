@@ -2387,6 +2387,57 @@ priv fn handle_msg_inner(
                 }
             }
         }
+
+        // Auto-updates (GitHub Releases)
+        .CheckForUpdatesNow => {
+            s.last_update_check_ts = ts
+            let _ = try { hoofy.storage.set_pref("last_update_check_ts", "${ts}")?; true } catch { _ => false }
+            let res = hoofy.platform.check_for_updates(hoofy.platform.APP_VERSION)
+            s.update_status_msg = res.message.clone()
+            s.status_msg = res.message
+            if res.update_available {
+                s.available_update = res.manifest
+                s.update_banner_dismissed = false
+            } else if res.ok {
+                s.available_update = .None
+            }
+        }
+        .ApplyAvailableUpdate => {
+            match s.available_update.clone() {
+                .Some(mf) => {
+                    let res = hoofy.platform.apply_update_for_manifest(mf, paths.cache_dir, s.install_origin)
+                    s.update_status_msg = res.message.clone()
+                    s.status_msg = res.message
+                    if res.ok {
+                        s.update_banner_dismissed = true
+                    }
+                }
+                .None => {
+                    s.status_msg = "No hay ninguna actualización pendiente de instalar"
+                }
+            }
+        }
+        .SkipAvailableUpdate => {
+            if s.available_update.clone() is .Some(mf) {
+                s.skipped_update_version = mf.version.clone()
+                s.update_banner_dismissed = true
+                let _ = try { hoofy.storage.set_pref("skipped_update_version", mf.version.clone())?; true } catch { _ => false }
+                s.status_msg = "Versión v${mf.version} omitida"
+            }
+        }
+        .DismissUpdateBanner => {
+            s.update_banner_dismissed = true
+        }
+        .ToggleAutoCheckUpdates => {
+            s.auto_check_updates = !s.auto_check_updates
+            let v_str = if s.auto_check_updates { "1" } else { "0" }
+            let _ = try { hoofy.storage.set_pref("auto_check_updates", v_str)?; true } catch { _ => false }
+            s.status_msg = if s.auto_check_updates {
+                "Comprobación automática de actualizaciones activada"
+            } else {
+                "Comprobación automática de actualizaciones desactivada"
+            }
+        }
     }
 }
 

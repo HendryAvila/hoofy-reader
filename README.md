@@ -18,6 +18,50 @@ Su estética nace del sistema **01 · Atelier Editorial**: papel cálido de arch
 
 ---
 
+## Instalación en un solo comando (Linux, macOS y Windows)
+
+No necesitás instalar Blood, compiladores ni dependencias manuales: los binarios oficiales incluyen PDFium (y `wgpu-native` en Linux) y se verifican automáticamente por SHA-256.
+
+### Windows 10 / 11 (PowerShell — sin permisos de administrador)
+```powershell
+irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps1 | iex
+```
+- Instala `hoofy-reader.exe` + `pdfium.dll` en `%LOCALAPPDATA%\Programs\Hoofy Reader`, agrega `hoofy-reader` a tu `PATH` de usuario, crea el acceso directo en el **Menú Inicio** y registra el protocolo `hoofy://` para Obsidian.
+
+### macOS (Apple Silicon) y Linux (`x86_64` / `arm64`)
+```sh
+curl -fsSL https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.sh | sh
+```
+- **macOS:** Instala `Hoofy Reader.app` en `/Applications` (o `~/Applications`), registra `hoofy://` y el comando `hoofy-reader` en tu terminal.
+- **Linux:** Instala el bundle autocontenido en `~/.local/lib/hoofy-reader`, enlaza `~/.local/bin/hoofy-reader`, agrega el lanzador de escritorio (GNOME, KDE, Hyprland, Omarchy) y registra `hoofy://`.
+
+### Actualizaciones automáticas
+Cada release oficial publica `latest.json` junto a `SHA256SUMS.txt`. Hoofy Reader comprueba actualizaciones cada 24 horas en segundo plano y muestra un banner dentro de la app (además de una tarjeta en **Configuración → Sync y Datos** y en la paleta de comandos):
+- **Instalaciones standalone (`install.sh` / `install.ps1`):** descarga la nueva versión, valida su hash **SHA-256** contra `latest.json` y realiza el reemplazo atómico con rollback automático.
+- **Gestores de paquetes (AUR, Homebrew, WinGet):** detecta el origen de la instalación, avisa de la nueva versión y te muestra el comando exacto de actualización (`yay -Syu`, `brew upgrade`, `winget upgrade`) sin sobrescribir archivos del sistema.
+- **CLI:**
+```sh
+hoofy-reader --version
+hoofy-reader --check-update
+hoofy-reader --update
+```
+
+### Paquetes nativos (AUR, Homebrew y WinGet)
+Manifiestos listos para empaquetar y publicar en [`packaging/`](packaging/): `hoofy-reader-bin` (AUR), Homebrew Tap y WinGet.
+
+### Desinstalar (1 comando)
+```sh
+# Linux / macOS
+curl -fsSL https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.sh | sh -s -- --uninstall
+```
+```powershell
+# Windows (PowerShell)
+$env:HOOFY_UNINSTALL="1"; irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps1 | iex
+```
+*(Desinstalar conserva intacta tu biblioteca, subrayados y notas.)*
+
+---
+
 ## Por qué existe Hoofy Reader
 
 El ecosistema actual de lectura en escritorio está fragmentado:
@@ -38,7 +82,7 @@ El ecosistema actual de lectura en escritorio está fragmentado:
 - **Manga:** lectura de `ComicInfo.xml`, corrección de `.cbr`/`.cb7` anidados y poda de caché LRU de páginas.
 - **Biblioteca:** importación por lotes de carpetas y carpetas vigiladas, ordenación (`Recientes / Título / Autor / Añadidos / Progreso`), barras de progreso, reubicación de archivos movidos y borrado con confirmación y cascada.
 - **Estudio y sync:** exportación de *Book Digest* a Markdown, envío de tarjetas a **AnkiConnect**, sincronización LWW de biblioteca completa con tombstones de borrado y promoción de comentarios en subrayados de Obsidian a notas enlazadas.
-- **Escritorio:** instancia única con IPC `hoofy://`, lectura en voz alta TTS offline, interfaz bilingüe **ES / EN**, carga progresiva de portadas y páginas PDF, y manifiestos de empaquetado AUR, Homebrew y WinGet en [`packaging/`](packaging/).
+- **Escritorio:** instancia única con IPC `hoofy://`, lectura en voz alta TTS offline, interfaz bilingüe **ES / EN**, carga progresiva de portadas y páginas PDF, auto-actualizador integrado con verificación SHA-256 (`--check-update` / `--update` + banner in-app) y manifiestos de empaquetado AUR, Homebrew y WinGet en [`packaging/`](packaging/).
 
 ### Lectura Adaptable Multiformato
 | Formato | Motor | Capacidades |
@@ -69,39 +113,6 @@ El ecosistema actual de lectura en escritorio está fragmentado:
 - **12 temas curados Atelier (6 claros y 6 oscuros):** `Atelier Paper`, `Atelier Sepia`, `Atelier Porcelain`, `Atelier Sage`, `Atelier Sakura`, `Atelier Dune`, `Atelier Ink Dark`, `Atelier Midnight OLED`, `Atelier Walnut`, `Atelier Nord`, `Atelier Moss` y `Atelier Velvet` (en [`themes/`](themes/)).
 - **Theme Studio integrado (`Configuración` / `Ctrl+,` / `Cmd+,`):** Edita cualquier color en vivo (Hex + RGB + presets), cambia la fuente de la interfaz y lectura, y guarda tus propios temas `.toml`.
 - **Omarchy Live Theme Sync (Linux):** Detecta `~/.local/state/omarchy/current/theme/colors.toml` vía `inotify` (`pkg/watch`, cero polling) y actualiza el tema al instante.
-
----
-
-## Instalación en un solo comando (Linux, macOS y Windows)
-
-No necesitás instalar Blood, compiladores ni dependencias manuales: los binarios oficiales incluyen PDFium (y `wgpu-native` en Linux) y se verifican automáticamente por SHA-256.
-
-### Linux (x86_64 / arm64) y macOS (Apple Silicon)
-```sh
-curl -fsSL https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.sh | sh
-```
-- **macOS:** Instala `Hoofy Reader.app` en `/Applications` (o `~/Applications`), registra `hoofy://` y el comando `hoofy-reader` en tu terminal.
-- **Linux:** Instala el bundle autocontenido en `~/.local/share/hoofy-reader`, enlaza `~/.local/bin/hoofy-reader`, agrega el lanzador de escritorio (GNOME, KDE, Hyprland, Omarchy) y registra `hoofy://`.
-
-### Windows 10 / 11 (PowerShell — sin permisos de administrador)
-```powershell
-irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps1 | iex
-```
-- Instala `hoofy-reader.exe` + `pdfium.dll` en `%LOCALAPPDATA%\Programs\Hoofy Reader`, agrega `hoofy-reader` a tu `PATH` de usuario, crea el acceso directo en el **Menú Inicio** y registra el protocolo `hoofy://` para Obsidian.
-
-### Paquetes nativos (AUR, Homebrew y WinGet)
-Manifiestos listos para empaquetar y publicar en [`packaging/`](packaging/): `hoofy-reader-bin` (AUR), Homebrew Tap y WinGet.
-
-### Desinstalar (1 comando)
-```sh
-# Linux / macOS
-curl -fsSL https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.sh | sh -s -- --uninstall
-```
-```powershell
-# Windows (PowerShell)
-$env:HOOFY_UNINSTALL="1"; irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps1 | iex
-```
-*(Desinstalar conserva intacta tu biblioteca, subrayados y notas.)*
 
 ---
 

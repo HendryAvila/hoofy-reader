@@ -84,7 +84,8 @@ jobs:
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "/tmp/${ARCHIVE}"
           echo "${{ matrix.blood_sha }}  /tmp/${ARCHIVE}" | sha256sum -c -
           mkdir -p "$HOME/.blood/toolchain"
-          tar -xzf "/tmp/${ARCHIVE}" -C "$HOME/.blood/toolchain" --strip-components=1
+          tar -xzf "/tmp/${ARCHIVE}" -C "$HOME/.blood/toolchain"
+          chmod +x "$HOME/.blood/toolchain/blood"
           echo "BLOOD_BIN=$HOME/.blood/toolchain/blood" >> "$GITHUB_ENV"
           "$HOME/.blood/toolchain/blood" --version
 
@@ -120,7 +121,7 @@ jobs:
             --local-archive "dist/hoofy-reader-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}.tar.gz" \
             --no-path
           test -x "$SANDBOX/.local/bin/hoofy-reader"
-          ldd "$SANDBOX/.local/share/hoofy-reader/bin/hoofy-reader" | grep -E "libpdfium|libwgpu_native"
+          ldd "$SANDBOX/.local/lib/hoofy-reader/bin/hoofy-reader" | grep -E "libpdfium|libwgpu_native"
           rm -rf "$SANDBOX"
 
       - uses: actions/upload-artifact@v4
@@ -144,7 +145,8 @@ jobs:
           curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "/tmp/${ARCHIVE}"
           echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  /tmp/${ARCHIVE}" | shasum -a 256 -c -
           mkdir -p "$HOME/.blood/toolchain"
-          tar -xzf "/tmp/${ARCHIVE}" -C "$HOME/.blood/toolchain" --strip-components=1
+          tar -xzf "/tmp/${ARCHIVE}" -C "$HOME/.blood/toolchain"
+          chmod +x "$HOME/.blood/toolchain/blood"
           echo "BLOOD_BIN=$HOME/.blood/toolchain/blood" >> "$GITHUB_ENV"
           "$HOME/.blood/toolchain/blood" --version
 
@@ -229,7 +231,8 @@ jobs:
             $llvmArchive = Join-Path $env:RUNNER_TEMP "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
             Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz" -OutFile $llvmArchive -UseBasicParsing
             New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
-            & tar.exe -xf $llvmArchive -C $llvmRoot --strip-components=1
+            $sysTar = Join-Path $env:SystemRoot "System32\tar.exe"
+            & $sysTar -xf $llvmArchive -C $llvmRoot --strip-components=1
             $llvmBin = Join-Path $llvmRoot "bin"
           }
           $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
@@ -296,11 +299,52 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
+      - name: Generate SHA256SUMS.txt and latest.json update manifest
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           cd release-assets
           sha256sum hoofy-reader-* | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          python3 - <<'PY'
+          import json, os
+          tag = os.environ["TAG"]
+          ver = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          assets = []
+          with open("SHA256SUMS.txt") as f:
+              for line in f:
+                  parts = line.strip().split()
+                  if len(parts) < 2:
+                      continue
+                  sha, fname = parts[0], parts[1].lstrip("*")
+                  lo = fname.lower()
+                  if "linux-x86_64" in lo: tgt = "linux-x86_64"
+                  elif "linux-arm64" in lo or "linux-aarch64" in lo: tgt = "linux-arm64"
+                  elif "macos-arm64" in lo: tgt = "macos-arm64"
+                  elif "windows-x86_64" in lo: tgt = "windows-x86_64"
+                  else: continue
+                  assets.append({
+                      "target": tgt,
+                      "filename": fname,
+                      "url": f"{base}/{fname}",
+                      "sha256": sha,
+                  })
+          manifest = {
+              "version": ver,
+              "tag": tag,
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": f"Hoofy Reader {tag}",
+              "sha256sums_url": f"{base}/SHA256SUMS.txt",
+              "assets": assets,
+          }
+          with open("latest.json", "w") as out:
+              json.dump(manifest, out, indent=2)
+          print(open("latest.json").read())
+          PY
 
       - name: Publish GitHub Release ${{ needs.meta.outputs.tag }}
         env:
