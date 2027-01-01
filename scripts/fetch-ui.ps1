@@ -36,7 +36,9 @@ try {
     $SrcTop = Join-Path $Tmp "src"
     New-Item -ItemType Directory -Force -Path $SrcTop | Out-Null
     $TagNoV = $BloodTag.TrimStart("v")
-    & tar.exe -xzf $Archive -C $SrcTop --strip-components=1 "blood-$TagNoV/pkg/ui"
+    $SysTar = Join-Path $env:SystemRoot "System32\tar.exe"
+    if (-not (Test-Path $SysTar)) { $SysTar = "tar.exe" }
+    & $SysTar -xzf $Archive -C $SrcTop --strip-components=1 "blood-$TagNoV/pkg/ui"
     if ($LASTEXITCODE -ne 0) {
         throw "tar.exe failed to extract pkg/ui from $Archive"
     }
