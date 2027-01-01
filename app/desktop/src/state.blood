@@ -406,6 +406,7 @@ pub enum AppMsg {
     TogglePdfFitMode,
     TogglePdfTextDrawer,
     ShiftPdfStreamBack,
+    PdfWheelScroll { dy: f32 },
     ToggleTtsReadAloud,
     StopTts,
 
@@ -730,6 +731,8 @@ pub struct AppState {
     pub update_status_msg: str = ""
     pub update_banner_dismissed: bool = false
     pub install_origin: hoofy.platform.InstallOrigin = .Standalone
+    /// Accumulated mouse-wheel / trackpad scroll delta for continuous PDF rendering sync.
+    pub pdf_pending_scroll_dy: f32 = 0.0
 }
 
 /// True when `book_id` belongs to the shelf `shelf_id`.
@@ -1103,6 +1106,7 @@ pub fn load_session_into_state(
     s.covers_dirty = true
     s.pdf_stream_start = s.current_page
     s.scroll_gen += 1u64
+    s.pdf_pending_scroll_dy = 0.0
     s.pdf_tex_invalidate = true
     s.pdf_page_aspects = Map.new<u32, f32>()
     s.pdf_default_aspect = 1.414
