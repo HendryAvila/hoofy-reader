@@ -94,6 +94,59 @@ priv fn sync_pdf_scroll_position(
     }
 }
 
+/// Maximum scroll offset of scroll container `id`, or `0.0` when absent/unscrollable.
+priv fn reader_scroll_max(scene: ui.Scene<AppMsg>, id: ui.Id) -> f32 {
+    if scene.rect_of(id) is .Some(r) {
+        let cx = r.x + r.w * 0.5
+        let cy = r.y + r.h * 0.5
+        if scene.scroll_range(cx, cy) is .Some(sr) {
+            return std.num.max<f32>(0.0, sr.most)
+        }
+    }
+    0.0
+}
+
+/// Track the scrollbar thumb against live reader scroll progress and measure the track height.
+pub fn sync_reader_scroll_state(mut s: AppState, scene: ui.Scene<AppMsg>) {
+    if s.view != .Reader || s.active_book.is_none() { return }
+    if scene.rect_of(reader_scrollbar_id()) is .Some(r) {
+        if std.f32.is_finite(r.h) && r.h > 0.0 { s.reader_scrollbar_h = r.h }
+    }
+    let is_reflow = match s.active_book {
+        .Some(b) => b.format == .Epub || b.format == .Mobi
+        .None => false
+    }
+    if !is_reflow { return }
+    let rid = reader_scroll_id(s.scroll_gen)
+    if scene.rect_of(rid) is .None { return }
+    let most = reader_scroll_max(scene, rid)
+    let local = if most > 0.0 {
+        std.num.clamp<f32>(scene.scroll_of(rid) / most, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    s.reader_scroll_ratio = reader_reflow_progress_ratio(s.current_page, stream_end_chapter(s), s.total_pages, local)
+}
+
+/// Apply a pending reflow scrollbar drag/click by scrolling the active stream proportionally.
+pub fn apply_pending_reader_scrub(mut s: AppState, mut scene: ui.Scene<AppMsg>) {
+    if !s.reader_scrub_pending { return }
+    s.reader_scrub_pending = false
+    let is_reflow = match s.active_book {
+        .Some(b) => b.format == .Epub || b.format == .Mobi
+        .None => false
+    }
+    if !is_reflow { return }
+    let rid = reader_scroll_id(s.scroll_gen)
+    if scene.rect_of(rid) is .None { return }
+    let most = reader_scroll_max(scene, rid)
+    if most <= 0.0 { return }
+    let local = reader_reflow_local_ratio(s.current_page, stream_end_chapter(s), s.total_pages, s.reader_scrub_ratio)
+    let target = local * most
+    let current = scene.scroll_of(rid)
+    let _ = scene.scroll_id_by(rid, target - current)
+}
+
 /// Render one PDF page into the GPU texture cache and update aspect/quads metadata.
 priv fn render_pdf_page_now(
     mut s: AppState,
@@ -814,6 +867,7 @@ pub fn run_desktop_session(
                 }
                 sync_app_fonts(mut state, mut sh, mut scene)
                 sync_pdf_scroll_position(mut state, scene, now_secs())
+                sync_reader_scroll_state(mut state, scene)
                 sync_library_covers(mut state, paths.cache_dir, mut sh, mut scene)
                 sync_gpu_pages(mut state, active_doc, mut sh, mut scene)
                 sync_snapshot_thumbnails(mut state, paths.cache_dir, mut sh)
@@ -826,6 +880,13 @@ pub fn run_desktop_session(
                 last_heartbeat = service_instance_and_inbox(mut state, mut active_doc, paths, mut last_heartbeat, mut scene)
                 let sink = ui.dispatch_prepare(mut scene)
                 handle_msg(mut state, mut active_doc, move msg, paths, true, mut sink)
+                if state.reader_scrub_pending {
+                    apply_pending_reader_scrub(mut state, mut scene)
+                }
+                if state.reader_scrub_dirty {
+                    state.reader_scrub_dirty = false
+                    scene.invalidate()
+                }
                 let cur_dark = effective_display_theme(state).is_dark
                 if cur_dark != win_is_dark {
                     win_is_dark = cur_dark
@@ -841,7 +902,15 @@ pub fn run_desktop_session(
                     let dy = state.pdf_pending_scroll_dy
                     state.pdf_pending_scroll_dy = 0.0
                     let _ = scene.scroll_id_by(reader_scroll_id(state.scroll_gen), dy)
-                    sync_pdf_scroll_position(mut state, scene, now_secs())
+                    let is_reflow = match state.active_book {
+                        .Some(b) => b.format == .Epub || b.format == .Mobi
+                        .None => false
+                    }
+                    if is_reflow {
+                        sync_reader_scroll_state(mut state, scene)
+                    } else {
+                        sync_pdf_scroll_position(mut state, scene, now_secs())
+                    }
                 }
                 sync_library_covers(mut state, paths.cache_dir, mut sh, mut scene)
                 sync_gpu_pages(mut state, active_doc, mut sh, mut scene)

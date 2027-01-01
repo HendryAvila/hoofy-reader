@@ -168,7 +168,21 @@ pub fn reader_scroll_id(scroll_gen: u64) -> ui.Id {
         .child("shell")
         .child("body")
         .child("reader_stage")
+        .child("reader_body")
+        .child("reader_viewport")
         .child("reader_scroll_${scroll_gen}")
+}
+
+/// Deterministic `ui.Id` for the interactive right-edge reader scrollbar track.
+pub fn reader_scrollbar_id() -> ui.Id {
+    ui.Id.root()
+        .child("root")
+        .child("shell")
+        .child("body")
+        .child("reader_stage")
+        .child("reader_body")
+        .child("reader_viewport")
+        .child("reader_scrollbar")
 }
 
 /// Deterministic `ui.Id` for the in-book search input (`Ctrl+F`).
