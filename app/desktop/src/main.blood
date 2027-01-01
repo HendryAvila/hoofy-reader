@@ -536,6 +536,53 @@ priv fn handle_msg_inner(
                 s.pdf_pending_scroll_dy += dy
             }
         }
+        .ReaderWheelScroll { dy } => {
+            if std.f32.is_finite(dy) && dy != 0.0 {
+                s.pdf_pending_scroll_dy += dy
+            }
+        }
+        .ReaderScrollbarScrub { ratio } => {
+            let r = reader_clamp_ratio(ratio)
+            s.reader_scrub_active = true
+            s.reader_scrub_ratio = r
+            s.reader_scrub_dirty = true
+            if s.active_book is .Some(book) {
+                match book.format {
+                    .Pdf => {
+                        let target = reader_scrub_page(r, s.total_pages)
+                        if target != s.current_page || s.pdf_stream_start != target {
+                            set_page_state(mut s, target, ts)
+                        }
+                        s.pdf_pending_scroll_dy = 0.0
+                        s.reader_scroll_ratio = r
+                    }
+                    .Manga => {
+                        let target = reader_scrub_page(r, s.total_pages)
+                        if target != s.current_page {
+                            set_page_state(mut s, target, ts)
+                            s.manga_panel_idx = 0u64
+                            s.manga_panels = []
+                        }
+                        s.reader_scroll_ratio = r
+                    }
+                    .Epub | .Mobi => {
+                        let target_ch = reader_scrub_page(r, s.total_pages)
+                        if target_ch != s.current_page {
+                            set_page_state(mut s, target_ch, ts)
+                            s.reader_scrub_pending = false
+                        } else {
+                            s.reader_scrub_pending = true
+                        }
+                        s.reader_scroll_ratio = r
+                    }
+                }
+            }
+        }
+        .ReaderScrollbarScrubEnd => {
+            s.reader_scrub_active = false
+            s.reader_scrub_pending = false
+            s.reader_scrub_dirty = true
+        }
         .GoToPage { page } => {
             let target = if s.total_pages > 0u32 {
                 std.num.min<u32>(page, s.total_pages - 1u32)
