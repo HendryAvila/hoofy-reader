@@ -3,7 +3,7 @@
 /// while respecting system package managers (AUR, Homebrew, WinGet).
 namespace hoofy.platform
 
-pub const APP_VERSION: str = "0.3.0"
+pub const APP_VERSION: str = "0.3.1"
 pub const REPO_SLUG: str = "HendryAvila/hoofy-reader"
 pub const LATEST_MANIFEST_URL: str = "https://github.com/HendryAvila/hoofy-reader/releases/latest/download/latest.json"
 pub const GITHUB_API_LATEST_URL: str = "https://api.github.com/repos/HendryAvila/hoofy-reader/releases/latest"
@@ -613,8 +613,11 @@ pub fn apply_update_for_manifest(
                 return UpdateApplyResult { ok: false, message: "Paquete Linux incompleto (falta bin/hoofy-reader)" }
             }
             let home = std.sys.Env.var("HOME") ?? "."
-            let data_home = std.sys.Env.var("XDG_DATA_HOME") ?? std.path.join(home.clone(), ".local/share")
-            let install_dir = std.path.join(data_home, "hoofy-reader")
+            // Install runtime under ~/.local/lib/hoofy-reader (never ~/.local/share/hoofy-reader,
+            // where the user's SQLite database `hoofy.db` and `exports/` live).
+            let lib_parent = std.path.join(home.clone(), ".local/lib")
+            let _ = try { std.sys.Fs.make_dir_all(lib_parent.clone())?; true } catch { std.sys.IoError { .. } => false }
+            let install_dir = std.path.join(lib_parent, "hoofy-reader")
             let prev_dir = "${install_dir}.prev"
             let _ = try { std.sys.Fs.remove_tree(prev_dir.clone())?; true } catch { std.sys.IoError { .. } => false }
             if std.sys.Fs.exists(install_dir.clone()) ?? false {
@@ -712,7 +715,7 @@ test "detect_install_origin_from_path distinguishes package managers and standal
     assert detect_install_origin_from_path("/opt/homebrew/Cellar/hoofy-reader/0.3.0/bin/hoofy-reader") == .Homebrew
     assert detect_install_origin_from_path("C:\\Users\\Me\\AppData\\Local\\Microsoft\\WinGet\\Packages\\hoofy-reader.exe") == .WinGet
     assert detect_install_origin_from_path("/home/hendry/repos/hoofy-reader/target/hoofy-reader") == .LocalDev
-    assert detect_install_origin_from_path("/home/user/.local/share/hoofy-reader/bin/hoofy-reader") == .Standalone
+    assert detect_install_origin_from_path("/home/user/.local/lib/hoofy-reader/bin/hoofy-reader") == .Standalone
 }
 
 test "check_for_updates and pkg-manager apply degrade safely under Process.Test" {

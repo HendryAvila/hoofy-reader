@@ -81,7 +81,7 @@ No necesitás instalar Blood, compiladores ni dependencias manuales: los binario
 curl -fsSL https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.sh | sh
 ```
 - **macOS:** Instala `Hoofy Reader.app` en `/Applications` (o `~/Applications`), registra `hoofy://` y el comando `hoofy-reader` en tu terminal.
-- **Linux:** Instala el bundle autocontenido en `~/.local/share/hoofy-reader`, enlaza `~/.local/bin/hoofy-reader`, agrega el lanzador de escritorio (GNOME, KDE, Hyprland, Omarchy) y registra `hoofy://`.
+- **Linux:** Instala el bundle autocontenido en `~/.local/lib/hoofy-reader`, enlaza `~/.local/bin/hoofy-reader`, agrega el lanzador de escritorio (GNOME, KDE, Hyprland, Omarchy) y registra `hoofy://`.
 
 ### Windows 10 / 11 (PowerShell — sin permisos de administrador)
 ```powershell

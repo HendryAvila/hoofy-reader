@@ -49,7 +49,10 @@ if HOME="$FAKE_HOME" XDG_DATA_HOME="$FAKE_HOME/.local/share" sh "$ROOT/install.s
     exit 1
 fi
 
-# 2. Valid install MUST succeed and wire CLI + launcher
+# 2. Valid install MUST succeed, wire CLI + launcher, and preserve user hoofy.db
+mkdir -p "$FAKE_HOME/.local/share/hoofy-reader"
+printf 'keep-my-books' > "$FAKE_HOME/.local/share/hoofy-reader/hoofy.db"
+
 HOME="$FAKE_HOME" XDG_DATA_HOME="$FAKE_HOME/.local/share" sh "$ROOT/install.sh" \
     --prefix "$FAKE_HOME/.local" --app-dir "$FAKE_HOME/Applications" \
     --local-archive "$TMP/$ARCHIVE_NAME" --local-checksums "$TMP/SHA256SUMS.txt" --no-path
@@ -59,15 +62,16 @@ if [ "$OS" = "Darwin" ]; then
     test "$("$FAKE_HOME/Applications/Hoofy Reader.app/Contents/MacOS/hoofy-reader")" = "hoofy-ok"
 else
     test -L "$FAKE_HOME/.local/bin/hoofy-reader"
-    test -x "$FAKE_HOME/.local/share/hoofy-reader/bin/hoofy-reader"
-    test -f "$FAKE_HOME/.local/share/hoofy-reader/lib/libpdfium.so"
-    test -f "$FAKE_HOME/.local/share/hoofy-reader/lib/libwgpu_native.so"
+    test -x "$FAKE_HOME/.local/lib/hoofy-reader/bin/hoofy-reader"
+    test -f "$FAKE_HOME/.local/lib/hoofy-reader/lib/libpdfium.so"
+    test -f "$FAKE_HOME/.local/lib/hoofy-reader/lib/libwgpu_native.so"
+    test -f "$FAKE_HOME/.local/share/hoofy-reader/hoofy.db"
     test -f "$FAKE_HOME/.local/share/applications/hoofy-reader.desktop"
     test -f "$FAKE_HOME/.local/share/icons/hicolor/scalable/apps/hoofy-reader.svg"
     test "$("$FAKE_HOME/.local/bin/hoofy-reader")" = "hoofy-ok"
 fi
 
-# 3. Clean --uninstall MUST remove everything installed
+# 3. Clean --uninstall MUST remove everything installed while preserving user hoofy.db
 HOME="$FAKE_HOME" XDG_DATA_HOME="$FAKE_HOME/.local/share" sh "$ROOT/install.sh" \
     --prefix "$FAKE_HOME/.local" --app-dir "$FAKE_HOME/Applications" --uninstall
 
@@ -75,7 +79,8 @@ if [ "$OS" = "Darwin" ]; then
     test ! -d "$FAKE_HOME/Applications/Hoofy Reader.app"
 else
     test ! -e "$FAKE_HOME/.local/bin/hoofy-reader"
-    test ! -d "$FAKE_HOME/.local/share/hoofy-reader"
+    test ! -d "$FAKE_HOME/.local/lib/hoofy-reader"
+    test -f "$FAKE_HOME/.local/share/hoofy-reader/hoofy.db"
     test ! -f "$FAKE_HOME/.local/share/applications/hoofy-reader.desktop"
 fi
 

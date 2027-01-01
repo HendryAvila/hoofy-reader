@@ -789,6 +789,9 @@ pub fn run_desktop_session(
                     }
                 }
                 if startup_frames < 4u32 { startup_frames += 1u32 }
+                if !startup_update_done && startup_frames <= 2u32 {
+                    scene.invalidate()
+                }
                 last_heartbeat = service_instance_and_inbox(mut state, mut active_doc, paths, mut last_heartbeat, mut scene)
                 omarchy_watcher = poll_omarchy_watch(mut state, move omarchy_watcher, mut scene)
                 let cur_dark = effective_display_theme(state).is_dark

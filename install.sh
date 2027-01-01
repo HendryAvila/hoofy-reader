@@ -156,7 +156,7 @@ if [ "$UNINSTALL" -eq 1 ]; then
         done
     else
         DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-        rm -rf "$PREFIX/share/hoofy-reader"
+        rm -rf "$PREFIX/lib/hoofy-reader"
         rm -f "$PREFIX/bin/hoofy-reader" \
               "$DATA_HOME/applications/hoofy-reader.desktop" \
               "$DATA_HOME/icons/hicolor/scalable/apps/hoofy-reader.svg"
@@ -258,17 +258,18 @@ if [ "$OS_TAG" = "macos" ]; then
     say ""
     say "Launch from Spotlight ('Hoofy Reader') or run: hoofy-reader"
 else
-    # Linux installation into $PREFIX/share/hoofy-reader + $PREFIX/bin/hoofy-reader
+    # Linux installation into $PREFIX/lib/hoofy-reader + $PREFIX/bin/hoofy-reader
+    # (kept strictly separate from $XDG_DATA_HOME/hoofy-reader where hoofy.db lives)
     SRC_ROOT="$(find "$EXTRACT_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
     [ -n "$SRC_ROOT" ] && [ -x "$SRC_ROOT/bin/hoofy-reader" ] || err "archive did not contain bin/hoofy-reader"
 
-    INSTALL_ROOT="$PREFIX/share/hoofy-reader"
+    INSTALL_ROOT="$PREFIX/lib/hoofy-reader"
     BIN_DIR="$PREFIX/bin"
     DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
     APPS_DIR="$DATA_HOME/applications"
     ICONS_DIR="$DATA_HOME/icons/hicolor/scalable/apps"
 
-    mkdir -p "$BIN_DIR" "$APPS_DIR" "$ICONS_DIR"
+    mkdir -p "$PREFIX/lib" "$BIN_DIR" "$APPS_DIR" "$ICONS_DIR"
     rm -rf "$INSTALL_ROOT"
     mkdir -p "$INSTALL_ROOT"
     cp -R "$SRC_ROOT/." "$INSTALL_ROOT/"

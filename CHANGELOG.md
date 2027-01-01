@@ -2,6 +2,11 @@
 
 Todos los cambios notables en **Hoofy Reader** se documentan en este archivo siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/).
 
+## [0.3.1]
+### Fixed
+- **Instalador y auto-actualizador Linux:** el runtime autocontenido ahora se instala en `~/.local/lib/hoofy-reader` en lugar de `~/.local/share/hoofy-reader`, manteniendo completamente intactos `hoofy.db` y `exports/` durante instalaciones, actualizaciones atómicas y desinstalaciones.
+- **Banner de actualización al arrancar:** invalida automáticamente los primeros frames de arranque para comprobar actualizaciones y mostrar el aviso sin requerir interacción previa con el ratón.
+
 ## [0.3.0]
 ### Added
 - **PDF v0.3:** búsqueda multipágina, selección directa de texto para subrayar, enlaces internos/externos, apertura de PDFs protegidos con contraseña, modo tinta oscura con matiz preservado y apertura UTF-8 de rutas PDF en Windows.
