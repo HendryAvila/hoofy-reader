@@ -1,4 +1,4 @@
-# Compatible with Windows PowerShell 5.1 and PowerShell 7+ (both `irm ... | iex` and direct invocation).
+# Hoofy Reader one-command installer for Windows PowerShell 5.1 and PowerShell 7+
 <#
 .SYNOPSIS
 Hoofy Reader - One-command installer for Windows 10/11 (no administrator rights required).

@@ -1,5 +1,5 @@
 PackageIdentifier: HendryAvila.HoofyReader
-PackageVersion: 0.2.0
+PackageVersion: 0.3.1
 PackageLocale: en-US
 Publisher: Hendry Avila
 PublisherUrl: https://github.com/HendryAvila/hoofy-reader
@@ -23,6 +23,6 @@ Tags:
   - notes
   - highlights
   - obsidian
-ReleaseNotesUrl: https://github.com/HendryAvila/hoofy-reader/releases/tag/v0.2.0
+ReleaseNotesUrl: https://github.com/HendryAvila/hoofy-reader/releases/tag/v0.3.1
 ManifestType: defaultLocale
 ManifestVersion: 1.6.0
