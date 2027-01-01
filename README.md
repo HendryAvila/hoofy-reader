@@ -38,6 +38,10 @@ irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps
 ```sh
 curl -fsSL https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.sh | sh
 ```
+Or via Homebrew (`macOS` / `Linux`):
+```sh
+brew install HendryAvila/tap/hoofy-reader
+```
 - **macOS:** Installs `Hoofy Reader.app` into `/Applications` (or `~/Applications`), wires `hoofy-reader` CLI, and registers `hoofy://`.
 - **Linux:** Installs the self-contained runtime in `~/.local/lib/hoofy-reader`, symlinks `~/.local/bin/hoofy-reader`, adds the desktop launcher (GNOME, KDE, Hyprland, Omarchy), and registers `hoofy://`.
 
