@@ -1417,3 +1417,48 @@ test "v0.3 digest export, tombstone local sync and Obsidian highlight promotion"
         assert hoofy.storage.list_notes("hoofy-welcome-sample")?.len() == 3u64
     }
 }
+
+test "v0.3 auto-update prefs, banner skip/dismiss, and pkg-manager guard" {
+    provide { std.sys.Clock.Live, std.sys.MemFs, std.sys.Env.Empty, std.sys.Process.Test, hoofy.doc.pdf.PdfiumC, sql.sqlite.Memory } {
+        hoofy.storage.migrate()?
+        let paths = hoofy.platform.AppPaths {
+            config_dir: "/cfg",
+            data_dir: "/data",
+            cache_dir: "/cache",
+            themes_dir: "/cfg/themes",
+            exports_dir: "/exports",
+            db_path: ":memory:",
+        }
+        let s = AppState {}
+        let doc = ActiveDoc.None
+        let cmds = ui.Cmds.new<AppMsg>()
+
+        assert s.auto_check_updates
+        handle_msg(mut s, mut doc, .ToggleAutoCheckUpdates, paths, false, mut cmds)
+        assert !s.auto_check_updates
+        assert hoofy.storage.get_pref("auto_check_updates")? == .Some("0")
+
+        handle_msg(mut s, mut doc, .ToggleAutoCheckUpdates, paths, false, mut cmds)
+        assert s.auto_check_updates
+        assert hoofy.storage.get_pref("auto_check_updates")? == .Some("1")
+
+        // Check degrades cleanly without network under Process.Test and saves timestamp
+        handle_msg(mut s, mut doc, .CheckForUpdatesNow, paths, false, mut cmds)
+        assert s.last_update_check_ts > 0i64
+        assert hoofy.storage.get_pref("last_update_check_ts")?.is_some()
+
+        // Simulate available update and verify AUR package-manager guard + skip/dismiss
+        s.available_update = .Some(hoofy.platform.UpdateManifest {
+            version: "0.4.0",
+            tag: "v0.4.0",
+        })
+        s.install_origin = .Aur
+        handle_msg(mut s, mut doc, .ApplyAvailableUpdate, paths, false, mut cmds)
+        assert s.status_msg.contains("yay")
+
+        handle_msg(mut s, mut doc, .SkipAvailableUpdate, paths, false, mut cmds)
+        assert s.skipped_update_version == "0.4.0"
+        assert s.update_banner_dismissed
+        assert hoofy.storage.get_pref("skipped_update_version")? == .Some("0.4.0")
+    }
+}

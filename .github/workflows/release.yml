@@ -296,11 +296,52 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Generate SHA256SUMS.txt
+      - name: Generate SHA256SUMS.txt and latest.json update manifest
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          REPO: ${{ github.repository }}
         run: |
           cd release-assets
           sha256sum hoofy-reader-* | sort -k2 > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          python3 - <<'PY'
+          import json, os
+          tag = os.environ["TAG"]
+          ver = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          assets = []
+          with open("SHA256SUMS.txt") as f:
+              for line in f:
+                  parts = line.strip().split()
+                  if len(parts) < 2:
+                      continue
+                  sha, fname = parts[0], parts[1].lstrip("*")
+                  lo = fname.lower()
+                  if "linux-x86_64" in lo: tgt = "linux-x86_64"
+                  elif "linux-arm64" in lo or "linux-aarch64" in lo: tgt = "linux-arm64"
+                  elif "macos-arm64" in lo: tgt = "macos-arm64"
+                  elif "windows-x86_64" in lo: tgt = "windows-x86_64"
+                  else: continue
+                  assets.append({
+                      "target": tgt,
+                      "filename": fname,
+                      "url": f"{base}/{fname}",
+                      "sha256": sha,
+                  })
+          manifest = {
+              "version": ver,
+              "tag": tag,
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": f"Hoofy Reader {tag}",
+              "sha256sums_url": f"{base}/SHA256SUMS.txt",
+              "assets": assets,
+          }
+          with open("latest.json", "w") as out:
+              json.dump(manifest, out, indent=2)
+          print(open("latest.json").read())
+          PY
 
       - name: Publish GitHub Release ${{ needs.meta.outputs.tag }}
         env:

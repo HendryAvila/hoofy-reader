@@ -251,6 +251,7 @@ pub fn draw_app(s: AppState, mut v: ui.View<AppMsg>) {
         v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
             if !s.zen_mode {
                 draw_masthead(s, t.clone(), mut v)
+                draw_update_banner(s, t.clone(), mut v)
             }
 
             v.row("body", ui.Box { w: .Fill, h: .Fill }) { mut v =>
@@ -392,6 +393,48 @@ pub fn draw_app(s: AppState, mut v: ui.View<AppMsg>) {
 }
 
 /// Seamless `01 · Atelier Editorial` masthead: sits on `t.bg` with italic serif title and 1px bottom rule.
+priv fn draw_update_banner(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    if s.update_banner_dismissed { return }
+    let mf = match s.available_update {
+        .Some(m) => m
+        .None => return
+    }
+    if mf.version == s.skipped_update_version { return }
+    let bar_st = v.style(ui.Style {
+        bg: .Some(rgb(t.accent, 0.12))
+        pad: ui.Insets.xy(16.0, 6.0)
+    })
+    let msg_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(12.0, ui_face_medium(s))
+    })
+    let badge = make_badge_style_s(mut v, s, t.clone(), true)
+    let acc_btn = make_accent_btn_style_s(mut v, s, t.clone())
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let is_en = s.ui_lang == .En
+    let title = if is_en {
+        "New Hoofy Reader v${mf.version} available (current v${hoofy.platform.APP_VERSION})"
+    } else {
+        "Nueva versión de Hoofy Reader v${mf.version} disponible (actual v${hoofy.platform.APP_VERSION})"
+    }
+    let btn_upd = if is_en { "Update now" } else { "Actualizar ahora" }
+    let btn_skip = if is_en { "Skip" } else { "Omitir" }
+    v.col("upd_banner_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.row("upd_banner", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0, style: bar_st }) { mut v =>
+            v.row("upd_l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("upd_tag", "v${mf.version}", badge)
+                v.text("upd_msg", title, msg_st)
+            }
+            v.row("upd_r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                v.button_styled("upd_apply", btn_upd, acc_btn, .ApplyAvailableUpdate)
+                v.button_styled("upd_skip", btn_skip, ghost, .SkipAvailableUpdate)
+                v.button_styled("upd_x", "✕", ghost, .DismissUpdateBanner)
+            }
+        }
+        draw_h_rule("upd_rule", t, mut v)
+    }
+}
+
 priv fn draw_masthead(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
     let bar_st = v.style(ui.Style {
         bg: .Some(rgb(t.bg, 1.0))
