@@ -4,11 +4,7 @@
 Runs Blood commands on Windows (check, test, build) with Blood 0.0.22 and copies
 pdfium.dll alongside the compiled hoofy-reader.exe when building.
 #>
-[CmdletBinding()]
-param(
-    [Parameter(ValueFromRemainingArguments = $true)]
-    [string[]]$BloodArgs
-)
+$BloodArgs = @($args)
 
 $ErrorActionPreference = "Stop"
 
