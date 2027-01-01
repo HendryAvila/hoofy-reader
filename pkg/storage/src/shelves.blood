@@ -44,14 +44,13 @@ pub fn ReadingStatus.next(st: ReadingStatus) -> ReadingStatus {
     }
 }
 
-/// Library organization metadata for a book (status, optional series, optional shelf).
+/// Library organization metadata for a book (status and optional series).
 @derive(Eq, std.Json)
 pub struct BookLibraryMeta {
     pub book_id: str
     pub status: ReadingStatus = .Reading
     pub series_name: str = ""
     pub series_index: u32 = 0u32
-    pub shelf_name: str = ""
 }
 
 /// Named user shelf / collection in the library.
@@ -60,6 +59,15 @@ pub struct Shelf {
     pub id: str
     pub name: str
     pub created_at: i64
+    pub color: str = ""
+    pub sort_order: i64 = 0i64
+}
+
+/// Snapshot of a deleted shelf and its memberships, kept in memory for undo.
+@derive(Eq, std.Json)
+pub struct ShelfDeletion {
+    pub shelf: Shelf
+    pub book_ids: Vec<str> = []
 }
 
 /// Grouped multi-volume manga or book series ordered by volume number.
@@ -82,8 +90,17 @@ CREATE TABLE IF NOT EXISTS book_library_meta (
 CREATE TABLE IF NOT EXISTS shelves (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
-    created_at INTEGER NOT NULL DEFAULT 0
+    created_at INTEGER NOT NULL DEFAULT 0,
+    color TEXT NOT NULL DEFAULT '',
+    sort_order INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS book_shelves (
+    book_id TEXT NOT NULL,
+    shelf_id TEXT NOT NULL,
+    PRIMARY KEY (book_id, shelf_id)
+);
+CREATE INDEX IF NOT EXISTS idx_book_shelves_shelf ON book_shelves(shelf_id);
 "##
 
 @derive(sql.Row)
@@ -92,7 +109,12 @@ priv struct BookLibraryMetaRow {
     status: str
     series_name: str
     series_index: i64
-    shelf_name: str
+}
+
+@derive(sql.Row)
+priv struct BookShelfRow {
+    book_id: str
+    shelf_id: str
 }
 
 @derive(sql.Row)
@@ -100,6 +122,17 @@ priv struct ShelfRow {
     id: str
     name: str
     created_at: i64
+    color: str
+    sort_order: i64
+}
+
+@derive(sql.Row)
+priv struct ShelfDeletionShelfRow {
+    id: str
+    name: str
+    created_at: i64
+    color: str
+    sort_order: i64
 }
 
 priv fn meta_from_row(move r: BookLibraryMetaRow) -> BookLibraryMeta {
@@ -109,13 +142,28 @@ priv fn meta_from_row(move r: BookLibraryMetaRow) -> BookLibraryMeta {
         status: ReadingStatus.from_str(r.status)
         series_name: r.series_name
         series_index: idx
-        shelf_name: r.shelf_name
     }
 }
 
-/// Ensure library shelves and book metadata tables exist in the active SQLite database.
+/// Ensure library shelves, memberships, and book metadata tables exist in the active SQLite database.
 pub fn migrate_shelves() needs { sql.Db } fails { sql.Error } {
     sql.exec_script(SHELVES_SCHEMA_SQL)?
+    // Additive columns for existing databases; duplicate-column errors are ignored.
+    let _ = try { sql"ALTER TABLE shelves ADD COLUMN color TEXT NOT NULL DEFAULT ''".exec()?; true } catch { _ => false }
+    let _ = try { sql"ALTER TABLE shelves ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0".exec()?; true } catch { _ => false }
+    // One-time upgrade from the legacy single `book_library_meta.shelf_name` column.
+    // Check first so regular startups (no legacy rows) perform no writes.
+    let legacy_n = sql"SELECT COUNT(*) FROM book_library_meta WHERE shelf_name <> ''".scalar<i64>()?
+    if legacy_n > 0i64 {
+        let _ = sql"""
+            INSERT OR IGNORE INTO book_shelves(book_id, shelf_id)
+            SELECT m.book_id, s.id
+            FROM book_library_meta m
+            JOIN shelves s ON s.name = m.shelf_name
+            WHERE m.shelf_name <> ''
+        """.exec()?
+        let _ = sql"UPDATE book_library_meta SET shelf_name = '' WHERE shelf_name <> ''".exec()?
+    }
 }
 
 /// Insert or update library organization metadata for a book.
@@ -123,20 +171,19 @@ pub fn upsert_book_meta(meta: BookLibraryMeta) needs { sql.Db } fails { sql.Erro
     let status = meta.status.as_str()
     let idx = meta.series_index.to_u64().to_i64()
     let _ = sql"""
-        INSERT INTO book_library_meta(book_id, status, series_name, series_index, shelf_name)
-        VALUES(${meta.book_id}, $status, ${meta.series_name}, $idx, ${meta.shelf_name})
+        INSERT INTO book_library_meta(book_id, status, series_name, series_index)
+        VALUES(${meta.book_id}, $status, ${meta.series_name}, $idx)
         ON CONFLICT(book_id) DO UPDATE SET
             status = excluded.status,
             series_name = excluded.series_name,
-            series_index = excluded.series_index,
-            shelf_name = excluded.shelf_name
+            series_index = excluded.series_index
     """.exec()?
 }
 
 /// Load library organization metadata for a book, returning defaults if none is saved.
 pub fn get_book_meta(book_id: str) -> BookLibraryMeta needs { sql.Db } fails { sql.Error } {
     let row = sql"""
-        SELECT book_id, status, series_name, series_index, shelf_name
+        SELECT book_id, status, series_name, series_index
         FROM book_library_meta
         WHERE book_id = $book_id
     """.query_opt<BookLibraryMetaRow>()?
@@ -149,7 +196,7 @@ pub fn get_book_meta(book_id: str) -> BookLibraryMeta needs { sql.Db } fails { s
 /// Load all persisted book library metadata keyed by `book_id`.
 pub fn list_all_book_meta() -> Map<str, BookLibraryMeta> needs { sql.Db } fails { sql.Error } {
     let rows = sql"""
-        SELECT book_id, status, series_name, series_index, shelf_name
+        SELECT book_id, status, series_name, series_index
         FROM book_library_meta
     """.query_as<BookLibraryMetaRow>()?
     let out = Map.new<str, BookLibraryMeta>()
@@ -161,22 +208,88 @@ pub fn list_all_book_meta() -> Map<str, BookLibraryMeta> needs { sql.Db } fails 
     out
 }
 
-/// Create a named library shelf (or rename if `id` already exists).
+/// Create a named library shelf. Fails if the name is already taken.
 pub fn create_shelf(id: str, name: str, ts: i64) needs { sql.Db } fails { sql.Error } {
     let clean_name = name.trim()
+    let next_ord = sql"SELECT COALESCE(MAX(sort_order), -1) + 1 FROM shelves".scalar<i64>()?
     let _ = sql"""
-        INSERT INTO shelves(id, name, created_at)
-        VALUES($id, $clean_name, $ts)
-        ON CONFLICT(id) DO UPDATE SET name = excluded.name
+        INSERT INTO shelves(id, name, created_at, color, sort_order)
+        VALUES($id, $clean_name, $ts, '', $next_ord)
     """.exec()?
 }
 
-/// List all shelves ordered by creation time ascending, then name ascending.
+/// Rename an existing shelf by id. Fails if the new name collides with another shelf.
+pub fn rename_shelf(id: str, name: str) needs { sql.Db } fails { sql.Error } {
+    let clean_name = name.trim()
+    let _ = sql"UPDATE shelves SET name = $clean_name WHERE id = $id".exec()?
+}
+
+/// Set (or clear) a shelf's accent color hex string.
+pub fn set_shelf_color(id: str, color: str) needs { sql.Db } fails { sql.Error } {
+    let clean = color.trim()
+    let _ = sql"UPDATE shelves SET color = $clean WHERE id = $id".exec()?
+}
+
+/// Persist shelf ordering from a list of shelf ids in display order.
+pub fn save_shelf_order(ids: Vec<str>) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> () {
+        for i in 0..ids.len() {
+            let sid = ids[i]
+            let ord = i.to_i64()
+            let _ = tx.exec(sql"UPDATE shelves SET sort_order = $ord WHERE id = $sid")?
+        }
+    })?
+}
+
+/// Capture a shelf and its current book memberships before deletion (for undo).
+pub fn snapshot_shelf_for_delete(id: str) -> Option<ShelfDeletion> needs { sql.Db } fails { sql.Error } {
+    let row = sql"""
+        SELECT id, name, created_at, color, sort_order
+        FROM shelves
+        WHERE id = $id
+    """.query_opt<ShelfDeletionShelfRow>()?
+    match move row {
+        .Some(r) => {
+            let rows = sql"SELECT book_id, shelf_id FROM book_shelves WHERE shelf_id = $id".query_as<BookShelfRow>()?
+            let book_ids: Vec<str> = []
+            for br in move rows {
+                book_ids.push(br.book_id)
+            }
+            .Some(ShelfDeletion {
+                shelf: Shelf {
+                    id: r.id
+                    name: r.name
+                    created_at: r.created_at
+                    color: r.color
+                    sort_order: r.sort_order
+                }
+                book_ids: move book_ids
+            })
+        }
+        .None => .None
+    }
+}
+
+/// Restore a shelf previously captured by `snapshot_shelf_for_delete`, including its memberships.
+pub fn restore_shelf(del: ShelfDeletion) needs { sql.Db } fails { sql.Error } {
+    let sh = del.shelf
+    sql.tx_write(|mut tx| -> () {
+        let _ = tx.exec(sql"""
+            INSERT INTO shelves(id, name, created_at, color, sort_order)
+            VALUES(${sh.id}, ${sh.name}, ${sh.created_at}, ${sh.color}, ${sh.sort_order})
+        """)?
+        for bid in del.book_ids {
+            let _ = tx.exec(sql"INSERT OR IGNORE INTO book_shelves(book_id, shelf_id) VALUES($bid, ${sh.id})")?
+        }
+    })?
+}
+
+/// List all shelves ordered by sort_order, then creation time ascending, then name ascending.
 pub fn list_shelves() -> Vec<Shelf> needs { sql.Db } fails { sql.Error } {
     let rows = sql"""
-        SELECT id, name, created_at
+        SELECT id, name, created_at, color, sort_order
         FROM shelves
-        ORDER BY created_at ASC, name ASC
+        ORDER BY sort_order ASC, created_at ASC, name ASC
     """.query_as<ShelfRow>()?
     let out: Vec<Shelf> = []
     for r in move rows {
@@ -184,19 +297,45 @@ pub fn list_shelves() -> Vec<Shelf> needs { sql.Db } fails { sql.Error } {
             id: r.id
             name: r.name
             created_at: r.created_at
+            color: r.color
+            sort_order: r.sort_order
         })
     }
     out
 }
 
-/// Delete a shelf by id and clear `shelf_name` on books assigned to it.
+/// Delete a shelf by id together with every book membership pointing at it.
 pub fn delete_shelf(id: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx| -> () {
+        let _ = tx.exec(sql"DELETE FROM book_shelves WHERE shelf_id = $id")?
+        let _ = tx.exec(sql"DELETE FROM shelves WHERE id = $id")?
+    })?
+}
+
+/// Group a book into a shelf (idempotent).
+pub fn add_book_to_shelf(book_id: str, shelf_id: str) needs { sql.Db } fails { sql.Error } {
     let _ = sql"""
-        UPDATE book_library_meta
-        SET shelf_name = ''
-        WHERE shelf_name = (SELECT name FROM shelves WHERE id = $id)
+        INSERT OR IGNORE INTO book_shelves(book_id, shelf_id)
+        VALUES($book_id, $shelf_id)
     """.exec()?
-    let _ = sql"DELETE FROM shelves WHERE id = $id".exec()?
+}
+
+/// Remove a book from one shelf, leaving its other shelves untouched.
+pub fn remove_book_from_shelf(book_id: str, shelf_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        DELETE FROM book_shelves
+        WHERE book_id = $book_id AND shelf_id = $shelf_id
+    """.exec()?
+}
+
+/// Load every book's shelf ids keyed by `book_id`.
+pub fn list_all_book_shelves() -> Map<str, Vec<str>> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT book_id, shelf_id FROM book_shelves".query_as<BookShelfRow>()?
+    let out = Map.new<str, Vec<str>>()
+    for r in move rows {
+        out.push_entry(r.book_id, r.shelf_id)
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -530,11 +669,17 @@ test "shelves CRUD and book library meta persistence in memory" {
         assert shelves[0].name == "Manga"
         assert shelves[1].name == "Favoritos"
 
-        // Rename via upsert on same id
-        create_shelf("sh-1", "Manga Seinen", 100i64)?
+        // Duplicate names are rejected by the UNIQUE constraint
+        let dup_failed = try { create_shelf("sh-dup", "Manga", 150i64)?; false } catch { _ => true }
+        assert dup_failed
+
+        // Rename by id
+        rename_shelf("sh-1", "Manga Seinen")?
         let renamed = list_shelves()?
         assert renamed.len() == 2u64
         assert renamed[0].name == "Manga Seinen"
+        let rename_dup_failed = try { rename_shelf("sh-1", "Favoritos")?; false } catch { _ => true }
+        assert rename_dup_failed
 
         // Default meta when absent
         let missing = get_book_meta("book-unknown")?
@@ -542,7 +687,6 @@ test "shelves CRUD and book library meta persistence in memory" {
         assert missing.status == .Reading
         assert missing.series_name == ""
         assert missing.series_index == 0u32
-        assert missing.shelf_name == ""
 
         // Upsert & read back
         upsert_book_meta(BookLibraryMeta {
@@ -550,21 +694,18 @@ test "shelves CRUD and book library meta persistence in memory" {
             status: .ToRead
             series_name: "Vagabond"
             series_index: 14u32
-            shelf_name: "Manga Seinen"
         })?
         upsert_book_meta(BookLibraryMeta {
             book_id: "b-2"
             status: .Finished
             series_name: "Dune"
             series_index: 2u32
-            shelf_name: "Favoritos"
         })?
 
         let m1 = get_book_meta("b-1")?
         assert m1.status == .ToRead
         assert m1.series_name == "Vagabond"
         assert m1.series_index == 14u32
-        assert m1.shelf_name == "Manga Seinen"
 
         // Transition status and persist
         upsert_book_meta(BookLibraryMeta {
@@ -577,13 +718,77 @@ test "shelves CRUD and book library meta persistence in memory" {
         assert all.len() == 2u64
         assert all.lookup("b-2").is_some()
 
-        // Delete shelf clears shelf_name on assigned books
+        // A book can live in several shelves at once
+        add_book_to_shelf("b-1", "sh-1")?
+        add_book_to_shelf("b-1", "sh-1")?
+        add_book_to_shelf("b-1", "sh-2")?
+        add_book_to_shelf("b-2", "sh-2")?
+        let memberships = list_all_book_shelves()?
+        let b1_shelves = memberships.get_cloned("b-1")
+        let b2_shelves = memberships.get_cloned("b-2")
+        assert b1_shelves.is_some()
+        assert b2_shelves.is_some()
+        if b1_shelves is .Some(ids1) { assert ids1.len() == 2u64 }
+        if b2_shelves is .Some(ids2) { assert ids2.len() == 1u64 }
+
+        remove_book_from_shelf("b-1", "sh-2")?
+        let after_remove = list_all_book_shelves()?
+        let b1_after = after_remove.get_cloned("b-1")
+        assert b1_after.is_some()
+        if b1_after is .Some(ids3) {
+            assert ids3.len() == 1u64
+            assert ids3[0] == "sh-1"
+        }
+
+        // Deleting a shelf drops only its memberships; books stay in other shelves
         delete_shelf("sh-1")?
         let after_del = list_shelves()?
         assert after_del.len() == 1u64
         assert after_del[0].id == "sh-2"
-        assert get_book_meta("b-1")?.shelf_name == ""
-        assert get_book_meta("b-2")?.shelf_name == "Favoritos"
+        let members_after_del = list_all_book_shelves()?
+        assert members_after_del.get_cloned("b-1").is_none()
+        let b2_after_del = members_after_del.get_cloned("b-2")
+        assert b2_after_del.is_some()
+        if b2_after_del is .Some(ids4) {
+            assert ids4.len() == 1u64
+            assert ids4[0] == "sh-2"
+        }
+    }
+}
+
+test "legacy single-shelf assignments migrate into book_shelves" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        // Reproduce the pre-many-to-many schema and data
+        sql.exec_script(r##"
+            CREATE TABLE book_library_meta (
+                book_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'reading',
+                series_name TEXT NOT NULL DEFAULT '',
+                series_index INTEGER NOT NULL DEFAULT 0,
+                shelf_name TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE shelves (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL UNIQUE,
+                created_at INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO shelves(id, name, created_at) VALUES('sh-legacy', 'Inteligencia artificial', 10);
+            INSERT INTO book_library_meta(book_id, status, series_name, series_index, shelf_name)
+                VALUES('b-legacy', 'reading', '', 0, 'Inteligencia artificial');
+        "##)?
+        migrate_shelves()?
+        let memberships = list_all_book_shelves()?
+        let legacy_ids = memberships.get_cloned("b-legacy")
+        assert legacy_ids.is_some()
+        if legacy_ids is .Some(ids) {
+            assert ids.len() == 1u64
+            assert ids[0] == "sh-legacy"
+        }
+        // Running migration again must not duplicate or revive cleared legacy values
+        migrate_shelves()?
+        remove_book_from_shelf("b-legacy", "sh-legacy")?
+        migrate_shelves()?
+        assert list_all_book_shelves()?.get_cloned("b-legacy").is_none()
     }
 }
 

@@ -1,0 +1,21 @@
+# Hoofy Reader — Atelier Sage (botanical eucalyptus herbarium)
+name = "Atelier Sage"
+mode = "light"
+bg = "#EDF1EA"
+bg_elev = "#F5F8F3"
+bg_subtle = "#E0E7DC"
+bg_hover = "#D3DDD0"
+sheet_bg = "#F8FAF6"
+border = "#C7D3C2"
+border_strong = "#A8B9A2"
+text = "#1E2822"
+text_muted = "#5A6960"
+text_faint = "#85948B"
+accent = "#2F6F4E"
+accent_fg = "#F7FBF8"
+hl_yellow = "#D4A12A"
+hl_blue = "#3D7FA8"
+hl_green = "#439660"
+hl_rose = "#C4546B"
+radius_sm = 5
+radius_md = 10

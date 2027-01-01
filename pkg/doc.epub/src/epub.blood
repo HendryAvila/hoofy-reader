@@ -7,6 +7,10 @@ pub struct EpubDoc {
     pub cover_path: Option<str> = .None
     pub toc: Vec<hoofy.doc.TocEntry>
     pub chapters: Vec<hoofy.doc.ReflowChapter>
+    pub language: str = ""
+    pub series: str = ""
+    pub series_index: u32 = 0u32
+    pub is_rtl: bool = false
     priv archive: zip.Archive
 }
 
@@ -178,7 +182,7 @@ priv fn xml_collect_tags(xml: str, tag_local: str) -> Vec<str> {
 
 /// Resolve a relative href against an OPF directory path inside a ZIP archive.
 priv fn resolve_zip_rel(base_dir: str, href: str) -> str {
-    let clean_href = strip_fragment(href.replace("%20", " "))
+    let clean_href = hoofy.doc.percent_decode(strip_fragment(href))
     let combined = if base_dir.is_empty() { clean_href } else { "${base_dir}/${clean_href}" }
     let parts: Vec<str> = []
     for seg in combined.split("/") {
@@ -195,6 +199,229 @@ priv fn resolve_zip_rel(base_dir: str, href: str) -> str {
 priv fn strip_fragment(href: str) -> str {
     let hash = try { href.find("#")? } catch { NotFound {} => return href.clone() }
     href[0u64..hash].clone()
+}
+
+priv fn epub_split_fragment(href: str) -> (str, str) {
+    let hash = try { href.find("#")? } catch { NotFound {} => return (href.clone(), "") }
+    (href[0u64..hash].clone(), href[(hash + 1u64)..href.len()].clone())
+}
+
+priv fn epub_tag_local(raw: str) -> str {
+    let s = raw.trim()
+    if s.is_empty() { return "" }
+    let start = if s.starts_with("/") { 1u64 } else { 0u64 }
+    let end = start
+    while end < s.len() && !is_xml_ws(s.byte(end)) && s.byte(end) != 47u8 {
+        end += 1u64
+    }
+    let full = hoofy.core.to_ascii_lower(s[start..end].clone())
+    strip_xml_prefix(full)
+}
+
+priv fn epub_plain_text(raw: str) -> str {
+    let stripped = std.bytes.Bytes.with_capacity(raw.len())
+    let in_tag = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == 60u8 {
+            in_tag = true
+        } else if b == 62u8 {
+            in_tag = false
+        } else if !in_tag {
+            stripped.push_byte(b)
+        }
+    }
+    let text = stripped.to_str() catch { std.Malformed { .. } => "" }
+    let decoded = hoofy.doc.decode_html_entities(text)
+    let out = std.bytes.Bytes.with_capacity(decoded.len())
+    let prev_space = true
+    for i in 0..decoded.len() {
+        let b = decoded.byte(i)
+        let ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+        if ws {
+            if !prev_space {
+                out.push_byte(32u8)
+                prev_space = true
+            }
+        } else {
+            out.push_byte(b)
+            prev_space = false
+        }
+    }
+    let s = out.to_str() catch { std.Malformed { .. } => "" }
+    s.trim().clone()
+}
+
+priv fn epub_extract_nav_link(chunk: str) -> Option<(str, str)> {
+    let lower = hoofy.core.to_ascii_lower(chunk)
+    let n = chunk.len()
+    let i: u64 = 0u64
+    while i < n {
+        let lt = try { lower.find_from("<", i)? } catch { NotFound {} => return .None }
+        let gt = try { lower.find_from(">", lt + 1u64)? } catch { NotFound {} => return .None }
+        let raw_tag = chunk[(lt + 1u64)..gt].clone()
+        let trimmed = raw_tag.trim()
+        let closing = trimmed.starts_with("/")
+        let local = epub_tag_local(raw_tag)
+        if local == "a" && !closing {
+            if xml_attr(raw_tag, "href") is .Some(href) {
+                let close = try { lower.find_from("</a>", gt + 1u64)? } catch { NotFound {} => n }
+                let inner = chunk[(gt + 1u64)..close].clone()
+                let label = epub_plain_text(inner)
+                let clean_href = href.trim().clone()
+                if !label.is_empty() && !clean_href.is_empty() {
+                    return .Some((clean_href, label))
+                }
+            }
+        }
+        i = gt + 1u64
+    }
+    .None
+}
+
+priv fn epub_find_nav_region(doc: str) -> Option<(u64, u64)> {
+    let lower = hoofy.core.to_ascii_lower(doc)
+    let n = lower.len()
+    let i: u64 = 0u64
+    while i < n {
+        let lt = try { lower.find_from("<", i)? } catch { NotFound {} => return .None }
+        let gt = try { lower.find_from(">", lt + 1u64)? } catch { NotFound {} => return .None }
+        let raw_tag = doc[(lt + 1u64)..gt].clone()
+        let trimmed = raw_tag.trim()
+        if !trimmed.starts_with("/") && !trimmed.starts_with("!") && !trimmed.starts_with("?") {
+            let local = epub_tag_local(raw_tag)
+            if local == "nav" && !trimmed.ends_with("/") {
+                let etype = hoofy.core.to_ascii_lower(xml_attr(raw_tag, "epub:type") ?? "")
+                if etype.contains("toc") {
+                    let close = try { lower.find_from("</nav>", gt + 1u64)? } catch { NotFound {} => n }
+                    return .Some((gt + 1u64, close))
+                }
+            }
+        }
+        i = gt + 1u64
+    }
+    .None
+}
+
+/// Parse EPUB3 `nav.xhtml` `<nav epub:type="toc">` nested `<ol>/<li>/<a>` into `TocEntry`s.
+priv fn parse_epub3_nav_toc(nav_doc: str, nav_dir: str, path_to_spine: Map<str, u32>) -> Vec<hoofy.doc.TocEntry> {
+    let out: Vec<hoofy.doc.TocEntry> = []
+    let bounds = epub_find_nav_region(nav_doc) ?? (0u64, 0u64)
+    let start = bounds.0
+    let end = bounds.1
+    if end <= start { return out }
+    let body = nav_doc[start..end].clone()
+    let lower = hoofy.core.to_ascii_lower(body)
+    let n = body.len()
+    let seen = Set.new<str>()
+    let ol_depth: u32 = 0u32
+    let i: u64 = 0u64
+    while i < n {
+        let lt = try { lower.find_from("<", i)? } catch { NotFound {} => break }
+        let gt = try { lower.find_from(">", lt + 1u64)? } catch { NotFound {} => break }
+        let raw_tag = body[(lt + 1u64)..gt].clone()
+        let trimmed = raw_tag.trim()
+        let closing = trimmed.starts_with("/")
+        let self_closing = trimmed.ends_with("/") || trimmed.starts_with("!")
+        let local = epub_tag_local(raw_tag)
+        if local == "ol" && !self_closing {
+            if closing {
+                if ol_depth > 0u32 { ol_depth -= 1u32 }
+            } else {
+                ol_depth += 1u32
+            }
+        } else if local == "li" && !closing && !self_closing {
+            let lvl_raw = if ol_depth > 0u32 { ol_depth - 1u32 } else { 0u32 }
+            let level = std.num.min<u32>(lvl_raw, 3u32).to_u8()
+            let stop = n
+            let j = gt + 1u64
+            while j < n {
+                let lt2 = try { lower.find_from("<", j)? } catch { NotFound {} => n }
+                if lt2 >= n { break }
+                let gt2 = try { lower.find_from(">", lt2 + 1u64)? } catch { NotFound {} => n }
+                if gt2 >= n { break }
+                let inner_raw = body[(lt2 + 1u64)..gt2].clone()
+                let inner_local = epub_tag_local(inner_raw)
+                if inner_local == "li" {
+                    stop = lt2
+                    break
+                }
+                j = gt2 + 1u64
+            }
+            let chunk = body[(gt + 1u64)..stop].clone()
+            if epub_extract_nav_link(chunk) is .Some(link) {
+                let href = link.0
+                let label = link.1
+                let (href_path, frag) = epub_split_fragment(href)
+                let resolved = resolve_zip_rel(nav_dir, href_path)
+                let key = "${resolved}#${frag}"
+                if path_to_spine.lookup(resolved) is .Some(sp_idx) {
+                    if seen.insert(key) {
+                        out.push(hoofy.doc.TocEntry {
+                            title: label
+                            page_index: sp_idx
+                            level
+                            location_label: "Cap. ${sp_idx + 1u32}"
+                        })
+                    }
+                }
+            }
+        }
+        i = gt + 1u64
+    }
+    out
+}
+
+priv fn epub_meta_property_text(xml: str, prop_name: str) -> Option<str> {
+    let lower = hoofy.core.to_ascii_lower(xml)
+    let needle = hoofy.core.to_ascii_lower(prop_name)
+    let n = lower.len()
+    let i: u64 = 0u64
+    while i < n {
+        let lt = try { lower.find_from("<", i)? } catch { NotFound {} => return .None }
+        let gt = try { lower.find_from(">", lt + 1u64)? } catch { NotFound {} => return .None }
+        let raw_tag = xml[(lt + 1u64)..gt].clone()
+        let trimmed = raw_tag.trim()
+        let closing = trimmed.starts_with("/")
+        let local = epub_tag_local(raw_tag)
+        if local == "meta" && !closing {
+            let prop = hoofy.core.to_ascii_lower(xml_attr(raw_tag, "property") ?? "")
+            if prop == needle {
+                if trimmed.ends_with("/") {
+                    if xml_attr(raw_tag, "content") is .Some(c) {
+                        let tv = c.trim().clone()
+                        if !tv.is_empty() { return .Some(tv) }
+                    }
+                } else {
+                    let close = try { lower.find_from("</meta>", gt + 1u64)? } catch { NotFound {} => n }
+                    let inner = xml[(gt + 1u64)..close].clone()
+                    let text = hoofy.doc.decode_html_entities(inner)
+                    let tv = text.trim().clone()
+                    if !tv.is_empty() { return .Some(tv) }
+                }
+            }
+        }
+        i = gt + 1u64
+    }
+    .None
+}
+
+priv fn epub_parse_leading_u32(raw: str) -> u32 {
+    let s = raw.trim()
+    let acc: u32 = 0u32
+    let seen = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            acc = acc * 10u32 + (b - 48u8).to_u32()
+            seen = true
+        } else if seen {
+            break
+        } else {
+            return 0u32
+        }
+    }
+    if seen { acc } else { 0u32 }
 }
 
 priv fn zip_dir_of(path: str) -> str {
@@ -215,39 +442,53 @@ priv fn read_zip_text(archive: zip.Archive, path: str) -> str fails { hoofy.doc.
     }
 }
 
-/// Parse EPUB2 `toc.ncx` navPoints into `TocEntry` mapped to spine indices (keeping chapter hierarchy clean).
+/// Parse EPUB2 `toc.ncx` navPoints into `TocEntry` with real nesting depth and fragment-aware dedup.
 priv fn parse_ncx_toc(ncx_xml: str, ncx_dir: str, path_to_spine: Map<str, u32>) -> Vec<hoofy.doc.TocEntry> {
     let out: Vec<hoofy.doc.TocEntry> = []
-    let seen_spine = Set.new<u32>()
+    let seen_keys = Set.new<str>()
     let lower = hoofy.core.to_ascii_lower(ncx_xml)
-    let pos: u64 = 0u64
     let n = lower.len()
-    while pos < n {
-        let start = try { lower.find_from("<navpoint", pos)? } catch { NotFound {} => break }
-        let next_pt = try { lower.find_from("<navpoint", start + 9u64)? } catch { NotFound {} => n }
-        let close_pt = try { lower.find_from("</navpoint>", start + 9u64)? } catch { NotFound {} => n }
-        let end = std.num.min<u64>(next_pt, close_pt)
-        let chunk = ncx_xml[start..end].clone()
-
-        let label = xml_first_text(chunk, "text") ?? ""
-        let content_tags = xml_collect_tags(chunk, "content")
-        if !label.is_empty() && !content_tags.is_empty() {
-            if xml_attr(content_tags[0u64], "src") is .Some(src) {
-                let resolved = resolve_zip_rel(ncx_dir, src)
-                if path_to_spine.lookup(resolved) is .Some(sp_idx) {
-                    // Only include the primary entry per chapter file so TOC stays clean and scannable
-                    if seen_spine.insert(sp_idx) {
-                        out.push(hoofy.doc.TocEntry {
-                            title: label
-                            page_index: sp_idx
-                            level: 0u8
-                            location_label: "Cap. ${sp_idx + 1u32}"
-                        })
+    let depth: u32 = 0u32
+    let i: u64 = 0u64
+    while i < n {
+        let lt = try { lower.find_from("<", i)? } catch { NotFound {} => break }
+        let gt = try { lower.find_from(">", lt + 1u64)? } catch { NotFound {} => break }
+        let raw_tag = ncx_xml[(lt + 1u64)..gt].clone()
+        let trimmed = raw_tag.trim()
+        let closing = trimmed.starts_with("/")
+        let local = epub_tag_local(raw_tag)
+        if local == "navpoint" {
+            if closing {
+                if depth > 0u32 { depth -= 1u32 }
+            } else if !trimmed.ends_with("/") {
+                let level = std.num.min<u32>(depth, 3u32).to_u8()
+                let next_open = try { lower.find_from("<navpoint", gt + 1u64)? } catch { NotFound {} => n }
+                let next_close = try { lower.find_from("</navpoint>", gt + 1u64)? } catch { NotFound {} => n }
+                let end = std.num.min<u64>(next_open, next_close)
+                let chunk = ncx_xml[lt..end].clone()
+                let label = xml_first_text(chunk, "text") ?? ""
+                let content_tags = xml_collect_tags(chunk, "content")
+                if !label.is_empty() && !content_tags.is_empty() {
+                    if xml_attr(content_tags[0u64], "src") is .Some(src) {
+                        let (src_path, frag) = epub_split_fragment(src)
+                        let resolved = resolve_zip_rel(ncx_dir, src_path)
+                        let key = "${resolved}#${frag}"
+                        if path_to_spine.lookup(resolved) is .Some(sp_idx) {
+                            if seen_keys.insert(key) {
+                                out.push(hoofy.doc.TocEntry {
+                                    title: label
+                                    page_index: sp_idx
+                                    level
+                                    location_label: "Cap. ${sp_idx + 1u32}"
+                                })
+                            }
+                        }
                     }
                 }
+                depth += 1u32
             }
         }
-        pos = start + 9u64
+        i = gt + 1u64
     }
     out
 }
@@ -275,9 +516,48 @@ pub fn EpubDoc.open_bytes(fallback_title: str, raw: [u8]) -> EpubDoc fails { hoo
     let author = xml_first_text(opf_xml, "creator") ?? "Autor desconocido"
     let cover_path = detect_cover_zip_path(opf_xml, opf_dir)
 
-    // Build manifest map: id -> resolved zip path, plus detect NCX file if present
+    let lang_raw = xml_first_text(opf_xml, "language") ?? ""
+    let language = lang_raw.trim().clone()
+
+    let series = ""
+    let series_index: u32 = 0u32
+    for mtag in xml_collect_tags(opf_xml, "meta") {
+        let mname = hoofy.core.to_ascii_lower(xml_attr(mtag, "name") ?? "")
+        if mname == "calibre:series" {
+            if xml_attr(mtag, "content") is .Some(v) {
+                let tv = v.trim().clone()
+                if !tv.is_empty() { series = tv }
+            }
+        } else if mname == "calibre:series_index" {
+            if xml_attr(mtag, "content") is .Some(v) {
+                let iv = epub_parse_leading_u32(v)
+                if iv > 0u32 || series_index == 0u32 { series_index = iv }
+            }
+        }
+    }
+    if series.is_empty() {
+        if epub_meta_property_text(opf_xml, "belongs-to-collection") is .Some(v) {
+            let tv = v.trim().clone()
+            if !tv.is_empty() { series = tv }
+        }
+    }
+    if series_index == 0u32 {
+        if epub_meta_property_text(opf_xml, "group-position") is .Some(v) {
+            series_index = epub_parse_leading_u32(v)
+        }
+    }
+
+    let is_rtl = false
+    let spine_tags = xml_collect_tags(opf_xml, "spine")
+    if !spine_tags.is_empty() {
+        let dir = hoofy.core.to_ascii_lower(xml_attr(spine_tags[0u64], "page-progression-direction") ?? "")
+        if dir.trim() == "rtl" { is_rtl = true }
+    }
+
+    // Build manifest map: id -> resolved zip path, plus detect NCX and EPUB3 nav files
     let manifest = Map.new<str, str>()
     let ncx_path: Option<str> = .None
+    let nav_path: Option<str> = .None
     for item_tag in xml_collect_tags(opf_xml, "item") {
         if xml_attr(item_tag, "id") is .Some(id) {
             if xml_attr(item_tag, "href") is .Some(href) {
@@ -285,6 +565,10 @@ pub fn EpubDoc.open_bytes(fallback_title: str, raw: [u8]) -> EpubDoc fails { hoo
                 let mt = xml_attr(item_tag, "media-type") ?? ""
                 if mt.contains("dtbncx") || hoofy.core.to_ascii_lower(full).ends_with(".ncx") {
                     ncx_path = .Some(full.clone())
+                }
+                let props = hoofy.core.to_ascii_lower(xml_attr(item_tag, "properties") ?? "")
+                if props.contains("nav") {
+                    nav_path = .Some(full.clone())
                 }
                 manifest.insert(id, full)
             }
@@ -321,12 +605,20 @@ pub fn EpubDoc.open_bytes(fallback_title: str, raw: [u8]) -> EpubDoc fails { hoo
         fail hoofy.doc.DocError.Malformed { msg: "No se encontraron capítulos legibles en el EPUB" }
     }
 
-    // Parse TOC from NCX if present, otherwise derive from chapter headings
+    // Prefer EPUB3 nav document, then NCX, then heading-derived TOC
     let toc: Vec<hoofy.doc.TocEntry> = []
-    if ncx_path is .Some(np) {
-        let ncx_xml = try { read_zip_text(archive, np)? } catch { _ => "" }
-        if !ncx_xml.is_empty() {
-            toc = parse_ncx_toc(ncx_xml, zip_dir_of(np), path_to_spine)
+    if nav_path is .Some(np) {
+        let nav_xml = try { read_zip_text(archive, np)? } catch { _ => "" }
+        if !nav_xml.is_empty() {
+            toc = parse_epub3_nav_toc(nav_xml, zip_dir_of(np), path_to_spine)
+        }
+    }
+    if toc.is_empty() {
+        if ncx_path is .Some(np) {
+            let ncx_xml = try { read_zip_text(archive, np)? } catch { _ => "" }
+            if !ncx_xml.is_empty() {
+                toc = parse_ncx_toc(ncx_xml, zip_dir_of(np), path_to_spine)
+            }
         }
     }
     if toc.is_empty() {
@@ -340,7 +632,18 @@ pub fn EpubDoc.open_bytes(fallback_title: str, raw: [u8]) -> EpubDoc fails { hoo
         }
     }
 
-    EpubDoc { title, author, cover_path, toc: move toc, chapters: move chapters, archive: move archive }
+    EpubDoc {
+        title
+        author
+        cover_path
+        toc: move toc
+        chapters: move chapters
+        language
+        series
+        series_index
+        is_rtl
+        archive: move archive
+    }
 }
 
 priv fn derive_chapter_title(blocks: [hoofy.doc.ReflowBlock], spine_index: u32) -> str {

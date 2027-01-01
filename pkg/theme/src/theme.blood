@@ -1,4 +1,4 @@
-/// Atelier Editorial theme tokens, 5 curated themes, user TOML loader, and Omarchy sync.
+/// Atelier Editorial theme tokens, 12 curated themes, user TOML loader/writer, and Omarchy sync.
 namespace hoofy.theme
 
 /// sRGB 8-bit color value (portable across pkg/ui, TOML, and Omarchy colors.toml).
@@ -265,18 +265,303 @@ pub fn atelier_walnut() -> AtelierTheme {
     }
 }
 
-/// All 5 built-in Atelier Editorial themes in display order.
+/// Clamp and adjust an RGB color's brightness uniformly across channels.
+pub fn adjust_brightness(c: Rgb8, delta: i32) -> Rgb8 {
+    let nr = std.num.clamp<i32>(c.r.to_u64().to_i32() + delta, 0i32, 255i32).to_u64().to_u8()
+    let ng = std.num.clamp<i32>(c.g.to_u64().to_i32() + delta, 0i32, 255i32).to_u64().to_u8()
+    let nb = std.num.clamp<i32>(c.b.to_u64().to_i32() + delta, 0i32, 255i32).to_u64().to_u8()
+    Rgb8 { r: nr, g: ng, b: nb }
+}
+
+/// Convert any theme display name into a clean lowercase ASCII filename slug (`my-theme`).
+pub fn slugify_theme_id(name: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let prev_dash = true
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+            prev_dash = false
+        } else if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) {
+            out.push_byte(b)
+            prev_dash = false
+        } else if !prev_dash {
+            out.push_byte(45u8)
+            prev_dash = true
+        }
+    }
+    let raw = out.to_str() catch { std.Malformed { .. } => "custom-theme" }
+    let trimmed = if raw.ends_with("-") && raw.len() > 1u64 {
+        raw[0u64..(raw.len() - 1u64)].clone()
+    } else {
+        raw
+    }
+    if trimmed.is_empty() || trimmed == "-" { "custom-theme" } else { trimmed }
+}
+
+/// Harmoniously derive ordered surface hierarchy, borders, muted inks, and accent foreground
+/// from a theme's core `is_dark`, `bg`, `text`, and `accent` tokens.
+pub fn derive_ordered_theme(t: AtelierTheme) -> AtelierTheme {
+    let bg = t.bg
+    let fg = t.text
+    let accent = t.accent
+    let is_dark = t.is_dark
+
+    let bg_elev = if is_dark {
+        Rgb8.mix(bg, fg, 0.05)
+    } else {
+        Rgb8.mix(bg, Rgb8.new(255u8, 255u8, 255u8), 0.45)
+    }
+    let sheet_bg = if is_dark {
+        Rgb8.mix(bg, fg, 0.028)
+    } else {
+        Rgb8.mix(bg, Rgb8.new(255u8, 255u8, 255u8), 0.62)
+    }
+    let bg_subtle = Rgb8.mix(bg, fg, if is_dark { 0.09 } else { 0.055 })
+    let bg_hover = Rgb8.mix(bg, fg, if is_dark { 0.14 } else { 0.105 })
+    let border = Rgb8.mix(bg, fg, if is_dark { 0.16 } else { 0.135 })
+    let border_strong = Rgb8.mix(bg, fg, if is_dark { 0.28 } else { 0.25 })
+    let text_muted = Rgb8.mix(fg, bg, 0.36)
+    let text_faint = Rgb8.mix(fg, bg, 0.56)
+    let accent_fg = contrast_fg(accent)
+
+    AtelierTheme {
+        bg_elev
+        bg_subtle
+        bg_hover
+        sheet_bg
+        border
+        border_strong
+        text_muted
+        text_faint
+        accent_fg
+        ..t.clone()
+    }
+}
+
+/// Serialize a complete `AtelierTheme` (all 16 colors + mode + radii) to clean TOML.
+pub fn AtelierTheme.to_toml(t: AtelierTheme) -> str {
+    let mode = if t.is_dark { "dark" } else { "light" }
+    let safe_name = t.name.replace("\"", "'").replace("\n", " ")
+    let r_sm = std.num.clamp<f32>(t.radius_sm, 0.0, 24.0).to_u64()
+    let r_md = std.num.clamp<f32>(t.radius_md, 0.0, 24.0).to_u64()
+    "# Hoofy Reader — ${safe_name}\nname = \"${safe_name}\"\nmode = \"${mode}\"\nbg = \"${t.bg.to_hex()}\"\nbg_elev = \"${t.bg_elev.to_hex()}\"\nbg_subtle = \"${t.bg_subtle.to_hex()}\"\nbg_hover = \"${t.bg_hover.to_hex()}\"\nsheet_bg = \"${t.sheet_bg.to_hex()}\"\nborder = \"${t.border.to_hex()}\"\nborder_strong = \"${t.border_strong.to_hex()}\"\ntext = \"${t.text.to_hex()}\"\ntext_muted = \"${t.text_muted.to_hex()}\"\ntext_faint = \"${t.text_faint.to_hex()}\"\naccent = \"${t.accent.to_hex()}\"\naccent_fg = \"${t.accent_fg.to_hex()}\"\nhl_yellow = \"${t.hl_yellow.to_hex()}\"\nhl_blue = \"${t.hl_blue.to_hex()}\"\nhl_green = \"${t.hl_green.to_hex()}\"\nhl_rose = \"${t.hl_rose.to_hex()}\"\nradius_sm = ${r_sm}\nradius_md = ${r_md}\n"
+}
+
+/// 6. Crisp Nordic gallery porcelain daylight theme.
+pub fn atelier_porcelain() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-porcelain"
+        name: "Atelier Porcelain"
+        is_dark: false
+        source: .BuiltIn
+        bg: Rgb8.new(242u8, 244u8, 247u8)
+        bg_elev: Rgb8.new(249u8, 250u8, 252u8)
+        bg_subtle: Rgb8.new(230u8, 234u8, 240u8)
+        bg_hover: Rgb8.new(220u8, 226u8, 234u8)
+        sheet_bg: Rgb8.new(255u8, 255u8, 255u8)
+        border: Rgb8.new(210u8, 217u8, 227u8)
+        border_strong: Rgb8.new(182u8, 192u8, 207u8)
+        text: Rgb8.new(24u8, 32u8, 44u8)
+        text_muted: Rgb8.new(90u8, 101u8, 119u8)
+        text_faint: Rgb8.new(139u8, 150u8, 168u8)
+        accent: Rgb8.new(38u8, 94u8, 199u8)
+        accent_fg: Rgb8.new(255u8, 255u8, 255u8)
+        hl_yellow: Rgb8.new(217u8, 161u8, 30u8)
+        hl_blue: Rgb8.new(46u8, 125u8, 209u8)
+        hl_green: Rgb8.new(47u8, 148u8, 96u8)
+        hl_rose: Rgb8.new(207u8, 74u8, 107u8)
+    }
+}
+
+/// 7. Botanical eucalyptus herbarium light paper.
+pub fn atelier_sage() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-sage"
+        name: "Atelier Sage"
+        is_dark: false
+        source: .BuiltIn
+        bg: Rgb8.new(237u8, 241u8, 234u8)
+        bg_elev: Rgb8.new(245u8, 248u8, 243u8)
+        bg_subtle: Rgb8.new(224u8, 231u8, 220u8)
+        bg_hover: Rgb8.new(211u8, 221u8, 208u8)
+        sheet_bg: Rgb8.new(248u8, 250u8, 246u8)
+        border: Rgb8.new(199u8, 211u8, 194u8)
+        border_strong: Rgb8.new(168u8, 185u8, 162u8)
+        text: Rgb8.new(30u8, 40u8, 34u8)
+        text_muted: Rgb8.new(90u8, 105u8, 96u8)
+        text_faint: Rgb8.new(133u8, 148u8, 139u8)
+        accent: Rgb8.new(47u8, 111u8, 78u8)
+        accent_fg: Rgb8.new(247u8, 251u8, 248u8)
+        hl_yellow: Rgb8.new(212u8, 161u8, 42u8)
+        hl_blue: Rgb8.new(61u8, 127u8, 168u8)
+        hl_green: Rgb8.new(67u8, 150u8, 96u8)
+        hl_rose: Rgb8.new(196u8, 84u8, 107u8)
+    }
+}
+
+/// 8. Japanese washi cream-blush paper with camellia accent.
+pub fn atelier_sakura() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-sakura"
+        name: "Atelier Sakura"
+        is_dark: false
+        source: .BuiltIn
+        bg: Rgb8.new(247u8, 241u8, 240u8)
+        bg_elev: Rgb8.new(252u8, 248u8, 247u8)
+        bg_subtle: Rgb8.new(238u8, 227u8, 225u8)
+        bg_hover: Rgb8.new(229u8, 214u8, 212u8)
+        sheet_bg: Rgb8.new(253u8, 251u8, 250u8)
+        border: Rgb8.new(222u8, 203u8, 200u8)
+        border_strong: Rgb8.new(199u8, 175u8, 169u8)
+        text: Rgb8.new(41u8, 31u8, 34u8)
+        text_muted: Rgb8.new(110u8, 92u8, 97u8)
+        text_faint: Rgb8.new(158u8, 139u8, 144u8)
+        accent: Rgb8.new(179u8, 62u8, 92u8)
+        accent_fg: Rgb8.new(255u8, 249u8, 250u8)
+        hl_yellow: Rgb8.new(217u8, 161u8, 43u8)
+        hl_blue: Rgb8.new(76u8, 117u8, 184u8)
+        hl_green: Rgb8.new(75u8, 150u8, 104u8)
+        hl_rose: Rgb8.new(204u8, 75u8, 114u8)
+    }
+}
+
+/// 9. Sunlit Mediterranean travertine limestone with deep Aegean teal accent.
+pub fn atelier_dune() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-dune"
+        name: "Atelier Dune"
+        is_dark: false
+        source: .BuiltIn
+        bg: Rgb8.new(243u8, 236u8, 225u8)
+        bg_elev: Rgb8.new(250u8, 245u8, 236u8)
+        bg_subtle: Rgb8.new(232u8, 222u8, 201u8)
+        bg_hover: Rgb8.new(221u8, 208u8, 182u8)
+        sheet_bg: Rgb8.new(252u8, 249u8, 242u8)
+        border: Rgb8.new(211u8, 196u8, 168u8)
+        border_strong: Rgb8.new(184u8, 164u8, 132u8)
+        text: Rgb8.new(39u8, 33u8, 26u8)
+        text_muted: Rgb8.new(109u8, 96u8, 80u8)
+        text_faint: Rgb8.new(154u8, 140u8, 122u8)
+        accent: Rgb8.new(30u8, 115u8, 120u8)
+        accent_fg: Rgb8.new(249u8, 253u8, 253u8)
+        hl_yellow: Rgb8.new(214u8, 158u8, 31u8)
+        hl_blue: Rgb8.new(59u8, 126u8, 181u8)
+        hl_green: Rgb8.new(79u8, 148u8, 88u8)
+        hl_rose: Rgb8.new(199u8, 86u8, 88u8)
+    }
+}
+
+/// 10. Calm polar slate blue night theme with glacier accent.
+pub fn atelier_nord() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-nord"
+        name: "Atelier Nord Night"
+        is_dark: true
+        source: .BuiltIn
+        bg: Rgb8.new(29u8, 34u8, 43u8)
+        bg_elev: Rgb8.new(36u8, 42u8, 53u8)
+        bg_subtle: Rgb8.new(44u8, 51u8, 64u8)
+        bg_hover: Rgb8.new(53u8, 62u8, 78u8)
+        sheet_bg: Rgb8.new(33u8, 38u8, 48u8)
+        border: Rgb8.new(57u8, 66u8, 82u8)
+        border_strong: Rgb8.new(79u8, 91u8, 112u8)
+        text: Rgb8.new(229u8, 233u8, 240u8)
+        text_muted: Rgb8.new(157u8, 169u8, 188u8)
+        text_faint: Rgb8.new(109u8, 120u8, 138u8)
+        accent: Rgb8.new(122u8, 168u8, 214u8)
+        accent_fg: Rgb8.new(20u8, 26u8, 34u8)
+        hl_yellow: Rgb8.new(229u8, 192u8, 104u8)
+        hl_blue: Rgb8.new(116u8, 178u8, 232u8)
+        hl_green: Rgb8.new(123u8, 191u8, 149u8)
+        hl_rose: Rgb8.new(217u8, 120u8, 140u8)
+    }
+}
+
+/// 11. Deep cedar library dark theme with luminous jade accent.
+pub fn atelier_moss() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-moss"
+        name: "Atelier Moss Dark"
+        is_dark: true
+        source: .BuiltIn
+        bg: Rgb8.new(20u8, 27u8, 23u8)
+        bg_elev: Rgb8.new(27u8, 36u8, 31u8)
+        bg_subtle: Rgb8.new(34u8, 46u8, 39u8)
+        bg_hover: Rgb8.new(43u8, 58u8, 50u8)
+        sheet_bg: Rgb8.new(24u8, 32u8, 27u8)
+        border: Rgb8.new(47u8, 63u8, 54u8)
+        border_strong: Rgb8.new(70u8, 92u8, 80u8)
+        text: Rgb8.new(228u8, 234u8, 227u8)
+        text_muted: Rgb8.new(151u8, 168u8, 157u8)
+        text_faint: Rgb8.new(100u8, 117u8, 106u8)
+        accent: Rgb8.new(104u8, 182u8, 132u8)
+        accent_fg: Rgb8.new(17u8, 26u8, 20u8)
+        hl_yellow: Rgb8.new(224u8, 182u8, 85u8)
+        hl_blue: Rgb8.new(108u8, 170u8, 212u8)
+        hl_green: Rgb8.new(110u8, 196u8, 140u8)
+        hl_rose: Rgb8.new(220u8, 123u8, 136u8)
+    }
+}
+
+/// 12. Nocturnal aubergine-plum twilight study with soft lavender accent.
+pub fn atelier_velvet() -> AtelierTheme {
+    AtelierTheme {
+        id: "atelier-velvet"
+        name: "Atelier Dusk Plum"
+        is_dark: true
+        source: .BuiltIn
+        bg: Rgb8.new(26u8, 23u8, 33u8)
+        bg_elev: Rgb8.new(34u8, 30u8, 43u8)
+        bg_subtle: Rgb8.new(43u8, 37u8, 54u8)
+        bg_hover: Rgb8.new(53u8, 46u8, 68u8)
+        sheet_bg: Rgb8.new(30u8, 26u8, 38u8)
+        border: Rgb8.new(58u8, 50u8, 74u8)
+        border_strong: Rgb8.new(82u8, 71u8, 104u8)
+        text: Rgb8.new(234u8, 230u8, 242u8)
+        text_muted: Rgb8.new(165u8, 155u8, 184u8)
+        text_faint: Rgb8.new(115u8, 105u8, 135u8)
+        accent: Rgb8.new(178u8, 140u8, 226u8)
+        accent_fg: Rgb8.new(24u8, 19u8, 32u8)
+        hl_yellow: Rgb8.new(229u8, 188u8, 100u8)
+        hl_blue: Rgb8.new(122u8, 166u8, 232u8)
+        hl_green: Rgb8.new(108u8, 192u8, 150u8)
+        hl_rose: Rgb8.new(226u8, 124u8, 162u8)
+    }
+}
+
+/// All 12 built-in Atelier Editorial themes in display order (6 Light + 6 Dark).
 pub fn builtin_themes() -> Vec<AtelierTheme> {
-    [atelier_paper(), atelier_sepia(), atelier_ink(), atelier_oled(), atelier_walnut()]
+    [
+        atelier_paper(),
+        atelier_sepia(),
+        atelier_porcelain(),
+        atelier_sage(),
+        atelier_sakura(),
+        atelier_dune(),
+        atelier_ink(),
+        atelier_oled(),
+        atelier_walnut(),
+        atelier_nord(),
+        atelier_moss(),
+        atelier_velvet(),
+    ]
 }
 
 pub fn find_builtin_theme(id: str) -> Option<AtelierTheme> {
     let key = hoofy.core.to_ascii_lower(id.trim())
     if key == "atelier-paper" || key == "paper" { return .Some(atelier_paper()) }
     if key == "atelier-sepia" || key == "sepia" { return .Some(atelier_sepia()) }
+    if key == "atelier-porcelain" || key == "porcelain" { return .Some(atelier_porcelain()) }
+    if key == "atelier-sage" || key == "sage" { return .Some(atelier_sage()) }
+    if key == "atelier-sakura" || key == "sakura" || key == "blossom" { return .Some(atelier_sakura()) }
+    if key == "atelier-dune" || key == "dune" || key == "sandstone" { return .Some(atelier_dune()) }
     if key == "atelier-ink" || key == "ink" || key == "dark" { return .Some(atelier_ink()) }
     if key == "atelier-oled" || key == "oled" || key == "midnight" { return .Some(atelier_oled()) }
     if key == "atelier-walnut" || key == "walnut" || key == "nocturne" { return .Some(atelier_walnut()) }
+    if key == "atelier-nord" || key == "nord" { return .Some(atelier_nord()) }
+    if key == "atelier-moss" || key == "moss" || key == "forest" { return .Some(atelier_moss()) }
+    if key == "atelier-velvet" || key == "velvet" || key == "plum" || key == "dusk" { return .Some(atelier_velvet()) }
     .None
 }
 
@@ -284,6 +569,16 @@ pub fn find_builtin_theme(id: str) -> Option<AtelierTheme> {
 priv fn toml_rgb(doc: toml.Value, key: str) -> Option<Rgb8> {
     let raw = doc.get_str(key)?
     parse_hex_rgb(raw)
+}
+
+priv fn toml_radius(doc: toml.Value, key: str, fallback: f32) -> f32 {
+    if doc.get_int(key) is .Some(iv) {
+        return std.num.clamp<f32>(iv.to_f32(), 0.0, 24.0)
+    }
+    if doc.get_float(key) is .Some(fv) {
+        return std.num.clamp<f32>(fv.to_f32(), 0.0, 24.0)
+    }
+    fallback
 }
 
 /// Parse a user-defined Hoofy theme TOML file (`~/.config/hoofy-reader/themes/<id>.toml`).
@@ -328,8 +623,8 @@ pub fn parse_user_theme_toml(id: str, text: str) -> AtelierTheme fails { toml.Er
         hl_blue: toml_rgb(doc, "hl_blue") ?? base.hl_blue
         hl_green: toml_rgb(doc, "hl_green") ?? base.hl_green
         hl_rose: toml_rgb(doc, "hl_rose") ?? base.hl_rose
-        radius_sm: base.radius_sm
-        radius_md: base.radius_md
+        radius_sm: toml_radius(doc, "radius_sm", base.radius_sm)
+        radius_md: toml_radius(doc, "radius_md", base.radius_md)
     }
 }
 
@@ -535,13 +830,14 @@ pub fn resolve_effective_theme(
         }
         return if format == .Manga && manga_auto_dark { atelier_oled() } else { atelier_paper() }
     }
-    if format == .Manga && manga_auto_dark && (key == "atelier-paper" || key == "atelier-sepia") {
-        return atelier_oled()
-    }
     for ut in user_themes {
         if hoofy.core.to_ascii_lower(ut.id) == key {
             return ut.clone()
         }
     }
-    find_builtin_theme(key) ?? atelier_paper()
+    let resolved = find_builtin_theme(key) ?? atelier_paper()
+    if format == .Manga && manga_auto_dark && !resolved.is_dark {
+        return atelier_oled()
+    }
+    resolved
 }

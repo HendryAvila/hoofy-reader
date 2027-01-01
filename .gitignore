@@ -1,5 +1,6 @@
 # Build outputs
 /target/
+/dist/
 *.o
 *.so
 *.dylib
@@ -8,6 +9,7 @@
 
 # Local native vendor binaries & staged upstream UI snapshot
 /vendor/pdfium/
+/pkg/doc.pdf/vendor/
 /vendor/ui/
 /vendor/ui_*/
 

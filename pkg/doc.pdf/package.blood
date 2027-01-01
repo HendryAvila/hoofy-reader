@@ -12,7 +12,8 @@ Package {
         symbols: ["hoofy_pdf_*"]
         common: Link {
             c_sources: ["native/hoofy_pdfium.c"]
-            include_dirs: ["native"]
+            include_dirs: ["native", "vendor/pdfium/include"]
+            lib_dirs: ["vendor/pdfium/lib"]
             c_flags: ["-std=c11", "-O2", "-Wall", "-Wextra"]
             libs: ["pdfium"]
         }

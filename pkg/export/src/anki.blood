@@ -256,3 +256,251 @@ test "export_anki_tsv_to_file writes TSV cleanly under MemFs" {
         assert back.contains("Pág. 42")
     }
 }
+
+/// Accurate outcome counters from pushing review cards to AnkiConnect.
+@derive(Eq)
+pub struct AnkiPushResult {
+    pub added_count: u64
+    pub duplicate_or_failed: u64
+    pub error: str = ""
+}
+
+@derive(std.Json)
+priv struct AnkiConnectEnvelope {
+    result: Option<Vec<Option<u64>>> = .None
+    error: Option<str> = .None
+}
+
+priv struct AnkiHttpReply {
+    pub ok: bool
+    pub body: str
+    pub error: str
+}
+
+/// Validate that an AnkiConnect endpoint points strictly at loopback `127.0.0.1` or `localhost`
+/// over plain HTTP (optional valid port and path).
+pub fn is_allowed_ankiconnect_endpoint(endpoint: str) -> bool {
+    let ep = endpoint.trim()
+    if ep.is_empty() {
+        return false
+    }
+    for i in 0..ep.len() {
+        let b = ep.byte(i)
+        if b <= 32u8 || b >= 127u8 || b == 63u8 || b == 35u8 || b == 64u8 || b == 92u8 {
+            return false
+        }
+    }
+    let lower = hoofy.core.to_ascii_lower(ep)
+    if !lower.starts_with("http://") {
+        return false
+    }
+    let auth_end = match try { Option.Some(lower.find_from("/", 7u64)?) } catch { NotFound {} => .None } {
+        .Some(pos) => pos
+        .None => lower.len()
+    }
+    if auth_end <= 7u64 {
+        return false
+    }
+    let authority = lower[7u64..auth_end].clone()
+    let colon = try { Option.Some(authority.find(":")?) } catch { NotFound {} => .None }
+    let host = match colon {
+        .Some(pos) => authority[0u64..pos].clone()
+        .None => authority.clone()
+    }
+    let host_ok = host == "127.0.0.1" || host == "localhost"
+    if !host_ok {
+        return false
+    }
+    if colon is .Some(pos) {
+        let port_text = authority[(pos + 1u64)..authority.len()].clone()
+        if port_text.is_empty() || port_text.contains(":") {
+            return false
+        }
+        for i in 0..port_text.len() {
+            let b = port_text.byte(i)
+            if b < 48u8 || b > 57u8 {
+                return false
+            }
+        }
+        let port = try { std.num.parse_u64(port_text)? } catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+        if port == 0u64 || port > 65535u64 {
+            return false
+        }
+    }
+    true
+}
+
+/// Build an AnkiConnect v6 `createDeck` JSON-RPC payload.
+pub fn build_ankiconnect_create_deck_json(deck_name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let deck = anki_sanitize_header_value(deck_name)
+    out.push_str("{\"action\":\"createDeck\",\"version\":6,\"params\":{\"deck\":")
+    anki_push_json_str(mut out, deck)
+    out.push_str("}}")
+    out.to_str() catch { std.Malformed { .. } => "{\"action\":\"createDeck\",\"version\":6,\"params\":{\"deck\":\"\"}}" }
+}
+
+/// Parse an AnkiConnect `addNotes` JSON response into accurate `AnkiPushResult` counters.
+pub fn parse_ankiconnect_add_notes_response(response: str, requested_count: u64) -> AnkiPushResult {
+    let clean = response.trim()
+    if clean.is_empty() {
+        return AnkiPushResult {
+            added_count: 0u64
+            duplicate_or_failed: requested_count
+            error: "Empty response from AnkiConnect"
+        }
+    }
+    let envelope = try { std.json.decode<AnkiConnectEnvelope>(clean)? } catch {
+        std.json.Bad { .. } => return AnkiPushResult {
+            added_count: 0u64
+            duplicate_or_failed: requested_count
+            error: "Invalid JSON response from AnkiConnect"
+        }
+    }
+    if envelope.error is .Some(err) && !err.trim().is_empty() {
+        return AnkiPushResult {
+            added_count: 0u64
+            duplicate_or_failed: requested_count
+            error: err.trim().clone()
+        }
+    }
+    if envelope.result is .Some(ids) {
+        let added: u64 = 0u64
+        let null_entries: u64 = 0u64
+        for item in ids {
+            if item is .Some(_) {
+                added += 1u64
+            } else {
+                null_entries += 1u64
+            }
+        }
+        let result_len = ids.len()
+        let missing = if requested_count > result_len {
+            requested_count - result_len
+        } else {
+            0u64
+        }
+        return AnkiPushResult {
+            added_count: added
+            duplicate_or_failed: null_entries + missing
+            error: ""
+        }
+    }
+    AnkiPushResult {
+        added_count: 0u64
+        duplicate_or_failed: requested_count
+        error: "AnkiConnect returned a null result"
+    }
+}
+
+priv fn anki_post_json(endpoint: str, payload: str) -> AnkiHttpReply needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    std.sys.arg(mut cmd, "-sS")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "5")
+    std.sys.arg(mut cmd, "-H")
+    std.sys.arg(mut cmd, "Content-Type: application/json")
+    std.sys.arg(mut cmd, "-X")
+    std.sys.arg(mut cmd, "POST")
+    std.sys.arg(mut cmd, "--data-raw")
+    std.sys.arg(mut cmd, payload)
+    std.sys.arg(mut cmd, endpoint)
+
+    let res = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => return AnkiHttpReply {
+            ok: false
+            body: ""
+            error: "Could not launch curl for AnkiConnect"
+        }
+    }
+    let exit_ok = match res.status {
+        .Code { code } => code == 0u8
+        _ => false
+    }
+    if !exit_ok {
+        let detail = res.stderr.trim()
+        let message = if detail.is_empty() {
+            "AnkiConnect request failed (curl error)"
+        } else {
+            "AnkiConnect request failed: ${detail}"
+        }
+        return AnkiHttpReply {
+            ok: false
+            body: ""
+            error: message
+        }
+    }
+    AnkiHttpReply {
+        ok: true
+        body: res.stdout.clone()
+        error: ""
+    }
+}
+
+/// Push review cards to a local AnkiConnect endpoint (`createDeck` then `addNotes`) via argv-safe curl.
+/// Only `http://127.0.0.1` and `http://localhost` endpoints are permitted; empty endpoint defaults
+/// to `http://127.0.0.1:8765`.
+pub fn push_cards_to_ankiconnect(
+    deck_name: str,
+    cards: [hoofy.core.ReviewCard],
+    endpoint: str,
+) -> AnkiPushResult needs { std.sys.Process } {
+    let requested = cards.len()
+    let raw_endpoint = endpoint.trim()
+    let ep = if raw_endpoint.is_empty() {
+        "http://127.0.0.1:8765"
+    } else {
+        raw_endpoint
+    }
+    if !is_allowed_ankiconnect_endpoint(ep) {
+        return AnkiPushResult {
+            added_count: 0u64
+            duplicate_or_failed: requested
+            error: "Only local AnkiConnect endpoints (http://127.0.0.1 or http://localhost) are allowed"
+        }
+    }
+    if requested == 0u64 {
+        return AnkiPushResult { added_count: 0u64, duplicate_or_failed: 0u64, error: "" }
+    }
+
+    let create_reply = anki_post_json(ep, build_ankiconnect_create_deck_json(deck_name))
+    if !create_reply.ok {
+        return AnkiPushResult {
+            added_count: 0u64
+            duplicate_or_failed: requested
+            error: create_reply.error
+        }
+    }
+    let clean_create = create_reply.body.trim()
+    if clean_create.is_empty() {
+        return AnkiPushResult {
+            added_count: 0u64
+            duplicate_or_failed: requested
+            error: "Empty response from AnkiConnect (createDeck)"
+        }
+    }
+    let create_env = try { std.json.decode<AnkiConnectEnvelope>(clean_create)? } catch {
+        std.json.Bad { .. } => return AnkiPushResult {
+            added_count: 0u64
+            duplicate_or_failed: requested
+            error: "Invalid JSON response from AnkiConnect (createDeck)"
+        }
+    }
+    if create_env.error is .Some(err) && !err.trim().is_empty() {
+        return AnkiPushResult {
+            added_count: 0u64
+            duplicate_or_failed: requested
+            error: err.trim().clone()
+        }
+    }
+
+    let add_reply = anki_post_json(ep, build_ankiconnect_add_notes_json(deck_name, cards))
+    if !add_reply.ok {
+        return AnkiPushResult {
+            added_count: 0u64
+            duplicate_or_failed: requested
+            error: add_reply.error
+        }
+    }
+    parse_ankiconnect_add_notes_response(add_reply.body, requested)
+}

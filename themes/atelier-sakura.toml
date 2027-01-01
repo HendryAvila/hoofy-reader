@@ -1,0 +1,21 @@
+# Hoofy Reader — Atelier Sakura (Japanese washi cream-blush)
+name = "Atelier Sakura"
+mode = "light"
+bg = "#F7F1F0"
+bg_elev = "#FCF8F7"
+bg_subtle = "#EEE3E1"
+bg_hover = "#E5D6D4"
+sheet_bg = "#FDFBFA"
+border = "#DECBC8"
+border_strong = "#C7AFA9"
+text = "#291F22"
+text_muted = "#6E5C61"
+text_faint = "#9E8B90"
+accent = "#B33E5C"
+accent_fg = "#FFF9FA"
+hl_yellow = "#D9A12B"
+hl_blue = "#4C75B8"
+hl_green = "#4B9668"
+hl_rose = "#CC4B72"
+radius_sm = 5
+radius_md = 10

@@ -1,0 +1,382 @@
+name: Cross-Platform Build & Release (Linux / macOS / Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.2.0)"
+        required: false
+        default: "0.2.0"
+      publish:
+        description: "Create/update a GitHub Release with all OS binaries and SHA256SUMS.txt"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: "0.0.22"
+  WGPU_VERSION: "v29.0.1.1"
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      should_publish: ${{ steps.ver.outputs.should_publish }}
+    steps:
+      - id: ver
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            PUB="true"
+          else
+            RAW="${{ inputs.version }}"
+            RAW="${RAW:-0.2.0}"
+            case "$RAW" in
+              v*) TAG="$RAW" ;;
+              *)  TAG="v$RAW" ;;
+            esac
+            PUB="${{ inputs.publish }}"
+          fi
+          VER="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$PUB" >> "$GITHUB_OUTPUT"
+
+  build-linux:
+    needs: meta
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            wgpu_arch: x86_64
+            blood_sha: f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+            wgpu_arch: aarch64
+            blood_sha: 2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies (Clang 19+, Wayland/X11, FreeType/HarfBuzz)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-19 lld-19 patchelf unzip curl ca-certificates python3 \
+            libwayland-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libdbus-1-dev
+          echo "HOOFY_REAL_CC=clang-19" >> "$GITHUB_ENV"
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (linux-${{ matrix.arch }})
+        run: |
+          ARCHIVE="blood-${BLOOD_VERSION}-linux-${{ matrix.arch }}.tar.gz"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "/tmp/${ARCHIVE}"
+          echo "${{ matrix.blood_sha }}  /tmp/${ARCHIVE}" | sha256sum -c -
+          mkdir -p "$HOME/.blood/toolchain"
+          tar -xzf "/tmp/${ARCHIVE}" -C "$HOME/.blood/toolchain"
+          chmod +x "$HOME/.blood/toolchain/blood"
+          echo "BLOOD_BIN=$HOME/.blood/toolchain/blood" >> "$GITHUB_ENV"
+          "$HOME/.blood/toolchain/blood" --version
+
+      - name: Install wgpu-native ${{ env.WGPU_VERSION }} (linux-${{ matrix.wgpu_arch }})
+        run: |
+          WG_DIR="$HOME/.local/share/wgpu-native"
+          mkdir -p "$WG_DIR"
+          curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/${WGPU_VERSION}/wgpu-linux-${{ matrix.wgpu_arch }}-release.zip" -o /tmp/wgpu.zip
+          unzip -q /tmp/wgpu.zip -d "$WG_DIR"
+          echo "HOOFY_WGPU_DIR=$WG_DIR" >> "$GITHUB_ENV"
+
+      - name: Fetch Blood UI snapshot and PDFium
+        run: |
+          ./scripts/fetch-ui.sh
+          ./scripts/fetch-pdfium.sh
+
+      - name: Typecheck and run workspace test suite
+        run: |
+          ./scripts/dev-env.sh check
+          ./scripts/dev-env.sh test pkg/core pkg/theme pkg/storage pkg/export \
+            pkg/doc pkg/doc.manga pkg/doc.epub pkg/doc.mobi pkg/doc.pdf pkg/platform app/desktop
+
+      - name: Build and package Linux release archive
+        run: |
+          ./scripts/package-release.sh "${{ needs.meta.outputs.version }}" dist --build
+
+      - name: Verify install.sh with packaged Linux archive
+        run: |
+          ./scripts/test-install-sh.sh
+          SANDBOX="$(mktemp -d)"
+          HOME="$SANDBOX" XDG_DATA_HOME="$SANDBOX/.local/share" sh ./install.sh \
+            --prefix "$SANDBOX/.local" \
+            --local-archive "dist/hoofy-reader-${{ needs.meta.outputs.version }}-linux-${{ matrix.arch }}.tar.gz" \
+            --no-path
+          test -x "$SANDBOX/.local/bin/hoofy-reader"
+          ldd "$SANDBOX/.local/lib/hoofy-reader/bin/hoofy-reader" | grep -E "libpdfium|libwgpu_native"
+          rm -rf "$SANDBOX"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/hoofy-reader-*-linux-*.tar.gz
+
+  build-macos:
+    needs: meta
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Apple Clang & Xcode CLT
+        run: clang --version
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (macos-arm64)
+        run: |
+          ARCHIVE="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ARCHIVE}" -o "/tmp/${ARCHIVE}"
+          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  /tmp/${ARCHIVE}" | shasum -a 256 -c -
+          mkdir -p "$HOME/.blood/toolchain"
+          tar -xzf "/tmp/${ARCHIVE}" -C "$HOME/.blood/toolchain"
+          chmod +x "$HOME/.blood/toolchain/blood"
+          echo "BLOOD_BIN=$HOME/.blood/toolchain/blood" >> "$GITHUB_ENV"
+          "$HOME/.blood/toolchain/blood" --version
+
+      - name: Fetch Blood UI snapshot and PDFium
+        run: |
+          ./scripts/fetch-ui.sh
+          ./scripts/fetch-pdfium.sh
+
+      - name: Typecheck and run workspace test suite
+        run: |
+          ./scripts/dev-env.sh check
+          ./scripts/dev-env.sh test pkg/core pkg/theme pkg/storage pkg/export \
+            pkg/doc pkg/doc.manga pkg/doc.epub pkg/doc.mobi pkg/doc.pdf pkg/platform app/desktop
+
+      - name: Build and package macOS .app bundle archive
+        run: |
+          ./scripts/package-release.sh "${{ needs.meta.outputs.version }}" dist --build
+
+      - name: Verify install.sh with packaged macOS .app bundle
+        run: |
+          ./scripts/test-install-sh.sh
+          SANDBOX="$(mktemp -d)"
+          HOME="$SANDBOX" sh ./install.sh \
+            --prefix "$SANDBOX/.local" \
+            --app-dir "$SANDBOX/Applications" \
+            --local-archive "dist/hoofy-reader-${{ needs.meta.outputs.version }}-macos-arm64.tar.gz" \
+            --no-path
+          test -x "$SANDBOX/Applications/Hoofy Reader.app/Contents/MacOS/hoofy-reader"
+          test -f "$SANDBOX/Applications/Hoofy Reader.app/Contents/Frameworks/libpdfium.dylib"
+          otool -L "$SANDBOX/Applications/Hoofy Reader.app/Contents/MacOS/hoofy-reader"
+          codesign --verify --deep --strict "$SANDBOX/Applications/Hoofy Reader.app"
+          rm -rf "$SANDBOX"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-arm64
+          path: dist/hoofy-reader-*-macos-arm64.tar.gz
+
+  build-windows:
+    needs: meta
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Configure Git LF endings before checkout
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC, Windows SDK, and Clang/LLD
+        run: |
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ([string]::IsNullOrWhiteSpace($vsPath)) { throw "Visual Studio VC tools not found" }
+
+          # Export VS dev environment into GITHUB_ENV so subsequent steps inherit LIB/INCLUDE/PATH
+          $cmd = "`"$vsPath\Common7\Tools\VsDevCmd.bat`" -arch=amd64 -host_arch=amd64 >nul && set"
+          $lines = & cmd.exe /c $cmd
+          foreach ($line in $lines) {
+            if ($line -match '^([^=]+)=(.*)$') {
+              $k = $Matches[1]; $v = $Matches[2]
+              if ($k -in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir")) {
+                "$k=$v" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+              }
+              if ($k -eq "PATH") {
+                foreach ($p in ($v -split ";")) {
+                  if ($p -and (Test-Path $p)) { $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append }
+                }
+              }
+            }
+          }
+
+          # Prefer LLVM Clang/lld-link under C:\Program Files\LLVM\bin (install LLVM 21 if missing)
+          $llvmBin = "C:\Program Files\LLVM\bin"
+          if (-not ((Test-Path "$llvmBin\clang.exe") -and (Test-Path "$llvmBin\lld-link.exe"))) {
+            $llvmRoot = Join-Path $env:RUNNER_TEMP "llvm-21"
+            $llvmArchive = Join-Path $env:RUNNER_TEMP "clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz"
+            Invoke-WebRequest -Uri "https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/clang+llvm-21.1.8-x86_64-pc-windows-msvc.tar.xz" -OutFile $llvmArchive -UseBasicParsing
+            New-Item -ItemType Directory -Force -Path $llvmRoot | Out-Null
+            $sysTar = Join-Path $env:SystemRoot "System32\tar.exe"
+            & $sysTar -xf $llvmArchive -C $llvmRoot --strip-components=1
+            $llvmBin = Join-Path $llvmRoot "bin"
+          }
+          $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "BLOOD_CC=$(Join-Path $llvmBin 'clang.exe')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Verify Clang and lld-link
+        run: |
+          clang --version
+          lld-link --version
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }} (windows-x86_64)
+        run: |
+          $Archive = "blood-$($env:BLOOD_VERSION)-windows-x86_64.zip"
+          $Url = "https://github.com/anomalyco/blood/releases/download/v$($env:BLOOD_VERSION)/$Archive"
+          $ZipPath = Join-Path $env:RUNNER_TEMP $Archive
+          Invoke-WebRequest -Uri $Url -OutFile $ZipPath -UseBasicParsing
+          $Hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $ZipPath).Hash.ToLowerInvariant()
+          if ($Hash -ne "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff") {
+            throw "Blood Windows SHA-256 mismatch: $Hash"
+          }
+          $BloodDir = Join-Path $env:RUNNER_TEMP "blood-toolchain"
+          Expand-Archive -LiteralPath $ZipPath -DestinationPath $BloodDir -Force
+          $BloodExe = (Get-ChildItem -Path $BloodDir -Recurse -Filter "blood.exe" | Select-Object -First 1).FullName
+          if (-not $BloodExe) { throw "blood.exe not found in $Archive" }
+          "BLOOD_BIN=$BloodExe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "BLOOD_WIN_DIRECT_LLD=1" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $BloodExe --version
+
+      - name: Fetch Blood UI snapshot and PDFium
+        run: |
+          ./scripts/fetch-ui.ps1
+          ./scripts/fetch-pdfium.ps1
+
+      - name: Typecheck and run workspace test suite
+        run: |
+          ./scripts/dev-env.ps1 check
+          ./scripts/dev-env.ps1 test pkg/core pkg/theme pkg/storage pkg/export pkg/doc pkg/doc.manga pkg/doc.epub pkg/doc.mobi pkg/doc.pdf pkg/platform app/desktop
+
+      - name: Build and package Windows .zip release archive
+        run: |
+          ./scripts/package-release.ps1 -Version "${{ needs.meta.outputs.version }}" -OutDir dist -Build
+
+      - name: Verify install.ps1 with packaged Windows archive
+        run: |
+          ./scripts/test-install-ps1.ps1
+          $Sandbox = Join-Path $env:RUNNER_TEMP "hoofy-install-verify"
+          ./install.ps1 -LocalArchive "dist\hoofy-reader-${{ needs.meta.outputs.version }}-windows-x86_64.zip" -InstallDir $Sandbox -NoPath -NoShortcut -NoRegistry
+          if (-not (Test-Path (Join-Path $Sandbox "hoofy-reader.exe"))) { throw "hoofy-reader.exe missing" }
+          if (-not (Test-Path (Join-Path $Sandbox "pdfium.dll"))) { throw "pdfium.dll missing" }
+          Remove-Item -Recurse -Force $Sandbox
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist/hoofy-reader-*-windows-x86_64.zip
+
+  publish:
+    needs: [meta, build-linux, build-macos, build-windows]
+    if: needs.meta.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt and latest.json update manifest
+        env:
+          TAG: ${{ needs.meta.outputs.tag }}
+          VERSION: ${{ needs.meta.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          cd release-assets
+          sha256sum hoofy-reader-* | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          python3 - <<'PY'
+          import json, os
+          tag = os.environ["TAG"]
+          ver = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          assets = []
+          with open("SHA256SUMS.txt") as f:
+              for line in f:
+                  parts = line.strip().split()
+                  if len(parts) < 2:
+                      continue
+                  sha, fname = parts[0], parts[1].lstrip("*")
+                  lo = fname.lower()
+                  if "linux-x86_64" in lo: tgt = "linux-x86_64"
+                  elif "linux-arm64" in lo or "linux-aarch64" in lo: tgt = "linux-arm64"
+                  elif "macos-arm64" in lo: tgt = "macos-arm64"
+                  elif "windows-x86_64" in lo: tgt = "windows-x86_64"
+                  else: continue
+                  assets.append({
+                      "target": tgt,
+                      "filename": fname,
+                      "url": f"{base}/{fname}",
+                      "sha256": sha,
+                  })
+          manifest = {
+              "version": ver,
+              "tag": tag,
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": f"Hoofy Reader {tag}",
+              "sha256sums_url": f"{base}/SHA256SUMS.txt",
+              "assets": assets,
+          }
+          with open("latest.json", "w") as out:
+              json.dump(manifest, out, indent=2)
+          print(open("latest.json").read())
+          PY
+
+      - name: Publish GitHub Release ${{ needs.meta.outputs.tag }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          cat > /tmp/release-notes.md <<EOF
+          ## Hoofy Reader ${TAG}
+
+          Lector nativo acelerado por GPU (**PDF · EPUB · MOBI · Manga**) escrito en **Blood**, sin Electron y con soporte nativo para **Linux, macOS y Windows**.
+
+          ### Instalación en un solo comando
+
+          **Linux y macOS (Apple Silicon):**
+          \`\`\`sh
+          curl -fsSL https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.sh | sh
+          \`\`\`
+
+          **Windows 10/11 (PowerShell):**
+          \`\`\`powershell
+          irm https://raw.githubusercontent.com/HendryAvila/hoofy-reader/master/install.ps1 | iex
+          \`\`\`
+
+          Todos los binarios incluyen PDFium (y \`wgpu-native\` en Linux) empaquetados y verificados con \`SHA256SUMS.txt\`.
+          EOF
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "${{ github.repository }}"
+            gh release edit "$TAG" --notes-file /tmp/release-notes.md --repo "${{ github.repository }}"
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Hoofy Reader ${TAG}" \
+              --notes-file /tmp/release-notes.md \
+              --repo "${{ github.repository }}"
+          fi

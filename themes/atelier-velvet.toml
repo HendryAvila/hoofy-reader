@@ -1,0 +1,21 @@
+# Hoofy Reader — Atelier Dusk Plum (twilight aubergine study)
+name = "Atelier Dusk Plum"
+mode = "dark"
+bg = "#1A1721"
+bg_elev = "#221E2B"
+bg_subtle = "#2B2536"
+bg_hover = "#352E44"
+sheet_bg = "#1E1A26"
+border = "#3A324A"
+border_strong = "#524768"
+text = "#EAE6F2"
+text_muted = "#A59BB8"
+text_faint = "#736987"
+accent = "#B28CE2"
+accent_fg = "#181320"
+hl_yellow = "#E5BC64"
+hl_blue = "#7AA6E8"
+hl_green = "#6CC096"
+hl_rose = "#E27CA2"
+radius_sm = 5
+radius_md = 10

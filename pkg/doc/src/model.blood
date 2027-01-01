@@ -48,12 +48,26 @@ pub enum ReflowBlockKind {
     Image,
 }
 
+/// Inline formatting range inside a reflowable block, in UTF-8 byte offsets over `ReflowBlock.text`.
+@derive(Eq, std.Json)
+pub struct InlineStyleSpan {
+    pub start_byte: u32
+    pub end_byte: u32
+    pub bold: bool = false
+    pub italic: bool = false
+    pub code: bool = false
+    pub sup: bool = false
+    pub href: str = ""
+}
+
 /// One reflowable text block with a stable `block_index` used by `Anchor.ReflowRange`.
 @derive(Eq, std.Json)
 pub struct ReflowBlock {
     pub block_index: u32
     pub kind: ReflowBlockKind
     pub text: str
+    pub spans: Vec<InlineStyleSpan> = []
+    pub anchor_id: str = ""
 }
 
 /// One spine chapter in an EPUB or MOBI book.
@@ -209,5 +223,14 @@ pub fn title_from_path(path: str) -> str {
         }
     }
     let stem = if found_dot && dot > 0u64 { name[0u64..dot].clone() } else { name }
-    stem.replace("_", " ").replace("-", " ")
+    let raw = stem.replace("_", " ").replace("-", " ")
+    // Collapse runs of separators/spaces into single spaces so "Ubunchu_01_-_Español" becomes
+    // "Ubunchu 01 Español" instead of keeping double/triple spaces.
+    let out = ""
+    for part in raw.split(" ") {
+        let p = part.trim()
+        if p.is_empty() { continue }
+        out = if out.is_empty() { p.clone() } else { "${out} ${p}" }
+    }
+    out
 }

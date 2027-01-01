@@ -89,3 +89,484 @@ test "storage migrations and full book/note/highlight lifecycle in memory" {
         assert get_pref("theme")? == .Some("omarchy")
     }
 }
+
+test "delete_book cascades related tables and incremental FTS stays consistent" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+
+        upsert_book(hoofy.core.Book {
+            id: "b-1"
+            file_path: "/books/trees.pdf"
+            title: "Estructuras de datos"
+            author: "Autora"
+            format: .Pdf
+            total_units: 90u32
+            added_at: 10i64
+            last_opened_at: 20i64
+        })?
+        upsert_book_meta(BookLibraryMeta { book_id: "b-1", status: .Reading, series_name: "Algo", series_index: 1u32 })?
+        create_shelf("sh-1", "Técnicos", 30i64)?
+        add_book_to_shelf("b-1", "sh-1")?
+
+        let anchor = hoofy.core.Anchor.PdfText {
+            page: 3u32
+            start_char: 0u32
+            end_char: 12u32
+            quads: []
+        }
+        save_highlight(hoofy.core.Highlight {
+            id: "hl-1"
+            book_id: "b-1"
+            anchor: anchor.clone()
+            location_label: "Pág. 4"
+            quote: "B-trees speed up lookups."
+            color: .Yellow
+            created_at: 31i64
+            updated_at: 31i64
+        })?
+        save_note(hoofy.core.Note {
+            id: "n-1"
+            book_id: "b-1"
+            highlight_id: .Some("hl-1")
+            anchor: anchor.clone()
+            location_label: "Pág. 4"
+            quote: .Some("B-trees speed up lookups.")
+            color: .Yellow
+            title: "Índices"
+            body_md: "B-trees reducen lecturas en disco."
+            tags: ["#sqlite"]
+            created_at: 32i64
+            updated_at: 32i64
+        })?
+        save_note(hoofy.core.Note {
+            id: "n-2"
+            book_id: "b-1"
+            highlight_id: .None
+            anchor: anchor.clone()
+            location_label: "Pág. 5"
+            quote: .None
+            color: .Blue
+            title: ""
+            body_md: "Segunda nota enlazada."
+            tags: ["#sqlite"]
+            created_at: 33i64
+            updated_at: 33i64
+        })?
+        save_bookmark(hoofy.core.Bookmark {
+            id: "bm-1"
+            book_id: "b-1"
+            anchor: anchor.clone()
+            location_label: "Pág. 4"
+            label: "Capítulo 1"
+            created_at: 34i64
+        })?
+        save_reading_state(hoofy.core.ReadingState {
+            book_id: "b-1"
+            anchor: anchor.clone()
+            progress_bp: 1200u16
+            zoom: 1.0
+            layout_mode: .Single
+            direction: .Ltr
+            theme_override: .None
+            updated_at: 35i64
+        })?
+        record_reading_session(ReadingSession {
+            id: "sess-1"
+            book_id: "b-1"
+            started_at: 30i64
+            ended_at: 60i64
+            duration_secs: 30i64
+            units_delta: 1i32
+            day_key: "2026-01-01"
+        })?
+        upsert_glossary_term(GlossaryTerm {
+            id: "g-1"
+            book_id: "b-1"
+            term: "B-tree"
+            category: "estructura"
+            summary: "Árbol balanceado."
+            created_at: 36i64
+        })?
+        upsert_review_card(hoofy.core.ReviewCard {
+            id: "rc-1"
+            book_id: "b-1"
+            note_id: .Some("n-1")
+            anchor: anchor.clone()
+            location_label: "Pág. 4"
+            front: "¿Qué aceleran los B-trees?"
+            back: "Las lecturas."
+        })?
+        link_notes(NoteLink {
+            source_note_id: "n-1"
+            target_note_id: "n-2"
+            target_book_id: "b-1"
+            label: "ver también"
+            created_at: 37i64
+        })?
+
+        // Record tombstones for both books: deleting b-1 must clean only its own tombstones.
+        record_tombstone("note", "n-tomb", "b-1", 38i64)?
+        record_tombstone("highlight", "h-tomb", "b-1", 39i64)?
+        record_tombstone("note", "n-keep", "b-2", 40i64)?
+
+        // Incremental sync indexes only this book's rows and is immediately searchable.
+        sync_book_search_index("b-1")?
+        assert search_global("B-trees", 10u32)?.len() >= 1u64
+        assert sql"SELECT COUNT(*) FROM search_fts WHERE book_id = 'b-1'".scalar<i64>()? >= 3i64
+
+        // Deleting one note cleans its links, review card, and FTS row without touching the book.
+        delete_note("n-1")?
+        assert sql"SELECT COUNT(*) FROM note_links".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM review_cards".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM notes WHERE id = 'n-1'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM search_fts WHERE kind = 'note' AND item_id = 'n-1'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM notes WHERE id = 'n-2'".scalar<i64>()? == 1i64
+        // Highlight row still indexes "B-trees".
+        assert search_global("B-trees", 10u32)?.len() >= 1u64
+
+        // Deleting the book cascades every related table, memberships, and search index rows.
+        delete_book("b-1")?
+        assert sql"SELECT COUNT(*) FROM books".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM notes".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM highlights".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM bookmarks".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM reading_state".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM reading_sessions".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM book_library_meta".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM book_shelves".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM glossary_terms".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM review_cards".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM note_links".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM search_fts WHERE book_id = 'b-1'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM sync_tombstones WHERE book_id = 'b-1'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM sync_tombstones WHERE book_id = 'b-2'".scalar<i64>()? == 1i64
+        // Shelf itself survives with no memberships.
+        assert sql"SELECT COUNT(*) FROM shelves".scalar<i64>()? == 1i64
+        assert search_global("B-trees", 10u32)?.len() == 0u64
+    }
+}
+
+test "sync tombstones migrate idempotently and track note/highlight deletions" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+        migrate_tombstones()?
+
+        record_tombstone("note", "n-1", "b-1", 100i64)?
+        record_tombstone("note", "n-2", "b-1", 200i64)?
+        record_tombstone("highlight", "h-1", "b-1", 150i64)?
+        record_tombstone("note", "n-other", "b-2", 300i64)?
+        // Upsert updates the timestamp for an existing (kind, id) pair.
+        record_tombstone("note", "n-1", "b-1", 250i64)?
+
+        let notes_b1 = list_book_tombstones("b-1", "note")?
+        assert notes_b1.len() == 2u64
+        let saw_n1 = false
+        let saw_n2 = false
+        for (tid, ts) in notes_b1 {
+            if tid == "n-1" {
+                assert ts == 250i64
+                saw_n1 = true
+            }
+            if tid == "n-2" {
+                assert ts == 200i64
+                saw_n2 = true
+            }
+        }
+        assert saw_n1 && saw_n2
+
+        let hls_b1 = list_book_tombstones("b-1", "highlight")?
+        assert hls_b1.len() == 1u64
+
+        clear_tombstone("note", "n-1")?
+        clear_tombstone("note", "does-not-exist")?
+        let after_clear = list_book_tombstones("b-1", "note")?
+        assert after_clear.len() == 1u64
+        for (tid, ts) in after_clear {
+            assert tid == "n-2"
+            assert ts == 200i64
+        }
+        assert list_book_tombstones("b-1", "highlight")?.len() == 1u64
+        assert list_book_tombstones("b-2", "note")?.len() == 1u64
+
+        let anchor = hoofy.core.Anchor.BookmarkSpot { page: 1u32, spine_index: .None, progress_bp: 100u16 }
+        save_note(hoofy.core.Note {
+            id: "n-del"
+            book_id: "b-1"
+            highlight_id: .None
+            anchor: anchor.clone()
+            location_label: "Pág. 2"
+            quote: .None
+            color: .Yellow
+            title: "Borrable"
+            body_md: "Se elimina con tombstone."
+            tags: []
+            created_at: 350i64
+            updated_at: 350i64
+        })?
+        save_highlight(hoofy.core.Highlight {
+            id: "h-del"
+            book_id: "b-1"
+            anchor: anchor.clone()
+            location_label: "Pág. 2"
+            quote: "Cita borrable."
+            color: .Blue
+            created_at: 355i64
+            updated_at: 355i64
+        })?
+
+        delete_note_with_tombstone("n-del", "b-1", 400i64)?
+        delete_highlight_with_tombstone("h-del", "b-1", 410i64)?
+
+        assert sql"SELECT COUNT(*) FROM notes WHERE id = 'n-del'".scalar<i64>()? == 0i64
+        assert sql"SELECT COUNT(*) FROM highlights WHERE id = 'h-del'".scalar<i64>()? == 0i64
+        let notes_after = list_book_tombstones("b-1", "note")?
+        assert notes_after.len() == 2u64
+        for (tid, ts) in notes_after {
+            if tid == "n-del" {
+                assert ts == 400i64
+            }
+        }
+        let hls_after = list_book_tombstones("b-1", "highlight")?
+        assert hls_after.len() == 2u64
+        for (tid, ts) in hls_after {
+            if tid == "h-del" {
+                assert ts == 410i64
+            }
+        }
+    }
+}
+
+test "BookSortOrder helpers and all five sorted library queries" {
+    assert BookSortOrder.Recent.as_str() == "recent"
+    assert BookSortOrder.TitleAsc.as_str() == "title_asc"
+    assert BookSortOrder.AuthorAsc.as_str() == "author_asc"
+    assert BookSortOrder.AddedDesc.as_str() == "added_desc"
+    assert BookSortOrder.ProgressDesc.as_str() == "progress_desc"
+
+    assert BookSortOrder.Recent.label() == "Recientes"
+    assert BookSortOrder.TitleAsc.label() == "Título"
+    assert BookSortOrder.AuthorAsc.label() == "Autor"
+    assert BookSortOrder.AddedDesc.label() == "Añadidos"
+    assert BookSortOrder.ProgressDesc.label() == "Progreso"
+
+    assert BookSortOrder.from_str("title_asc") == .TitleAsc
+    assert BookSortOrder.from_str("Title") == .TitleAsc
+    assert BookSortOrder.from_str("título") == .TitleAsc
+    assert BookSortOrder.from_str("author") == .AuthorAsc
+    assert BookSortOrder.from_str("añadidos") == .AddedDesc
+    assert BookSortOrder.from_str("progress") == .ProgressDesc
+    assert BookSortOrder.from_str("unknown") == .Recent
+
+    assert BookSortOrder.Recent.next() == .TitleAsc
+    assert BookSortOrder.TitleAsc.next() == .AuthorAsc
+    assert BookSortOrder.AuthorAsc.next() == .AddedDesc
+    assert BookSortOrder.AddedDesc.next() == .ProgressDesc
+    assert BookSortOrder.ProgressDesc.next() == .Recent
+
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+
+        upsert_book(hoofy.core.Book {
+            id: "b-1"
+            file_path: "/books/zebra.pdf"
+            title: "Zebra"
+            author: "alice"
+            format: .Pdf
+            total_units: 100u32
+            added_at: 100i64
+            last_opened_at: 500i64
+        })?
+        upsert_book(hoofy.core.Book {
+            id: "b-2"
+            file_path: "/books/apple.pdf"
+            title: "apple"
+            author: "Zoe"
+            format: .Pdf
+            total_units: 100u32
+            added_at: 300i64
+            last_opened_at: 100i64
+        })?
+        upsert_book(hoofy.core.Book {
+            id: "b-3"
+            file_path: "/books/mango.epub"
+            title: "Mango"
+            author: "bob"
+            format: .Epub
+            total_units: 50u32
+            added_at: 200i64
+            last_opened_at: 900i64
+        })?
+
+        save_reading_state(hoofy.core.ReadingState {
+            book_id: "b-1"
+            anchor: .BookmarkSpot { page: 1u32, spine_index: .None, progress_bp: 2500u16 }
+            progress_bp: 2500u16
+            zoom: 1.0
+            layout_mode: .Single
+            direction: .Ltr
+            theme_override: .None
+            updated_at: 1000i64
+        })?
+        save_reading_state(hoofy.core.ReadingState {
+            book_id: "b-2"
+            anchor: .BookmarkSpot { page: 2u32, spine_index: .None, progress_bp: 7500u16 }
+            progress_bp: 7500u16
+            zoom: 1.0
+            layout_mode: .Single
+            direction: .Ltr
+            theme_override: .None
+            updated_at: 1001i64
+        })?
+        // Independent state row to check clamping at 10000 bp.
+        save_reading_state(hoofy.core.ReadingState {
+            book_id: "b-over"
+            anchor: .BookmarkSpot { page: 0u32, spine_index: .None, progress_bp: 15000u16 }
+            progress_bp: 15000u16
+            zoom: 1.0
+            layout_mode: .Single
+            direction: .Ltr
+            theme_override: .None
+            updated_at: 1002i64
+        })?
+
+        let recent = list_books_sorted(.Recent)?
+        assert recent.len() == 3u64
+        assert recent[0].id == "b-3"
+        assert recent[1].id == "b-1"
+        assert recent[2].id == "b-2"
+
+        let by_title = list_books_sorted(.TitleAsc)?
+        assert by_title[0].id == "b-2"
+        assert by_title[1].id == "b-3"
+        assert by_title[2].id == "b-1"
+
+        let by_author = list_books_sorted(.AuthorAsc)?
+        assert by_author[0].id == "b-1"
+        assert by_author[1].id == "b-3"
+        assert by_author[2].id == "b-2"
+
+        let by_added = list_books_sorted(.AddedDesc)?
+        assert by_added[0].id == "b-2"
+        assert by_added[1].id == "b-3"
+        assert by_added[2].id == "b-1"
+
+        let by_progress = list_books_sorted(.ProgressDesc)?
+        assert by_progress[0].id == "b-2"
+        assert by_progress[1].id == "b-1"
+        assert by_progress[2].id == "b-3"
+
+        let progress = list_all_progress_bp()?
+        assert progress.lookup("b-1") == .Some(2500u16)
+        assert progress.lookup("b-2") == .Some(7500u16)
+        assert progress.lookup("b-3").is_none()
+        assert progress.lookup("b-over") == .Some(10000u16)
+    }
+}
+
+test "relocate_book_path preserves notes, highlights, bookmarks, shelves, and reading state" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        migrate()?
+
+        upsert_book(hoofy.core.Book {
+            id: "b-reloc"
+            file_path: "/old/books/libro.pdf"
+            title: "Libro reubicado"
+            author: "Autora"
+            format: .Pdf
+            total_units: 120u32
+            added_at: 10i64
+            last_opened_at: 20i64
+        })?
+        create_shelf("sh-1", "Técnicos", 30i64)?
+        add_book_to_shelf("b-reloc", "sh-1")?
+        upsert_book_meta(BookLibraryMeta {
+            book_id: "b-reloc"
+            status: .Reading
+            series_name: "Serie"
+            series_index: 2u32
+        })?
+
+        let anchor = hoofy.core.Anchor.PdfText {
+            page: 4u32
+            start_char: 0u32
+            end_char: 24u32
+            quads: []
+        }
+        save_highlight(hoofy.core.Highlight {
+            id: "hl-reloc"
+            book_id: "b-reloc"
+            anchor: anchor.clone()
+            location_label: "Pág. 5"
+            quote: "Cita que debe sobrevivir."
+            color: .Green
+            created_at: 40i64
+            updated_at: 40i64
+        })?
+        save_note(hoofy.core.Note {
+            id: "n-reloc"
+            book_id: "b-reloc"
+            highlight_id: .Some("hl-reloc")
+            anchor: anchor.clone()
+            location_label: "Pág. 5"
+            quote: .Some("Cita que debe sobrevivir.")
+            color: .Green
+            title: "Nota persistente"
+            body_md: "Sigue vinculada por book_id."
+            tags: ["#relocate"]
+            created_at: 45i64
+            updated_at: 45i64
+        })?
+        save_bookmark(hoofy.core.Bookmark {
+            id: "bm-reloc"
+            book_id: "b-reloc"
+            anchor: anchor.clone()
+            location_label: "Pág. 5"
+            label: "Capítulo 2"
+            created_at: 50i64
+        })?
+        save_reading_state(hoofy.core.ReadingState {
+            book_id: "b-reloc"
+            anchor: .BookmarkSpot { page: 4u32, spine_index: .None, progress_bp: 3300u16 }
+            progress_bp: 3300u16
+            zoom: 1.2
+            layout_mode: .Single
+            direction: .Ltr
+            theme_override: .Some("atelier-paper")
+            updated_at: 60i64
+        })?
+
+        relocate_book_path("b-reloc", "/new/home/libro.pdf")?
+
+        let moved = get_book("b-reloc")?
+        assert moved.is_some()
+        if moved is .Some(book) {
+            assert book.file_path == "/new/home/libro.pdf"
+            assert book.title == "Libro reubicado"
+            assert book.author == "Autora"
+            assert book.total_units == 120u32
+        }
+        assert list_highlights("b-reloc")?.len() == 1u64
+        let notes = list_notes("b-reloc")?
+        assert notes.len() == 1u64
+        assert notes[0].title == "Nota persistente"
+        assert list_bookmarks("b-reloc")?.len() == 1u64
+        let memberships = list_all_book_shelves()?
+        let shelves = memberships.get_cloned("b-reloc")
+        assert shelves.is_some()
+        if shelves is .Some(ids) {
+            assert ids.len() == 1u64
+            assert ids[0] == "sh-1"
+        }
+        let st = load_reading_state("b-reloc")?
+        assert st.is_some()
+        if st is .Some(rs) {
+            assert rs.progress_bp == 3300u16
+            assert rs.theme_override == .Some("atelier-paper")
+        }
+        assert get_book_meta("b-reloc")?.series_name == "Serie"
+
+        // Relocating an unknown book is a safe no-op.
+        relocate_book_path("does-not-exist", "/tmp/none.pdf")?
+        assert get_book("does-not-exist")?.is_none()
+    }
+}

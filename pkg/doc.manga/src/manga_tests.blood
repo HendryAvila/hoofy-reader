@@ -38,3 +38,176 @@ test "cbz manga archive sorts pages naturally and decodes RGBA pixels" {
     // Green channel dominates page 2
     assert rendered.rgba[1u64] > 150u8
 }
+
+test "folder manga loads nested chapter subfolders recursively and builds chapter TOC" {
+    provide { std.sys.MemFs } {
+        let root = "/manga/nested"
+        std.sys.Fs.make_dir_all("${root}/ch01")?
+        std.sys.Fs.make_dir_all("${root}/ch02")?
+        std.sys.Fs.make_dir_all("${root}/.hidden")?
+        std.sys.Fs.make_dir_all("${root}/__MACOSX")?
+        std.sys.write_text("${root}/ch01/001.png", "x")?
+        std.sys.write_text("${root}/ch01/002.png", "x")?
+        std.sys.write_text("${root}/ch01/010.png", "x")?
+        std.sys.write_text("${root}/ch02/001.png", "x")?
+        std.sys.write_text("${root}/.hidden/001.png", "x")?
+        std.sys.write_text("${root}/__MACOSX/001.png", "x")?
+
+        let doc = MangaDoc.open_path(root)?
+        assert doc.page_count() == 4u32
+        assert doc.page_name(0u32) == .Some("ch01/001.png")
+        assert doc.page_name(1u32) == .Some("ch01/002.png")
+        assert doc.page_name(2u32) == .Some("ch01/010.png")
+        assert doc.page_name(3u32) == .Some("ch02/001.png")
+
+        let meta = doc.meta()
+        assert meta.total_units == 4u32
+        assert meta.toc.len() == 2u64
+        assert meta.toc[0u64].title == "ch01"
+        assert meta.toc[0u64].page_index == 0u32
+        assert meta.toc[1u64].title == "ch02"
+        assert meta.toc[1u64].page_index == 3u32
+    }
+}
+
+test "folder manga recursion stops after three nested subfolder levels" {
+    provide { std.sys.MemFs } {
+        let root = "/manga/deep"
+        std.sys.Fs.make_dir_all("${root}/a/b/c/d")?
+        std.sys.write_text("${root}/a/b/c/001.png", "x")?
+        std.sys.write_text("${root}/a/b/c/d/002.png", "x")?
+
+        let doc = MangaDoc.open_path(root)?
+        assert doc.page_count() == 1u32
+        assert doc.page_name(0u32) == .Some("a/b/c/001.png")
+    }
+}
+
+test "flat folder manga keeps 20-page milestone TOC" {
+    provide { std.sys.MemFs } {
+        let root = "/manga/flat"
+        std.sys.Fs.make_dir_all(root)?
+        let i: u32 = 1u32
+        while i <= 25u32 {
+            std.sys.write_text("${root}/p${i}.png", "x")?
+            i += 1u32
+        }
+
+        let doc = MangaDoc.open_path(root)?
+        assert doc.page_count() == 25u32
+        let meta = doc.meta()
+        assert meta.toc.len() == 2u64
+        assert meta.toc[0u64].page_index == 0u32
+        assert meta.toc[0u64].title == "Página 1"
+        assert meta.toc[1u64].page_index == 20u32
+        assert meta.toc[1u64].title == "Página 21"
+    }
+}
+
+test "folder manga detects ComicInfo.xml at root and one level deep" {
+    provide { std.sys.MemFs } {
+        let root = "/manga/with_info"
+        std.sys.Fs.make_dir_all("${root}/ch01")?
+        std.sys.write_text("${root}/ch01/001.png", "x")?
+        std.sys.write_text(
+            "${root}/ComicInfo.xml",
+            r##"<ComicInfo><Title>Berserk Deluxe</Title><Series>Berserk</Series><Number>3</Number><Writer>Kentaro Miura</Writer><Summary>Guts &amp; Griffith</Summary><Manga>YesAndRightToLeft</Manga></ComicInfo>"##
+        )?
+
+        let doc = MangaDoc.open_path(root)?
+        assert doc.title == "Berserk Deluxe"
+        assert doc.author == "Kentaro Miura"
+        assert doc.series == "Berserk"
+        assert doc.series_index == 3u32
+        assert doc.is_rtl
+        assert doc.summary == "Guts & Griffith"
+        assert doc.comic_info is .Some(_)
+        let meta = doc.meta()
+        assert meta.title == "Berserk Deluxe"
+        assert meta.author == "Kentaro Miura"
+
+        let nested = "/manga/with_info_nested"
+        std.sys.Fs.make_dir_all("${nested}/vol1")?
+        std.sys.write_text("${nested}/vol1/001.png", "x")?
+        std.sys.write_text(
+            "${nested}/vol1/comicinfo.xml",
+            r##"<ComicInfo><Title>Nested Title</Title><Penciller>Nested Artist</Penciller><Manga>Yes</Manga></ComicInfo>"##
+        )?
+        let doc2 = MangaDoc.open_path(nested)?
+        assert doc2.title == "Nested Title"
+        assert doc2.author == "Nested Artist"
+        assert doc2.is_rtl
+        assert doc2.comic_info is .Some(_)
+    }
+}
+
+test "cbz manga archive parses embedded ComicInfo.xml metadata" {
+    let p1 = make_solid_png(8u32, 8u32, 100u8, 50u8, 20u8)?
+    let z = zip.Archive.new()
+    z.put("ch01/001.png", p1.view_of(), .Stored)?
+    z.put("ch02/001.png", p1.view_of(), .Stored)?
+    let xml = r##"<ComicInfo><Title>Embedded Title</Title><Series>Embedded Series</Series><Number>9</Number><Writer>Embedded Writer</Writer><Summary>Line one &amp; two</Summary><Manga>YesAndRightToLeft</Manga></ComicInfo>"##
+    z.put("vol1/comicinfo.xml", std.bytes.of_str(xml).view_of(), .Deflated)?
+    let wire = zip.Archive.to_bytes(z)
+
+    let doc = MangaDoc.open_bytes("Fallback", wire.view_of())?
+    assert doc.page_count() == 2u32
+    assert doc.title == "Embedded Title"
+    assert doc.author == "Embedded Writer"
+    assert doc.series == "Embedded Series"
+    assert doc.series_index == 9u32
+    assert doc.is_rtl
+    assert doc.summary == "Line one & two"
+    assert doc.comic_info is .Some(_)
+
+    let meta = doc.meta()
+    assert meta.title == "Embedded Title"
+    assert meta.author == "Embedded Writer"
+    assert meta.toc.len() == 2u64
+    assert meta.toc[0u64].title == "ch01"
+    assert meta.toc[1u64].title == "ch02"
+}
+
+test "7z -slt and unrar lb listing validators reject Zip-Slip paths" {
+    let safe_7z = "Listing archive: vol.cbz\n--\nPath = ch01/001.png\nSize = 100\nPath = ch02/002.png\n"
+    assert validate_7z_slt_listing(safe_7z)
+    assert parse_7z_slt_paths(safe_7z).len() == 2u64
+    assert !validate_7z_slt_listing("Path = ch01/001.png\nPath = ../../etc/passwd\n")
+    assert !validate_7z_slt_listing("Path = /tmp/evil.png\n")
+    assert !validate_7z_slt_listing("Listing archive: broken\n")
+
+    let safe_lb = "ch01/001.png\nch02/002.png\n"
+    assert validate_unrar_lb_listing(safe_lb)
+    assert parse_unrar_lb_paths(safe_lb).len() == 2u64
+    assert !validate_unrar_lb_listing("ch01/001.png\n..\\..\\evil.png\n")
+    assert !validate_unrar_lb_listing("/etc/passwd\n")
+}
+
+test "prune_manga_ext_cache removes oldest extracted folders beyond max_entries under MemFs" {
+    provide { std.sys.MemFs } {
+        let cache = "/cache/hoofy"
+        let base = "${cache}/manga_ext"
+        std.sys.Fs.make_dir_all("${base}/h1")?
+        std.sys.Fs.make_dir_all("${base}/h2")?
+        std.sys.Fs.make_dir_all("${base}/h3")?
+        std.sys.Fs.make_dir_all("${base}/h4")?
+        std.sys.write_text("${base}/h1/001.png", "x")?
+        std.sys.write_text("${base}/h2/001.png", "x")?
+        std.sys.write_text("${base}/h3/001.png", "x")?
+        std.sys.write_text("${base}/h4/001.png", "x")?
+
+        assert prune_manga_ext_cache(cache, 12u64) == 0u64
+        let removed = prune_manga_ext_cache(cache, 2u64)
+        assert removed == 2u64
+        let remaining = std.sys.Fs.list(base)?
+        assert remaining.len() == 2u64
+        assert std.sys.Fs.exists("${base}/h4")?
+        assert !std.sys.Fs.exists("${base}/h1")?
+
+        assert prune_manga_ext_cache("/missing/cache", 2u64) == 0u64
+        let removed_all = prune_manga_ext_cache(cache, 0u64)
+        assert removed_all == 2u64
+        let after = std.sys.Fs.list(base)?
+        assert after.len() == 0u64
+    }
+}

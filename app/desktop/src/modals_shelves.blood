@@ -1,0 +1,493 @@
+/// Shelf management modals: per-book shelves, add books, shelf manager and book metadata editor.
+namespace hoofy.desktop
+/// F5: Per-book shelf picker — group one book into any number of named shelves.
+pub fn draw_book_shelves_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.52)), overlay: true, blocks_input: true })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.32
+    })
+    let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(18.0, FACE_DISPLAY) })
+    let sub_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.5, FACE_SERIF_ITALIC) })
+    let hint_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui_face_mono(s)) })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui_face_regular(s))
+    })
+    let row_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        hover_bg: .Some(rgb(t.bg_hover, 0.65))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.xy(12.0, 9.0)
+    })
+    let row_on_st = v.style(ui.Style {
+        bg: .Some(rgb(t.accent, 0.12))
+        hover_bg: .Some(rgb(t.accent, 0.18))
+        border: .Some(rgb(t.accent, 0.75))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.xy(12.0, 9.0)
+    })
+    let name_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.0, ui_face_medium(s)) })
+    let name_on_st = v.style(ui.Style { color: .Some(rgb(t.accent, 1.0)), font: ui.Font.sized(13.0, ui_face_semibold(s)) })
+    let cnt_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui_face_mono(s)) })
+    let notice_st = v.style(ui.Style { color: .Some(rgb(t.accent, 1.0)), font: ui.Font.sized(11.5, ui_face_regular(s)) })
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let accent = make_accent_btn_style_s(mut v, s, t.clone())
+
+    let pick_book_id = s.shelf_picker_book_id.clone()
+    let book_title = "este libro"
+    for b in s.books {
+        if b.id == pick_book_id { book_title = b.title.clone() }
+    }
+    let list_h = std.num.clamp<f32>(s.shelves.len().to_f32() * 46.0 + 16.0, 72.0, 280.0)
+
+    v.col("bs_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("bs_box", ui.Box { w: .Fixed { pt: 580.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+            v.row("bs_head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("bs_titles", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("bs_t", "Estanterías", h_st)
+                    v.text("bs_book", truncate_label("«${book_title}»", 56u64), sub_st)
+                }
+                v.button_styled("bs_close", "✕", ghost, .CloseModal)
+            }
+            v.text("bs_help", "Marca las estanterías donde quieres agrupar este libro. Puedes elegir varias.", sub_st)
+            v.scroll("bs_list", ui.Box { w: .Fill, h: .Fixed { pt: list_h } }) { mut v =>
+                v.col("bs_items", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+                    if s.shelves.is_empty() {
+                        v.text("bs_empty", "Aún no hay estanterías. Crea la primera aquí abajo, por ejemplo «Inteligencia artificial».", sub_st)
+                    } else {
+                        for i in 0..s.shelves.len() {
+                            let sh = s.shelves[i]
+                            let sid = sh.id.clone()
+                            let assigned = book_in_shelf(s, pick_book_id, sid)
+                            let cnt = shelf_book_count(s, sid)
+                            let cnt_lbl = if cnt == 1u64 { "1 libro" } else { "${cnt} libros" }
+                            let st = if assigned { row_on_st } else { row_st }
+                            let lbl = if assigned { "✓ ${sh.name}" } else { sh.name.clone() }
+                            let txt_st = if assigned { name_on_st } else { name_st }
+                            v.row_at("bs_sh", i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0, style: st }) { mut v =>
+                                v.on_click(.ToggleBookShelf { book_id: pick_book_id.clone(), shelf_id: sid.clone() })
+                                v.text_box("bs_n", truncate_label(lbl, 46u64), .Fill, .Hug, txt_st)
+                                v.text("bs_c", cnt_lbl, cnt_st)
+                            }
+                        }
+                    }
+                }
+            }
+            draw_h_rule("bs_rule", t.clone(), mut v)
+            v.row("bs_create", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.field(
+                    "bs_new_in",
+                    "Nueva estantería...",
+                    s.new_shelf_input,
+                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+                ) { move val => AppMsg.SetNewShelfInput { value: move val } }
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .CreateShelfSubmit)
+                v.button_styled("bs_create_btn", "+ Crear y asignar", accent, .CreateShelfSubmit)
+            }
+            if !s.shelf_notice.trim().is_empty() {
+                v.text("bs_notice", s.shelf_notice, notice_st)
+            }
+            v.row("bs_foot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("bs_hint", "Los cambios se guardan automáticamente.", hint_st)
+                v.button_styled("bs_done", "Listo", plain, .CloseModal)
+            }
+        }
+    }
+}
+
+/// F5: Add loose books or books from other shelves into the shelf being viewed.
+pub fn draw_shelf_add_books_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.52)), overlay: true, blocks_input: true })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.32
+    })
+    let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(18.0, FACE_DISPLAY) })
+    let sub_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.5, FACE_SERIF_ITALIC) })
+    let hint_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui_face_mono(s)) })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui_face_regular(s))
+    })
+    let item_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let mini_frame_st = v.style(ui.Style {
+        radius: 4.0
+        border_w: 1.0
+        bg: .Some(rgb(t.bg_subtle, 1.0))
+        border: .Some(rgb(t.border_strong, 0.7))
+        clip_children: true
+    })
+    let mini_ph_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(7.0, ui_face_mono(s)) })
+    let title_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.0, FACE_SERIF_BOLD) })
+    let meta_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(11.5, ui_face_regular(s)) })
+    let notice_st = v.style(ui.Style { color: .Some(rgb(t.accent, 1.0)), font: ui.Font.sized(11.5, ui_face_regular(s)) })
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let accent = make_accent_btn_style_s(mut v, s, t.clone())
+
+    let target_id = s.shelf_add_shelf_id.clone()
+    let target_name = match shelf_name_for_id(s, target_id.clone()) {
+        .Some(n) => n
+        .None => "Estantería"
+    }
+    let q = hoofy.core.to_ascii_lower(s.shelf_add_query.trim())
+    let candidates: Vec<hoofy.core.Book> = []
+    for pass_n in 0..2u64 {
+        for b in s.books {
+            if book_in_shelf(s, b.id, target_id) { continue }
+            let cur_names = book_shelf_names(s, b.id)
+            let grouped = !cur_names.is_empty()
+            if pass_n == 0u64 && grouped { continue }
+            if pass_n == 1u64 && !grouped { continue }
+            if !q.is_empty() {
+                let hay = hoofy.core.to_ascii_lower("${b.title} ${b.author}")
+                if !hay.contains(q) { continue }
+            }
+            candidates.push(b.clone())
+        }
+    }
+    let cand_cnt_lbl = if candidates.len() == 1u64 { "1 libro disponible" } else { "${candidates.len()} libros disponibles" }
+
+    v.col("sa_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("sa_box", ui.Box { w: .Fixed { pt: 660.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+            v.row("sa_head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("sa_titles", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("sa_t", "Añadir libros a «${truncate_label(target_name.clone(), 34u64)}»", h_st)
+                    v.text("sa_sub", "${cand_cnt_lbl} · elige libros sueltos o de otras estanterías", sub_st)
+                }
+                v.button_styled("sa_close", "✕", ghost, .CloseModal)
+            }
+            v.field(
+                "sa_search",
+                "Buscar libro o autor...",
+                s.shelf_add_query,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+            ) { move val => AppMsg.SetShelfAddQuery { value: move val } }
+            v.scroll("sa_list", ui.Box { w: .Fill, h: .Fixed { pt: 340.0 } }) { mut v =>
+                v.col("sa_items", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+                    if candidates.is_empty() {
+                        if s.books.is_empty() {
+                            v.text("sa_empty_lib", "Tu biblioteca aún no tiene libros. Abre un PDF, EPUB, MOBI o Manga para empezar.", sub_st)
+                        } else if !q.is_empty() {
+                            v.text("sa_empty_q", "Ningún libro coincide con la búsqueda.", sub_st)
+                        } else {
+                            v.text("sa_empty_all", "Todos tus libros ya están en esta estantería.", sub_st)
+                        }
+                    } else {
+                        for i in 0..candidates.len() {
+                            let b = candidates[i]
+                            let cur_names = book_shelf_names(s, b.id)
+                            let cur_lbl = if cur_names.is_empty() {
+                                "Sin estantería"
+                            } else {
+                                "En: ${truncate_label(cur_names.clone(), 32u64)}"
+                            }
+                            let add_bid = b.id.clone()
+                            let add_sid = target_id.clone()
+                            v.row_at("sa_row", i, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0, style: item_st }) { mut v =>
+                                v.col("sa_cov", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center, style: mini_frame_st }) { mut v =>
+                                    draw_mini_cover_content(s, b.id, b.format, 34.0, 48.0, mini_ph_st, mut v)
+                                }
+                                v.col("sa_info", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                                    v.text("sa_bt", truncate_label(b.title, 54u64), title_st)
+                                    v.text("sa_bm", "${truncate_label(b.author, 26u64)} · ${cur_lbl}", meta_st)
+                                }
+                                v.button_styled("sa_add", "+ Añadir", accent, .AddBookToShelf { book_id: add_bid, shelf_id: add_sid })
+                            }
+                        }
+                    }
+                }
+            }
+            if !s.shelf_notice.trim().is_empty() {
+                v.text("sa_notice", s.shelf_notice, notice_st)
+            }
+            draw_h_rule("sa_rule", t.clone(), mut v)
+            v.row("sa_foot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("sa_hint", "Añadir un libro no lo quita de sus otras estanterías.", hint_st)
+                v.button_styled("sa_done", "Listo", ghost, .CloseModal)
+            }
+        }
+    }
+}
+
+/// F5: Shelf manager — create, rename, and delete library shelves.
+pub fn draw_shelf_manager_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.52)), overlay: true, blocks_input: true })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.32
+    })
+    let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(18.0, FACE_DISPLAY) })
+    let sub_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.5, FACE_SERIF_ITALIC) })
+    let hint_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui_face_mono(s)) })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui_face_regular(s))
+    })
+    let row_st = v.style(ui.Style {
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border, 1.0))
+        border_w: 1.0
+        radius: t.radius_sm
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let warn_st = v.style(ui.Style { color: .Some(rgb(t.hl_rose, 1.0)), font: ui.Font.sized(12.0, ui_face_medium(s)) })
+    let name_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.0, ui_face_medium(s)) })
+    let cnt_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui_face_mono(s)) })
+    let notice_st = v.style(ui.Style { color: .Some(rgb(t.accent, 1.0)), font: ui.Font.sized(11.5, ui_face_regular(s)) })
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let accent = make_accent_btn_style_s(mut v, s, t.clone())
+
+    let list_h = std.num.clamp<f32>(s.shelves.len().to_f32() * 64.0 + 16.0, 66.0, 300.0)
+
+    v.col("sm_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("sm_box", ui.Box { w: .Fixed { pt: 640.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+            v.row("sm_head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("sm_titles", ui.Box { w: .Hug, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("sm_t", "Gestionar estanterías", h_st)
+                    v.text("sm_sub", "${s.shelves.len()} estanterías · agrupa tus libros por temas, autores o series", hint_st)
+                }
+                v.button_styled("sm_close", "✕", ghost, .CloseModal)
+            }
+            v.text("sm_help", "Crea, renombra, reordena, colorea o elimina estanterías. Eliminar una estantería no borra los libros: solo los saca de ese grupo, y puedes deshacerlo.", sub_st)
+            v.scroll("sm_list", ui.Box { w: .Fill, h: .Fixed { pt: list_h } }) { mut v =>
+                v.col("sm_items", ui.Box { w: .Fill, h: .Hug, gap: 6.0, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+                    if s.shelves.is_empty() {
+                        v.text("sm_empty", "Aún no hay estanterías. Crea una aquí abajo, por ejemplo «Inteligencia artificial».", sub_st)
+                    } else {
+                        for i in 0..s.shelves.len() {
+                            let sh = s.shelves[i]
+                            let sid = sh.id.clone()
+                            let cnt = shelf_book_count(s, sid)
+                            let cnt_lbl = if cnt == 1u64 { "1 libro" } else { "${cnt} libros" }
+                            let is_ren = s.renaming_shelf_id == .Some(sid.clone())
+                            let is_del = s.deleting_shelf_id == .Some(sid.clone())
+                            if is_del {
+                                v.row_at("sm_sh", i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0, style: row_st }) { mut v =>
+                                    v.text_box("sm_del_q", truncate_label("¿Eliminar «${sh.name}»?", 34u64), .Fill, .Hug, warn_st)
+                                    v.button_styled("sm_del_yes", "Eliminar", accent, .ConfirmDeleteShelf { id: sid.clone() })
+                                    v.button_styled("sm_del_no", "Cancelar", ghost, .CancelShelfEdit)
+                                }
+                            } else if is_ren {
+                                v.row_at("sm_sh", i, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0, style: row_st }) { mut v =>
+                                    v.field(
+                                        "sm_ren_in",
+                                        "Nuevo nombre...",
+                                        s.rename_shelf_input,
+                                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 32.0 }, style: field_st },
+                                    ) { move val => AppMsg.SetRenameShelfInput { value: move val } }
+                                    v.on_key(ui.KeyIn.Enter, ui.Mods {}, .RenameShelfSubmit)
+                                    v.button_styled("sm_save", "Guardar", accent, .RenameShelfSubmit)
+                                    v.button_styled("sm_cancel", "Cancelar", ghost, .CancelShelfEdit)
+                                }
+                            } else {
+                                v.row_at("sm_sh", i, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0, style: row_st }) { mut v =>
+                                    let sh_rgb = match hoofy.theme.parse_hex_rgb(sh.color) {
+                                        .Some(c) => c
+                                        .None => t.accent
+                                    }
+                                    let swatch = v.style(ui.Style {
+                                        pad: ui.Insets.xy(7.0, 4.0)
+                                        radius: 4.0
+                                        border_w: 1.0
+                                        bg: .Some(rgb(t.bg_subtle, 1.0))
+                                        hover_bg: .Some(rgb(t.bg_hover, 0.9))
+                                        border: .Some(rgb(t.border, 1.0))
+                                        hover_border: .Some(rgb(t.accent, 0.8))
+                                        color: .Some(rgb(sh_rgb, 1.0))
+                                        font: ui.Font.sized(12.0, ui_face_mono(s))
+                                    })
+                                    v.col("sm_info", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+                                        v.text("sm_n", "${shelf_glyph(sh)} ${truncate_label(sh.name.clone(), 44u64)}", name_st)
+                                        v.text("sm_c", cnt_lbl, cnt_st)
+                                    }
+                                    v.row("sm_acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { mut v =>
+                                        v.button_styled("sm_up", "↑", plain, .MoveShelf { id: sid.clone(), delta: -1i32 })
+                                        v.button_styled("sm_down", "↓", plain, .MoveShelf { id: sid.clone(), delta: 1i32 })
+                                        v.button_styled("sm_col", "●", swatch, .CycleShelfColor { id: sid.clone() })
+                                        v.button_styled("sm_ren", "Renombrar", plain, .StartRenameShelf { id: sid.clone() })
+                                        v.button_styled("sm_del", "Eliminar", ghost, .RequestDeleteShelf { id: sid.clone() })
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            draw_h_rule("sm_rule", t.clone(), mut v)
+            v.row("sm_create", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.field(
+                    "sm_new_in",
+                    "Nueva estantería...",
+                    s.new_shelf_input,
+                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+                ) { move val => AppMsg.SetNewShelfInput { value: move val } }
+                v.on_key(ui.KeyIn.Enter, ui.Mods {}, .CreateShelfSubmit)
+                v.button_styled("sm_create_btn", "+ Crear estantería", accent, .CreateShelfSubmit)
+            }
+            if s.shelf_undo.clone() is .Some(del) {
+                v.row("sm_undo_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.text_box("sm_undo_txt", "Última eliminada: «${truncate_label(del.shelf.name.clone(), 30u64)}»", .Fill, .Hug, hint_st)
+                    v.button_styled("sm_undo_btn", "Deshacer", plain, .UndoShelfDelete)
+                }
+            }
+            if !s.shelf_notice.trim().is_empty() {
+                v.text("sm_notice", s.shelf_notice, notice_st)
+            }
+            v.row("sm_foot", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("sm_hint", "Los cambios se guardan automáticamente.", hint_st)
+                v.button_styled("sm_done", "Listo", plain, .CloseModal)
+            }
+        }
+    }
+}
+
+/// Edit book title, author, series and reading status metadata.
+pub fn draw_edit_book_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(8u8, 8u8, 10u8, 0.52))
+        overlay: true
+        blocks_input: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(rgb(t.bg_elev, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        border_w: 1.0
+        radius: t.radius_md
+        pad: ui.Insets.all(22.0)
+        shadow_blur: 28.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.32
+    })
+    let h_st = v.style(ui.Style {
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(19.0, FACE_DISPLAY)
+    })
+    let hint_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_muted, 1.0))
+        font: ui.Font.sized(12.0, ui_face_regular(s))
+    })
+    let lbl_st = v.style(ui.Style {
+        color: .Some(rgb(t.text_faint, 1.0))
+        font: ui.Font.sized(10.0, ui_face_mono(s))
+    })
+    let field_st = v.style(ui.Style {
+        pad: ui.Insets.xy(11.0, 6.0)
+        radius: t.radius_sm
+        border_w: 1.0
+        bg: .Some(rgb(t.sheet_bg, 1.0))
+        border: .Some(rgb(t.border_strong, 1.0))
+        color: .Some(rgb(t.text, 1.0))
+        font: ui.Font.sized(13.0, ui_face_regular(s))
+    })
+    let warn_st = v.style(ui.Style {
+        color: .Some(rgb(t.hl_rose, 1.0))
+        font: ui.Font.sized(12.0, ui_face_medium(s))
+    })
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let accent = make_accent_btn_style_s(mut v, s, t.clone())
+    let status_badge = make_badge_style_s(mut v, s, t.clone(), false)
+
+    v.col("ebm_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
+        v.col("ebm_box", ui.Box { w: .Fixed { pt: 540.0 }, h: .Hug, gap: 11.0, style: card_st }) { mut v =>
+            v.row("ebm_head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("ebm_titles", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.text("ebm_t", "Editar metadatos", h_st)
+                    v.text("ebm_sub", "Título, autor, serie, volumen y estado de lectura del libro.", hint_st)
+                }
+                v.button_styled("ebm_close", "✕", ghost, .CloseModal)
+            }
+            v.text("ebm_l_title", "TÍTULO", lbl_st)
+            v.field(
+                "ebm_title",
+                "Título del libro...",
+                s.edit_book_title,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+            ) { move val => AppMsg.SetEditBookTitle { value: move val } }
+            v.text("ebm_l_author", "AUTOR", lbl_st)
+            v.field(
+                "ebm_author",
+                "Autor...",
+                s.edit_book_author,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+            ) { move val => AppMsg.SetEditBookAuthor { value: move val } }
+            v.row("ebm_series_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+                v.col("ebm_series_col", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("ebm_l_series", "SERIE (OPCIONAL)", lbl_st)
+                    v.field(
+                        "ebm_series",
+                        "Nombre de la serie...",
+                        s.edit_book_series,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+                    ) { move val => AppMsg.SetEditBookSeries { value: move val } }
+                }
+                v.col("ebm_idx_col", ui.Box { w: .Fixed { pt: 110.0 }, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("ebm_l_idx", "VOLUMEN", lbl_st)
+                    v.field(
+                        "ebm_idx",
+                        "#",
+                        s.edit_book_series_index,
+                        ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: field_st },
+                    ) { move val => AppMsg.SetEditBookSeriesIndex { value: move val } }
+                }
+            }
+            v.row("ebm_status_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 9.0 }) { mut v =>
+                v.text("ebm_l_status", "ESTADO", lbl_st)
+                v.button_styled("ebm_status", s.edit_book_status.label(), status_badge, .CycleEditBookStatus)
+                v.text("ebm_status_hint", "clic para cambiar · Por leer → Leyendo → Terminado", hint_st)
+            }
+            if !s.edit_book_notice.trim().is_empty() {
+                v.text("ebm_err", s.edit_book_notice, warn_st)
+            }
+            v.row("ebm_foot", ui.Box { w: .Fill, h: .Hug, justify: .End, align: .Center, gap: 8.0 }) { mut v =>
+                v.button_styled("ebm_cancel", "Cancelar", ghost, .CloseModal)
+                v.button_styled("ebm_save", "Guardar cambios", accent, .SaveBookMetadata)
+            }
+        }
+    }
+}
+

@@ -1,0 +1,55 @@
+/// Local-first sync tombstones for deletes that must survive folder synchronization.
+namespace hoofy.storage
+
+pub const TOMBSTONES_SCHEMA_SQL: str = r##"
+CREATE TABLE IF NOT EXISTS sync_tombstones (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    book_id TEXT NOT NULL DEFAULT '',
+    deleted_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (kind, id)
+);
+CREATE INDEX IF NOT EXISTS idx_sync_tombstones_book ON sync_tombstones(book_id, kind, deleted_at);
+"##
+
+@derive(sql.Row)
+priv struct TombstoneRow {
+    id: str
+    deleted_at: i64
+}
+
+/// Ensure the `sync_tombstones` table and its book index exist in the active SQLite database.
+pub fn migrate_tombstones() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(TOMBSTONES_SCHEMA_SQL)?
+}
+
+/// Insert or update a deletion tombstone keyed by `(kind, id)`.
+pub fn record_tombstone(kind: str, id: str, book_id: str, deleted_at: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO sync_tombstones(kind, id, book_id, deleted_at)
+        VALUES($kind, $id, $book_id, $deleted_at)
+        ON CONFLICT(kind, id) DO UPDATE SET
+            book_id = excluded.book_id,
+            deleted_at = excluded.deleted_at
+    """.exec()?
+}
+
+/// List tombstones for one book and kind as `(id, deleted_at)`, newest deletion first.
+pub fn list_book_tombstones(book_id: str, kind: str) -> Vec<(str, i64)> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT id, deleted_at
+        FROM sync_tombstones
+        WHERE book_id = $book_id AND kind = $kind
+        ORDER BY deleted_at DESC, id ASC
+    """.query_as<TombstoneRow>()?
+    let out: Vec<(str, i64)> = []
+    for r in move rows {
+        out.push((r.id, r.deleted_at))
+    }
+    out
+}
+
+/// Remove a tombstone once its deletion has been acknowledged across sync peers.
+pub fn clear_tombstone(kind: str, id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM sync_tombstones WHERE kind = $kind AND id = $id".exec()?
+}

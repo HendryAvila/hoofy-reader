@@ -1,0 +1,21 @@
+# Hoofy Reader — Atelier Dune (sunlit Mediterranean travertine)
+name = "Atelier Dune"
+mode = "light"
+bg = "#F3ECE1"
+bg_elev = "#FAF5EC"
+bg_subtle = "#E8DEC9"
+bg_hover = "#DDD0B6"
+sheet_bg = "#FCF9F2"
+border = "#D3C4A8"
+border_strong = "#B8A484"
+text = "#27211A"
+text_muted = "#6D6050"
+text_faint = "#9A8C7A"
+accent = "#1E7378"
+accent_fg = "#F9FDFD"
+hl_yellow = "#D69E1F"
+hl_blue = "#3B7EB5"
+hl_green = "#4F9458"
+hl_rose = "#C75658"
+radius_sm = 5
+radius_md = 10

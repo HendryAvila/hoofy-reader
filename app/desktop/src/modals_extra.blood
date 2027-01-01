@@ -14,14 +14,14 @@ pub fn draw_book_search_bar(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.
         bg: .Some(rgb(t.sheet_bg, 1.0))
         border: .Some(rgb(t.accent, 0.7))
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        font: ui.Font.sized(12.5, ui_face_regular(s))
     })
     let lbl_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
-        font: ui.Font.sized(11.0, ui.FACE_MONO)
+        font: ui.Font.sized(11.0, ui_face_mono(s))
     })
-    let plain = make_btn_style(mut v, t.clone(), false)
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     v.col("book_search_wrap", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.row("book_search_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0, style: bar_st }) { mut v =>
@@ -81,7 +81,7 @@ pub fn draw_digest_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Atel
     })
     let mono_st = v.style(ui.Style {
         color: .Some(rgb(t.text_faint, 1.0))
-        font: ui.Font.sized(10.5, ui.FACE_MONO)
+        font: ui.Font.sized(10.5, ui_face_mono(s))
     })
     let ctx_st = v.style(ui.Style {
         color: .Some(rgb(t.text_faint, 1.0))
@@ -93,11 +93,11 @@ pub fn draw_digest_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Atel
     })
     let note_st = v.style(ui.Style {
         color: .Some(rgb(t.text_muted, 1.0))
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        font: ui.Font.sized(13.0, ui_face_regular(s))
     })
-    let btn_plain = make_btn_style(mut v, t.clone(), false)
-    let btn_ctx = make_btn_style(mut v, t.clone(), s.digest_include_context)
-    let badge = make_badge_style(mut v, t.clone(), true)
+    let btn_plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let btn_ctx = make_btn_style_s(mut v, s, t.clone(), s.digest_include_context)
+    let badge = make_badge_style_s(mut v, s, t.clone(), true)
 
     v.col("digest_sheet", ui.Box { w: .Fill, h: .Hug, max_w: s.typography.col_width, gap: 16.0, style: sheet_st }) { mut v =>
         v.row("dg_head", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center, gap: 10.0 }) { mut v =>
@@ -158,7 +158,7 @@ pub fn draw_digest_sheet(s: AppState, book: hoofy.core.Book, t: hoofy.theme.Atel
 
 /// F14: Local X-Ray Glossary tab inside the right companion pane.
 pub fn draw_xray_tab(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
-    let hdr_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui.FACE_MONO) })
+    let hdr_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui_face_mono(s)) })
     let term_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.5, FACE_SERIF_BOLD) })
     let body_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.0, FACE_SERIF) })
     let field_st = v.style(ui.Style {
@@ -168,7 +168,7 @@ pub fn draw_xray_tab(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
         bg: .Some(rgb(t.sheet_bg, 1.0))
         border: .Some(rgb(t.border_strong, 1.0))
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        font: ui.Font.sized(12.5, ui_face_regular(s))
     })
     let card_st = v.style(ui.Style {
         bg: .Some(rgb(t.sheet_bg, 1.0))
@@ -177,10 +177,10 @@ pub fn draw_xray_tab(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
         radius: t.radius_sm
         pad: ui.Insets.all(10.0)
     })
-    let plain = make_btn_style(mut v, t.clone(), false)
-    let acc = make_accent_btn_style(mut v, t.clone())
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
-    let badge = make_badge_style(mut v, t.clone(), true)
+    let plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let acc = make_accent_btn_style_s(mut v, s, t.clone())
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let badge = make_badge_style_s(mut v, s, t.clone(), true)
 
     v.scroll("xray_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
         v.col("xray_col", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
@@ -244,7 +244,7 @@ pub fn draw_xray_tab(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<Ap
 
 /// F9: Split Reference Portals tab inside the right companion pane.
 pub fn draw_portal_tab(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<AppMsg>) {
-    let hdr_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui.FACE_MONO) })
+    let hdr_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(10.5, ui_face_mono(s)) })
     let title_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(14.0, FACE_SERIF_BOLD) })
     let body_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.5, FACE_SERIF) })
     let card_st = v.style(ui.Style {
@@ -254,10 +254,10 @@ pub fn draw_portal_tab(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
         radius: t.radius_sm
         pad: ui.Insets.all(12.0)
     })
-    let acc = make_accent_btn_style(mut v, t.clone())
-    let plain = make_btn_style(mut v, t.clone(), false)
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
-    let badge = make_badge_style(mut v, t.clone(), true)
+    let acc = make_accent_btn_style_s(mut v, s, t.clone())
+    let plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
+    let badge = make_badge_style_s(mut v, s, t.clone(), true)
 
     v.scroll("portal_scroll", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
         v.col("portal_col", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
@@ -305,7 +305,7 @@ pub fn draw_portal_tab(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
                     let p = s.portals.pins[i]
                     let pid_sel = p.id.clone()
                     let is_act = s.portals.active_id == .Some(p.id.clone())
-                    let st = make_btn_style(mut v, t.clone(), is_act)
+                    let st = make_btn_style_s(mut v, s, t.clone(), is_act)
                     v.button_styled("pt_p_${i}", "${p.label} · ${truncate_label(p.book_title, 20u64)}", st, .SelectPortalPin { id: pid_sel })
                 }
             }
@@ -334,7 +334,7 @@ pub fn draw_global_search_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v:
         bg: .Some(rgb(t.sheet_bg, 1.0))
         border: .Some(rgb(t.accent, 0.8))
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        font: ui.Font.sized(13.0, ui_face_regular(s))
     })
     let item_st = v.style(ui.Style {
         bg: .Some(rgb(t.sheet_bg, 1.0))
@@ -345,9 +345,9 @@ pub fn draw_global_search_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v:
         pad: ui.Insets.all(10.0)
     })
     let title_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(13.0, FACE_SERIF_BOLD) })
-    let snip_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
-    let badge = make_badge_style(mut v, t.clone(), true)
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let snip_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.0, ui_face_regular(s)) })
+    let badge = make_badge_style_s(mut v, s, t.clone(), true)
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     v.col("gs_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
         v.col("gs_box", ui.Box { w: .Fixed { pt: 640.0 }, h: .Fixed { pt: 520.0 }, gap: 12.0, style: card_st }) { mut v =>
@@ -406,8 +406,8 @@ pub fn draw_stats_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View
     })
     let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(19.0, FACE_DISPLAY) })
     let num_st = v.style(ui.Style { color: .Some(rgb(t.accent, 1.0)), font: ui.Font.sized(26.0, FACE_DISPLAY) })
-    let lbl_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(11.5, ui.FACE_MONO) })
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let lbl_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(11.5, ui_face_mono(s)) })
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
     let st = s.stats_summary
 
     v.col("st_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
@@ -469,10 +469,10 @@ pub fn draw_review_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
     let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(19.0, FACE_DISPLAY) })
     let q_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(17.0, FACE_SERIF) })
     let a_st = v.style(ui.Style { color: .Some(rgb(t.accent, 1.0)), font: ui.Font.sized(15.5, FACE_SERIF_ITALIC) })
-    let lbl_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(11.0, ui.FACE_MONO) })
-    let acc = make_accent_btn_style(mut v, t.clone())
-    let plain = make_btn_style(mut v, t.clone(), false)
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let lbl_st = v.style(ui.Style { color: .Some(rgb(t.text_faint, 1.0)), font: ui.Font.sized(11.0, ui_face_mono(s)) })
+    let acc = make_accent_btn_style_s(mut v, s, t.clone())
+    let plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     v.col("rv_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
         v.col("rv_box", ui.Box { w: .Fixed { pt: 600.0 }, h: .Hug, gap: 14.0, style: card_st }) { mut v =>
@@ -480,6 +480,7 @@ pub fn draw_review_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.Vie
                 v.text("rv_t", "Repaso Espaciado (SM-2)", h_st)
                 v.row("rv_hr", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
                     v.button_styled("rv_anki", "Exportar Anki (.tsv)", plain, .DoExportAnkiTsv)
+                    v.button_styled("rv_ankic", "Enviar a AnkiConnect", plain, .DoPushAnkiConnect)
                     v.button_styled("rv_x", "✕", ghost, .CloseModal)
                 }
             }
@@ -538,7 +539,7 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
         pad: ui.Insets.all(22.0)
     })
     let h_st = v.style(ui.Style { color: .Some(rgb(t.text, 1.0)), font: ui.Font.sized(18.0, FACE_DISPLAY) })
-    let lbl_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let lbl_st = v.style(ui.Style { color: .Some(rgb(t.text_muted, 1.0)), font: ui.Font.sized(12.0, ui_face_regular(s)) })
     let field_st = v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 7.0)
         radius: t.radius_sm
@@ -546,11 +547,11 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
         bg: .Some(rgb(t.sheet_bg, 1.0))
         border: .Some(rgb(t.border_strong, 1.0))
         color: .Some(rgb(t.text, 1.0))
-        font: ui.Font.sized(12.0, ui.FACE_MONO)
+        font: ui.Font.sized(12.0, ui_face_mono(s))
     })
-    let acc = make_accent_btn_style(mut v, t.clone())
-    let plain = make_btn_style(mut v, t.clone(), false)
-    let ghost = make_ghost_btn_style(mut v, t.clone(), false)
+    let acc = make_accent_btn_style_s(mut v, s, t.clone())
+    let plain = make_btn_style_s(mut v, s, t.clone(), false)
+    let ghost = make_ghost_btn_style_s(mut v, s, t.clone(), false)
 
     v.col("sy_bg", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: backdrop_st }) { mut v =>
         v.col("sy_box", ui.Box { w: .Fixed { pt: 580.0 }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
@@ -563,7 +564,7 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
             v.text("ob_l", "Vault local de Obsidian (sync vivo bidireccional + deep-links hoofy://):", lbl_st)
             v.field(
                 "ob_in",
-                "/home/usuario/ObsidianVault",
+                hoofy.platform.example_vault_path(),
                 s.obsidian_vault_dir,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
             ) { move val => AppMsg.SetObsidianVaultInput { value: move val } }
@@ -578,7 +579,7 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
             v.text("ls_l", "Carpeta de sync local-first (Syncthing / Git / iCloud — journal LWW JSONL):", lbl_st)
             v.field(
                 "ls_in",
-                "/home/usuario/Sync/hoofy-reader",
+                hoofy.platform.example_sync_path(),
                 s.local_sync_dir,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: field_st },
             ) { move val => AppMsg.SetLocalSyncDirInput { value: move val } }
@@ -586,12 +587,16 @@ pub fn draw_sync_modal(s: AppState, t: hoofy.theme.AtelierTheme, mut v: ui.View<
                 v.button_styled("ls_save", "Guardar carpeta", plain, .SaveLocalSyncDir)
                 v.button_styled("ls_sync", "Fusionar & sincronizar LWW", acc, .SyncLocalNow)
             }
+            v.row("ls_all_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.button_styled("ls_sync_all", "Sincronizar toda la biblioteca (LWW)", acc, .SyncAllLocalNow)
+            }
+            v.text_box("ls_hint", "Los tombstones, marcadores y el progreso de lectura se sincronizan automáticamente al fusionar.", .Fill, .Hug, lbl_st)
 
             draw_h_rule("sy_r3", t.clone(), mut v)
             v.row("sp_r", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { mut v =>
                 v.text("sp_l", "Perfiles inteligentes por género/formato y horario", lbl_st)
                 v.row("sp_b", ui.Box { w: .Hug, h: .Hug, gap: 6.0 }) { mut v =>
-                    let sp_st = make_btn_style(mut v, t.clone(), s.auto_smart_profile)
+                    let sp_st = make_btn_style_s(mut v, s, t.clone(), s.auto_smart_profile)
                     v.button_styled("sp_tog", if s.auto_smart_profile { "Auto: On" } else { "Auto: Off" }, sp_st, .ToggleAutoSmartProfile)
                     v.button_styled("sp_now", "Aplicar ahora", plain, .ApplySmartProfileNow)
                 }

@@ -44,3 +44,293 @@ test "compute_spread_pair respects cover offset and RTL manga progression" {
     let ltr = compute_spread_pair(1u32, 20u32, .Spread, .Ltr, true)
     assert ltr.left == .Some(1u32) && ltr.right == .Some(2u32)
 }
+
+test "search is accent-insensitive with exact UTF-8 byte offsets and lengths" {
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter {
+            spine_index: 0u32
+            title: "Acentos"
+            blocks: [
+                ReflowBlock {
+                    block_index: 0u32
+                    kind: .Paragraph
+                    text: "El árbol y el café: ÁRBOL, Hexágono."
+                }
+            ]
+        }
+    ]
+    let hits = search_reflow_chapters(chapters.view_of(), "arbol", 10u64)
+    assert hits.len() == 2u64
+    assert hits[0].match_byte == 3u32
+    assert hits[0].match_len == 6u32
+    assert hits[1].match_byte == 22u32
+    assert hits[1].match_len == 6u32
+
+    let cafe_hits = search_reflow_chapters(chapters.view_of(), "CAFÉ", 10u64)
+    assert cafe_hits.len() == 1u64
+    assert cafe_hits[0].match_byte == 15u32
+    assert cafe_hits[0].match_len == 5u32
+    assert cafe_hits[0].snippet.contains("café")
+
+    let hex_hits = search_reflow_chapters(chapters.view_of(), "hexagono", 10u64)
+    assert hex_hits.len() == 1u64
+    assert hex_hits[0].match_byte == 30u32
+    assert hex_hits[0].match_len == 9u32
+    assert hex_hits[0].snippet.contains("Hexágono")
+
+    let quads: Vec<TextQuad> = [
+        TextQuad {
+            start_char: 0u32
+            end_char: 25u32
+            rect: hoofy.core.NormRect { x: 0.1, y: 0.2, w: 0.8, h: 0.05 }
+            text: "Índice de café y árbol"
+        }
+    ]
+    let qh = search_text_quads(7u32, quads.view_of(), "indice")
+    assert qh.len() == 1u64
+    assert qh[0].match_byte == 0u32
+    assert qh[0].match_len == 7u32
+    let qc = search_text_quads(7u32, quads.view_of(), "CAFE")
+    assert qc.len() == 1u64
+    assert qc[0].match_byte == 11u32
+    assert qc[0].match_len == 5u32
+    let qa = search_text_quads(7u32, quads.view_of(), "arbol")
+    assert qa.len() == 1u64
+    assert qa[0].match_byte == 19u32
+    assert qa[0].match_len == 6u32
+}
+
+test "html_to_reflow_blocks emits inline style spans over final collapsed text bytes" {
+    let html = "<p>  Hello <b>world</b> and <i>friends</i>, <code>x = 1</code><sup>2</sup> <a href=\"https://example.com\">link</a>!</p>"
+    let blocks = html_to_reflow_blocks(html)
+    assert blocks.len() == 1u64
+    let b = blocks[0u64]
+    assert b.text == "Hello world and friends, x = 12 link!"
+    assert b.spans.len() == 5u64
+    assert b.spans[0u64].start_byte == 6u32 && b.spans[0u64].end_byte == 11u32
+    assert b.spans[0u64].bold && !b.spans[0u64].italic
+    assert b.spans[1u64].start_byte == 16u32 && b.spans[1u64].end_byte == 23u32
+    assert b.spans[1u64].italic && !b.spans[1u64].bold
+    assert b.spans[2u64].start_byte == 25u32 && b.spans[2u64].end_byte == 30u32
+    assert b.spans[2u64].code
+    assert b.spans[3u64].start_byte == 30u32 && b.spans[3u64].end_byte == 31u32
+    assert b.spans[3u64].sup
+    assert b.spans[4u64].start_byte == 32u32 && b.spans[4u64].end_byte == 36u32
+    assert b.spans[4u64].href == "https://example.com"
+
+    let nested = html_to_reflow_blocks("<p>  <b>caf&eacute; &amp; te</b>  </p>")
+    assert nested.len() == 1u64
+    assert nested[0u64].text == "café & te"
+    assert nested[0u64].spans.len() == 1u64
+    assert nested[0u64].spans[0u64].start_byte == 0u32
+    assert nested[0u64].spans[0u64].end_byte == 10u32
+    assert nested[0u64].spans[0u64].bold
+
+    let nested2 = html_to_reflow_blocks("<p><b>bold <i>both</i></b></p>")
+    assert nested2[0u64].text == "bold both"
+    assert nested2[0u64].spans.len() == 2u64
+    assert nested2[0u64].spans[0u64].bold && !nested2[0u64].spans[0u64].italic
+    assert nested2[0u64].spans[1u64].bold && nested2[0u64].spans[1u64].italic
+}
+
+test "html_to_reflow_blocks parses tables, svg images, percent-decoded assets and anchors" {
+    let table_html = "<table><tr><th>A</th><th>B</th></tr><tr><td>Uno</td><td>Dos &amp; Tres</td></tr></table>"
+    let table_blocks = html_to_reflow_blocks(table_html)
+    assert table_blocks.len() == 2u64
+    assert table_blocks[0u64].text == "A · B"
+    assert table_blocks[1u64].text == "Uno · Dos & Tres"
+
+    let svg_html = "<p>Figura</p><svg><image href=\"../img/fig%20one.png\"/></svg><image xlink:href=\"img/caf%C3%A9.jpg\"/>"
+    let svg_blocks = html_to_reflow_blocks_with_base(svg_html, "OEBPS/text")
+    assert svg_blocks.len() == 3u64
+    assert svg_blocks[0u64].text == "Figura"
+    assert svg_blocks[1u64].kind == .Image
+    assert svg_blocks[1u64].text == "OEBPS/img/fig one.png"
+    assert svg_blocks[2u64].kind == .Image
+    assert svg_blocks[2u64].text == "OEBPS/text/img/café.jpg"
+    assert percent_decode("a%20b%2Fc%20%C3%A1") == "a b/c á"
+
+    let anchored_html = "<section id=\"sec1\"><h1 id=\"h1\">Título</h1><p id=\"fn1\">Nota <b>al pie</b></p></section>"
+    let anchored_blocks = html_to_reflow_blocks(anchored_html)
+    assert anchored_blocks.len() == 2u64
+    assert anchored_blocks[0u64].anchor_id == "h1"
+    assert anchored_blocks[1u64].anchor_id == "fn1"
+    let chapters: Vec<ReflowChapter> = [
+        ReflowChapter { spine_index: 2u32, title: "Notas", blocks: anchored_blocks }
+    ]
+    let found = find_footnote_block(chapters.view_of(), "#fn1")
+    if found is .Some(t) {
+        assert t.0 == 2u32
+        assert t.1 == 1u32
+        assert t.2 == "Nota al pie"
+    } else {
+        assert false
+    }
+    assert find_footnote_block(chapters.view_of(), "missing").is_none()
+
+    let wrapped = html_to_reflow_blocks("<aside id=\"fn2\"><p>Nota dos</p></aside>")
+    assert wrapped.len() == 1u64
+    assert wrapped[0u64].anchor_id == "fn2"
+    assert wrapped[0u64].text == "Nota dos"
+}
+
+test "decode_html_entities covers expanded Latin accents and editorial symbols" {
+    assert decode_html_entities("&aacute;&agrave;&acirc;&auml;&atilde;&aring;") == "áàâäãå"
+    assert decode_html_entities("&eacute;&egrave;&ecirc;&euml;") == "éèêë"
+    assert decode_html_entities("&iacute;&igrave;&icirc;&iuml;") == "íìîï"
+    assert decode_html_entities("&oacute;&ograve;&ocirc;&ouml;&otilde;") == "óòôöõ"
+    assert decode_html_entities("&uacute;&ugrave;&ucirc;&uuml;") == "úùûü"
+    assert decode_html_entities("&Aacute;&Agrave;&Acirc;&Auml;&Atilde;&Aring;") == "ÁÀÂÄÃÅ"
+    assert decode_html_entities("&Eacute;&Egrave;&Ecirc;&Euml;") == "ÉÈÊË"
+    assert decode_html_entities("&Iacute;&Igrave;&Icirc;&Iuml;") == "ÍÌÎÏ"
+    assert decode_html_entities("&Oacute;&Ograve;&Ocirc;&Ouml;&Otilde;") == "ÓÒÔÖÕ"
+    assert decode_html_entities("&Uacute;&Ugrave;&Ucirc;&Uuml;") == "ÚÙÛÜ"
+    assert decode_html_entities("&ccedil;&Ccedil;&ntilde;&Ntilde;") == "çÇñÑ"
+    assert decode_html_entities("&copy;&reg;&trade;&euro;&pound;&yen;") == "©®™€£¥"
+    assert decode_html_entities("&deg;&times;&divide;&minus;&plusmn;") == "°×÷−±"
+    assert decode_html_entities("&sect;&para;&bull;&middot;") == "§¶•·"
+    assert decode_html_entities("&rarr;&larr;&uarr;&darr;") == "→←↑↓"
+    assert decode_html_entities("&sbquo;&bdquo;&dagger;&Dagger;&permil;&prime;&Prime;") == "‚„†‡‰′″"
+    assert decode_html_entities("&thinsp;&shy;").len() == 5u64
+    assert decode_html_entities("&ensp;&emsp;").len() == 6u64
+    assert decode_html_entities("&amp;lt; &#233; &#xF1;") == "&lt; é ñ"
+}
+
+test "open_markdown_text parses blocks and builds heading TOC" {
+    let md = "# Capítulo 1\n\nUn párrafo\ncon dos líneas.\n\n> Una cita\n\n- Uno\n* Dos\n1. Tres\n\n```blood\nlet x = 1\n```\n\n---\n\n## Sección 1.1\n\nMás texto.\n\n# Capítulo 2\n\nFinal."
+    let (meta, chapters) = open_markdown_text("Mi Markdown", md)
+    assert meta.title == "Mi Markdown"
+    assert meta.author == "Autor desconocido"
+    assert meta.format == .Epub
+    assert meta.total_units == 2u64
+    assert chapters.len() == 2u64
+    assert chapters[0u64].title == "Capítulo 1"
+    assert chapters[1u64].title == "Capítulo 2"
+    assert chapters[0u64].blocks[0u64].kind == .Heading { level: 1u8 }
+    assert chapters[0u64].blocks[1u64].text == "Un párrafo con dos líneas."
+    assert chapters[0u64].blocks[2u64].kind == .Blockquote
+    assert chapters[0u64].blocks[2u64].text == "Una cita"
+    assert chapters[0u64].blocks[3u64].kind == .ListItem
+    assert chapters[0u64].blocks[3u64].text == "Uno"
+    assert chapters[0u64].blocks[4u64].text == "Dos"
+    assert chapters[0u64].blocks[5u64].text == "Tres"
+    assert chapters[0u64].blocks[6u64].kind == .Code
+    assert chapters[0u64].blocks[6u64].text.contains("let x = 1")
+    assert chapters[0u64].blocks[7u64].kind == .Separator
+    assert chapters[0u64].blocks[8u64].kind == .Heading { level: 2u8 }
+    assert chapters[0u64].blocks[9u64].text == "Más texto."
+    assert chapters[1u64].blocks[1u64].text == "Final."
+    assert meta.toc.len() == 3u64
+    assert meta.toc[0u64].title == "Capítulo 1" && meta.toc[0u64].level == 0u8
+    assert meta.toc[0u64].page_index == 0u32
+    assert meta.toc[1u64].title == "Sección 1.1" && meta.toc[1u64].level == 1u8
+    assert meta.toc[1u64].page_index == 0u32
+    assert meta.toc[2u64].title == "Capítulo 2" && meta.toc[2u64].page_index == 1u32
+}
+
+test "open_plain_text splits paragraphs, detects chapter headings and chunks long files" {
+    let txt = "Capítulo I\n\nPrimer párrafo\ncontinuado.\n\nCapítulo II\n\nSegundo párrafo."
+    let (meta, chapters) = open_plain_text("Libro", txt)
+    assert meta.total_units == 2u64
+    assert chapters.len() == 2u64
+    assert chapters[0u64].title == "Capítulo I"
+    assert chapters[0u64].blocks[0u64].kind == .Heading { level: 1u8 }
+    assert chapters[0u64].blocks[1u64].text == "Primer párrafo continuado."
+    assert chapters[1u64].title == "Capítulo II"
+    assert meta.toc.len() == 2u64
+
+    let long = ""
+    for i in 0..130u64 {
+        long = "${long}Párrafo número ${i}.\n\n"
+    }
+    let (long_meta, long_chapters) = open_plain_text("Largo", long)
+    assert long_chapters.len() >= 2u64
+    assert long_chapters[0u64].blocks.len() <= 120u64
+    assert long_meta.total_units == long_chapters.len().to_u32()
+    assert long_meta.toc.len() == long_chapters.len()
+}
+
+test "open_html_article extracts title and builds heading TOC" {
+    let html = "<html><head><title>Art&iacute;culo</title></head><body><h1>Portada</h1><p>Hola <b>mundo</b>.</p><h2>Sub</h2><p>Más.</p></body></html>"
+    let (meta, chapters) = open_html_article("Fallback", html)
+    assert meta.title == "Artículo"
+    assert chapters.len() == 1u64
+    assert chapters[0u64].blocks[0u64].kind == .Heading { level: 1u8 }
+    assert chapters[0u64].blocks[1u64].text == "Hola mundo."
+    assert chapters[0u64].blocks[1u64].spans.len() == 1u64
+    assert chapters[0u64].blocks[1u64].spans[0u64].bold
+    assert meta.toc.len() == 2u64
+    assert meta.toc[0u64].title == "Portada" && meta.toc[0u64].level == 0u8
+    assert meta.toc[1u64].title == "Sub" && meta.toc[1u64].level == 1u8
+}
+
+test "open_fb2_xml parses metadata, sections and FB2 block tags" {
+    let fb2 = r##"<?xml version="1.0" encoding="utf-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
+  <description>
+    <title-info>
+      <author><first-name>León</first-name><last-name>Tolstói</last-name></author>
+      <book-title>Guerra &amp; Paz</book-title>
+    </title-info>
+  </description>
+  <body>
+    <section>
+      <title><p>Capítulo I</p></title>
+      <p>Primer párrafo con &eacute;nfasis.</p>
+      <subtitle>Subtítulo</subtitle>
+      <cite><p>Una cita memorable.</p></cite>
+      <empty-line/>
+      <p>Final.</p>
+    </section>
+    <section>
+      <title><p>Capítulo II</p></title>
+      <p>Otro capítulo.</p>
+    </section>
+  </body>
+</FictionBook>"##
+    let (meta, chapters) = open_fb2_xml("Fallback", fb2)
+    assert meta.title == "Guerra & Paz"
+    assert meta.author == "León Tolstói"
+    assert chapters.len() == 2u64
+    assert chapters[0u64].title == "Capítulo I"
+    assert chapters[0u64].blocks[0u64].kind == .Heading { level: 1u8 }
+    assert chapters[0u64].blocks[0u64].text == "Capítulo I"
+    assert chapters[0u64].blocks[1u64].kind == .Paragraph
+    assert chapters[0u64].blocks[1u64].text == "Primer párrafo con énfasis."
+    assert chapters[0u64].blocks[2u64].kind == .Heading { level: 2u8 }
+    assert chapters[0u64].blocks[2u64].text == "Subtítulo"
+    assert chapters[0u64].blocks[3u64].kind == .Blockquote
+    assert chapters[0u64].blocks[3u64].text == "Una cita memorable."
+    assert chapters[0u64].blocks[4u64].kind == .Separator
+    assert chapters[0u64].blocks[5u64].text == "Final."
+    assert chapters[1u64].title == "Capítulo II"
+    assert meta.toc.len() == 2u64
+    assert meta.toc[0u64].title == "Capítulo I" && meta.toc[0u64].page_index == 0u32
+    assert meta.toc[1u64].title == "Capítulo II" && meta.toc[1u64].page_index == 1u32
+}
+
+test "open_reflow_text_path dispatches markdown, text, html and fb2 under MemFs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/docs")?
+        std.sys.write_text("/docs/a.md", "# Uno\n\nHola.")?
+        let (md_meta, md_ch) = open_reflow_text_path("/docs/a.md")?
+        assert md_meta.title == "a"
+        assert md_ch.len() == 1u64
+        assert md_ch[0u64].title == "Uno"
+
+        std.sys.write_text("/docs/b.txt", "Capítulo 1\n\nTexto.")?
+        let (txt_meta, txt_ch) = open_reflow_text_path("/docs/b.txt")?
+        assert txt_meta.title == "b"
+        assert txt_ch[0u64].title == "Capítulo 1"
+
+        std.sys.write_text("/docs/c.html", "<html><head><title>Web</title></head><body><h1>Inicio</h1><p>Hola.</p></body></html>")?
+        let (web_meta, web_ch) = open_reflow_text_path("/docs/c.html")?
+        assert web_meta.title == "Web"
+        assert web_ch.len() == 1u64
+
+        std.sys.write_text("/docs/d.fb2", "<FictionBook><description><title-info><book-title>F</book-title></title-info></description><body><section><title><p>Uno</p></title><p>Hola.</p></section></body></FictionBook>")?
+        let (fb_meta, fb_ch) = open_reflow_text_path("/docs/d.fb2")?
+        assert fb_meta.title == "F"
+        assert fb_ch.len() == 1u64
+    }
+}

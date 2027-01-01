@@ -33,60 +33,156 @@ priv fn parse_hex_u32(s: str) -> Option<u32> {
     .Some(acc)
 }
 
-/// Decode common named and numeric HTML/XML entities into clean UTF-8 text.
-pub fn decode_html_entities(input: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(input.len())
-    let i: u64 = 0u64
-    let n = input.len()
-    while i < n {
-        let b = input.byte(i)
-        if b == 38u8 { // '&'
-            let semi = i + 1u64
-            let limit = std.num.min<u64>(n, i + 12u64)
-            let found = false
-            while semi < limit {
-                if input.byte(semi) == 59u8 { found = true; break }
-                semi += 1u64
-            }
-            if found && semi > i + 1u64 {
-                let ent = input[(i + 1u64)..semi].clone()
-                if decode_one_entity(ent, mut out) {
-                    i = semi + 1u64
-                    continue
-                }
-            }
-        }
-        out.push_byte(b)
-        i += 1u64
-    }
-    out.to_str() catch { std.Malformed { .. } => input.clone() }
+priv fn named_entity_cp(name: str) -> Option<u32> {
+    // Markup essentials
+    if name == "amp" { return .Some(38u32) }
+    if name == "lt" { return .Some(60u32) }
+    if name == "gt" { return .Some(62u32) }
+    if name == "quot" { return .Some(34u32) }
+    if name == "apos" { return .Some(39u32) }
+    if name == "nbsp" { return .Some(32u32) }
+
+    // Existing editorial punctuation
+    if name == "mdash" { return .Some(0x2014u32) }
+    if name == "ndash" { return .Some(0x2013u32) }
+    if name == "hellip" { return .Some(0x2026u32) }
+    if name == "laquo" { return .Some(0x00ABu32) }
+    if name == "raquo" { return .Some(0x00BBu32) }
+    if name == "ldquo" { return .Some(0x201Cu32) }
+    if name == "rdquo" { return .Some(0x201Du32) }
+    if name == "lsquo" { return .Some(0x2018u32) }
+    if name == "rsquo" { return .Some(0x2019u32) }
+    if name == "iexcl" { return .Some(0x00A1u32) }
+    if name == "iquest" { return .Some(0x00BFu32) }
+
+    // Latin-1 accented vowels and consonants (lower + upper)
+    if name == "aacute" { return .Some(0x00E1u32) }
+    if name == "agrave" { return .Some(0x00E0u32) }
+    if name == "acirc" { return .Some(0x00E2u32) }
+    if name == "auml" { return .Some(0x00E4u32) }
+    if name == "atilde" { return .Some(0x00E3u32) }
+    if name == "aring" { return .Some(0x00E5u32) }
+    if name == "Aacute" { return .Some(0x00C1u32) }
+    if name == "Agrave" { return .Some(0x00C0u32) }
+    if name == "Acirc" { return .Some(0x00C2u32) }
+    if name == "Auml" { return .Some(0x00C4u32) }
+    if name == "Atilde" { return .Some(0x00C3u32) }
+    if name == "Aring" { return .Some(0x00C5u32) }
+
+    if name == "eacute" { return .Some(0x00E9u32) }
+    if name == "egrave" { return .Some(0x00E8u32) }
+    if name == "ecirc" { return .Some(0x00EAu32) }
+    if name == "euml" { return .Some(0x00EBu32) }
+    if name == "Eacute" { return .Some(0x00C9u32) }
+    if name == "Egrave" { return .Some(0x00C8u32) }
+    if name == "Ecirc" { return .Some(0x00CAu32) }
+    if name == "Euml" { return .Some(0x00CBu32) }
+
+    if name == "iacute" { return .Some(0x00EDu32) }
+    if name == "igrave" { return .Some(0x00ECu32) }
+    if name == "icirc" { return .Some(0x00EEu32) }
+    if name == "iuml" { return .Some(0x00EFu32) }
+    if name == "Iacute" { return .Some(0x00CDu32) }
+    if name == "Igrave" { return .Some(0x00CCu32) }
+    if name == "Icirc" { return .Some(0x00CEu32) }
+    if name == "Iuml" { return .Some(0x00CFu32) }
+
+    if name == "oacute" { return .Some(0x00F3u32) }
+    if name == "ograve" { return .Some(0x00F2u32) }
+    if name == "ocirc" { return .Some(0x00F4u32) }
+    if name == "ouml" { return .Some(0x00F6u32) }
+    if name == "otilde" { return .Some(0x00F5u32) }
+    if name == "oslash" { return .Some(0x00F8u32) }
+    if name == "Oacute" { return .Some(0x00D3u32) }
+    if name == "Ograve" { return .Some(0x00D2u32) }
+    if name == "Ocirc" { return .Some(0x00D4u32) }
+    if name == "Ouml" { return .Some(0x00D6u32) }
+    if name == "Otilde" { return .Some(0x00D5u32) }
+    if name == "Oslash" { return .Some(0x00D8u32) }
+
+    if name == "uacute" { return .Some(0x00FAu32) }
+    if name == "ugrave" { return .Some(0x00F9u32) }
+    if name == "ucirc" { return .Some(0x00FBu32) }
+    if name == "uuml" { return .Some(0x00FCu32) }
+    if name == "Uacute" { return .Some(0x00DAu32) }
+    if name == "Ugrave" { return .Some(0x00D9u32) }
+    if name == "Ucirc" { return .Some(0x00DBu32) }
+    if name == "Uuml" { return .Some(0x00DCu32) }
+
+    if name == "ccedil" { return .Some(0x00E7u32) }
+    if name == "Ccedil" { return .Some(0x00C7u32) }
+    if name == "ntilde" { return .Some(0x00F1u32) }
+    if name == "Ntilde" { return .Some(0x00D1u32) }
+    if name == "yacute" { return .Some(0x00FDu32) }
+    if name == "Yacute" { return .Some(0x00DDu32) }
+    if name == "yuml" { return .Some(0x00FFu32) }
+    if name == "szlig" { return .Some(0x00DFu32) }
+    if name == "aelig" { return .Some(0x00E6u32) }
+    if name == "AElig" { return .Some(0x00C6u32) }
+    if name == "eth" { return .Some(0x00F0u32) }
+    if name == "ETH" { return .Some(0x00D0u32) }
+    if name == "thorn" { return .Some(0x00FEu32) }
+    if name == "THORN" { return .Some(0x00DEu32) }
+
+    // Editorial, math, and currency symbols
+    if name == "copy" { return .Some(0x00A9u32) }
+    if name == "reg" { return .Some(0x00AEu32) }
+    if name == "trade" { return .Some(0x2122u32) }
+    if name == "euro" { return .Some(0x20ACu32) }
+    if name == "pound" { return .Some(0x00A3u32) }
+    if name == "yen" { return .Some(0x00A5u32) }
+    if name == "cent" { return .Some(0x00A2u32) }
+    if name == "curren" { return .Some(0x00A4u32) }
+    if name == "deg" { return .Some(0x00B0u32) }
+    if name == "times" { return .Some(0x00D7u32) }
+    if name == "divide" { return .Some(0x00F7u32) }
+    if name == "minus" { return .Some(0x2212u32) }
+    if name == "plusmn" { return .Some(0x00B1u32) }
+    if name == "sect" { return .Some(0x00A7u32) }
+    if name == "para" { return .Some(0x00B6u32) }
+    if name == "bull" { return .Some(0x2022u32) }
+    if name == "middot" { return .Some(0x00B7u32) }
+    if name == "rarr" { return .Some(0x2192u32) }
+    if name == "larr" { return .Some(0x2190u32) }
+    if name == "uarr" { return .Some(0x2191u32) }
+    if name == "darr" { return .Some(0x2193u32) }
+    if name == "harr" { return .Some(0x2194u32) }
+    if name == "thinsp" { return .Some(0x2009u32) }
+    if name == "ensp" { return .Some(0x2002u32) }
+    if name == "emsp" { return .Some(0x2003u32) }
+    if name == "shy" { return .Some(0x00ADu32) }
+    if name == "sbquo" { return .Some(0x201Au32) }
+    if name == "bdquo" { return .Some(0x201Eu32) }
+    if name == "dagger" { return .Some(0x2020u32) }
+    if name == "Dagger" { return .Some(0x2021u32) }
+    if name == "permil" { return .Some(0x2030u32) }
+    if name == "prime" { return .Some(0x2032u32) }
+    if name == "Prime" { return .Some(0x2033u32) }
+    if name == "lsaquo" { return .Some(0x2039u32) }
+    if name == "rsaquo" { return .Some(0x203Au32) }
+    if name == "brvbar" { return .Some(0x00A6u32) }
+    if name == "uml" { return .Some(0x00A8u32) }
+    if name == "ordf" { return .Some(0x00AAu32) }
+    if name == "ordm" { return .Some(0x00BAu32) }
+    if name == "not" { return .Some(0x00ACu32) }
+    if name == "macr" { return .Some(0x00AFu32) }
+    if name == "sup1" { return .Some(0x00B9u32) }
+    if name == "sup2" { return .Some(0x00B2u32) }
+    if name == "sup3" { return .Some(0x00B3u32) }
+    if name == "acute" { return .Some(0x00B4u32) }
+    if name == "micro" { return .Some(0x00B5u32) }
+    if name == "cedil" { return .Some(0x00B8u32) }
+    if name == "frac14" { return .Some(0x00BCu32) }
+    if name == "frac12" { return .Some(0x00BDu32) }
+    if name == "frac34" { return .Some(0x00BEu32) }
+    .None
 }
 
 priv fn decode_one_entity(ent: str, mut out: std.bytes.Bytes) -> bool {
-    if ent == "amp" { out.push_byte(38u8); return true }
-    if ent == "lt" { out.push_byte(60u8); return true }
-    if ent == "gt" { out.push_byte(62u8); return true }
-    if ent == "quot" { out.push_byte(34u8); return true }
-    if ent == "apos" { out.push_byte(39u8); return true }
-    if ent == "nbsp" { out.push_byte(32u8); return true }
-    if ent == "mdash" { push_utf8_scalar(mut out, 0x2014u32); return true }
-    if ent == "ndash" { push_utf8_scalar(mut out, 0x2013u32); return true }
-    if ent == "hellip" { push_utf8_scalar(mut out, 0x2026u32); return true }
-    if ent == "laquo" { push_utf8_scalar(mut out, 0x00ABu32); return true }
-    if ent == "raquo" { push_utf8_scalar(mut out, 0x00BBu32); return true }
-    if ent == "ldquo" { push_utf8_scalar(mut out, 0x201Cu32); return true }
-    if ent == "rdquo" { push_utf8_scalar(mut out, 0x201Du32); return true }
-    if ent == "lsquo" { push_utf8_scalar(mut out, 0x2018u32); return true }
-    if ent == "rsquo" { push_utf8_scalar(mut out, 0x2019u32); return true }
-    if ent == "iexcl" { push_utf8_scalar(mut out, 0x00A1u32); return true }
-    if ent == "iquest" { push_utf8_scalar(mut out, 0x00BFu32); return true }
-    if ent == "ntilde" { push_utf8_scalar(mut out, 0x00F1u32); return true }
-    if ent == "Ntilde" { push_utf8_scalar(mut out, 0x00D1u32); return true }
-    if ent == "aacute" { push_utf8_scalar(mut out, 0x00E1u32); return true }
-    if ent == "eacute" { push_utf8_scalar(mut out, 0x00E9u32); return true }
-    if ent == "iacute" { push_utf8_scalar(mut out, 0x00EDu32); return true }
-    if ent == "oacute" { push_utf8_scalar(mut out, 0x00F3u32); return true }
-    if ent == "uacute" { push_utf8_scalar(mut out, 0x00FAu32); return true }
+    if named_entity_cp(ent) is .Some(cp) {
+        push_utf8_scalar(mut out, cp)
+        return true
+    }
     if ent.starts_with("#x") || ent.starts_with("#X") {
         let hex_part = ent[2u64..ent.len()].clone()
         if parse_hex_u32(hex_part) is .Some(cp) {
@@ -104,11 +200,89 @@ priv fn decode_one_entity(ent: str, mut out: std.bytes.Bytes) -> bool {
     false
 }
 
-priv fn collapse_ws(raw: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(raw.len())
+priv fn decode_entities_mapped(input: str) -> (str, Vec<u64>) {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let n = input.len()
+    let raw_map: Vec<u64> = Vec.with_capacity(n + 1u64)
+    let z: u64 = 0u64
+    while z <= n {
+        raw_map.push(0u64)
+        z += 1u64
+    }
+    let i: u64 = 0u64
+    while i < n {
+        raw_map[i] = out.len()
+        let b = input.byte(i)
+        if b == 38u8 {
+            let semi = i + 1u64
+            let limit = std.num.min<u64>(n, i + 12u64)
+            let found = false
+            while semi < limit {
+                if input.byte(semi) == 59u8 {
+                    found = true
+                    break
+                }
+                semi += 1u64
+            }
+            if found && semi > i + 1u64 {
+                let ent = input[(i + 1u64)..semi].clone()
+                let tmp = std.bytes.Bytes.with_capacity(8u64)
+                if decode_one_entity(ent, mut tmp) {
+                    let tb = tmp.view_of()
+                    let k: u64 = 0u64
+                    while k < tb.len() {
+                        out.push_byte(tb[k])
+                        k += 1u64
+                    }
+                    let after = out.len()
+                    let r = i + 1u64
+                    while r <= semi + 1u64 {
+                        raw_map[r] = after
+                        r += 1u64
+                    }
+                    i = semi + 1u64
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        raw_map[i + 1u64] = out.len()
+        i += 1u64
+    }
+    let s = out.to_str() catch { std.Malformed { .. } => "" }
+    (s, raw_map)
+}
+
+/// Decode common named and numeric HTML/XML entities into clean UTF-8 text.
+pub fn decode_html_entities(input: str) -> str {
+    let (decoded, _map) = decode_entities_mapped(input)
+    decoded
+}
+
+priv fn finalize_block_text(decoded: str, kind: ReflowBlockKind) -> (str, Vec<u64>) {
+    let dec_len = decoded.len()
+    if kind == .Code {
+        let trimmed = decoded.trim()
+        let trim_start = decoded.trim_start()
+        let lead = dec_len - trim_start.len()
+        let end = lead + trimmed.len()
+        let map: Vec<u64> = Vec.with_capacity(dec_len + 1u64)
+        let d: u64 = 0u64
+        while d <= dec_len {
+            let f = if d <= lead { 0u64 } else if d >= end { trimmed.len() } else { d - lead }
+            map.push(f)
+            d += 1u64
+        }
+        return (trimmed, map)
+    }
+
+    let out = std.bytes.Bytes.with_capacity(dec_len + 1u64)
+    let map: Vec<u64> = Vec.with_capacity(dec_len + 1u64)
     let prev_space = true
-    for i in 0..raw.len() {
-        let b = raw.byte(i)
+    let d: u64 = 0u64
+    while d < dec_len {
+        map.push(out.len())
+        let b = decoded.byte(d)
         let is_ws = b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
         if is_ws {
             if !prev_space {
@@ -119,22 +293,141 @@ priv fn collapse_ws(raw: str) -> str {
             out.push_byte(b)
             prev_space = false
         }
+        d += 1u64
     }
-    let s = out.to_str() catch { std.Malformed { .. } => "" }
-    s.trim()
+    map.push(out.len())
+    let collapsed = out.to_str() catch { std.Malformed { .. } => "" }
+    let trimmed = collapsed.trim()
+    let trim_start = collapsed.trim_start()
+    let lead = collapsed.len() - trim_start.len()
+    let final_len = trimmed.len()
+    let adj: Vec<u64> = Vec.with_capacity(map.len())
+    for m in map {
+        let v = if m <= lead { 0u64 } else if m - lead >= final_len { final_len } else { m - lead }
+        adj.push(v)
+    }
+    (trimmed, adj)
 }
 
-priv fn flush_block(mut out: Vec<ReflowBlock>, mut buf: std.bytes.Bytes, kind: ReflowBlockKind) {
+priv struct RawStyleSpan {
+    start: u64
+    end: u64
+    bold: bool
+    italic: bool
+    code: bool
+    sup: bool
+    href: str
+}
+
+priv struct StyleState {
+    bold_depth: u32 = 0u32
+    italic_depth: u32 = 0u32
+    code_depth: u32 = 0u32
+    sup_depth: u32 = 0u32
+    hrefs: Vec<str> = []
+    open_start: u64 = 0u64
+    cur_bold: bool = false
+    cur_italic: bool = false
+    cur_code: bool = false
+    cur_sup: bool = false
+    cur_href: str = ""
+    spans: Vec<RawStyleSpan> = []
+}
+
+priv fn StyleState.is_styled(s: StyleState) -> bool {
+    s.cur_bold || s.cur_italic || s.cur_code || s.cur_sup || !s.cur_href.is_empty()
+}
+
+priv fn StyleState.close_current(mut s: StyleState, pos: u64) {
+    if s.is_styled() && pos > s.open_start {
+        s.spans.push(RawStyleSpan {
+            start: s.open_start
+            end: pos
+            bold: s.cur_bold
+            italic: s.cur_italic
+            code: s.cur_code
+            sup: s.cur_sup
+            href: s.cur_href.clone()
+        })
+    }
+    s.open_start = pos
+}
+
+priv fn StyleState.sync(mut s: StyleState, pos: u64) {
+    let nb = s.bold_depth > 0u32
+    let ni = s.italic_depth > 0u32
+    let nc = s.code_depth > 0u32
+    let ns = s.sup_depth > 0u32
+    let nh = if s.hrefs.is_empty() { "" } else { s.hrefs[s.hrefs.len() - 1u64].clone() }
+    if nb != s.cur_bold || ni != s.cur_italic || nc != s.cur_code || ns != s.cur_sup || nh != s.cur_href {
+        s.close_current(pos)
+        s.cur_bold = nb
+        s.cur_italic = ni
+        s.cur_code = nc
+        s.cur_sup = ns
+        s.cur_href = nh
+    }
+}
+
+priv fn translate_raw_spans(
+    raw_spans: [RawStyleSpan],
+    raw_to_dec: [u64],
+    dec_to_final: [u64],
+    raw_len: u64,
+    final_len: u64,
+) -> Vec<InlineStyleSpan> {
+    let out: Vec<InlineStyleSpan> = []
+    for rs in raw_spans {
+        let rs_s = std.num.min<u64>(rs.start, raw_len)
+        let rs_e = std.num.min<u64>(rs.end, raw_len)
+        let d_s = raw_to_dec[rs_s]
+        let d_e = raw_to_dec[rs_e]
+        let f_s = std.num.min<u64>(dec_to_final[d_s], final_len)
+        let f_e = std.num.min<u64>(dec_to_final[d_e], final_len)
+        if f_s >= f_e { continue }
+        out.push(InlineStyleSpan {
+            start_byte: f_s.to_u32()
+            end_byte: f_e.to_u32()
+            bold: rs.bold
+            italic: rs.italic
+            code: rs.code
+            sup: rs.sup
+            href: rs.href.clone()
+        })
+    }
+    out
+}
+
+priv fn flush_block_spans(
+    mut out: Vec<ReflowBlock>,
+    mut buf: std.bytes.Bytes,
+    mut styles: StyleState,
+    kind: ReflowBlockKind,
+    anchor_id: str,
+) {
+    styles.close_current(buf.len())
     let raw = buf.to_str() catch { std.Malformed { .. } => "" }
     buf.clear()
-    let text = if kind == .Code {
-        decode_html_entities(raw).trim()
-    } else {
-        collapse_ws(decode_html_entities(raw))
-    }
+    let raw_len = raw.len()
+    let (decoded, raw_to_dec) = decode_entities_mapped(raw)
+    let (text, dec_to_final) = finalize_block_text(decoded, kind)
+    let spans = translate_raw_spans(styles.spans.view_of(), raw_to_dec.view_of(), dec_to_final.view_of(), raw_len, text.len())
+    styles.spans.clear()
+    styles.open_start = 0u64
     if text.is_empty() { return }
     let idx = out.len().to_u32()
-    out.push(ReflowBlock { block_index: idx, kind, text })
+    out.push(ReflowBlock {
+        block_index: idx
+        kind
+        text
+        spans
+        anchor_id: anchor_id.clone()
+    })
+}
+
+priv fn local_tag_name(full: str) -> str {
+    let colon = try { full.find(":")? } catch { NotFound {} => return full.clone() }
+    if colon + 1u64 < full.len() { full[(colon + 1u64)..full.len()].clone() } else { full.clone() }
 }
 
 priv fn extract_tag_name(raw_tag: str) -> (bool, str) {
@@ -148,43 +441,105 @@ priv fn extract_tag_name(raw_tag: str) -> (bool, str) {
         if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 47u8 { break }
         end += 1u64
     }
-    let name = hoofy.core.to_ascii_lower(s[start..end].clone())
+    let full = hoofy.core.to_ascii_lower(s[start..end].clone())
+    let name = local_tag_name(full)
     (closing, name)
 }
 
-priv fn extract_src_attr(raw_tag: str) -> Option<str> {
-    let lower = hoofy.core.to_ascii_lower(raw_tag)
-    let pos: u64 = 0u64
-    let n = lower.len()
-    while pos < n {
-        let hit = try { lower.find_from("src", pos)? } catch { NotFound {} => return .None }
-        let before_ok = hit == 0u64 || lower.byte(hit - 1u64) <= 32u8
-        let p = hit + 3u64
-        if before_ok && p < n {
-            while p < n && lower.byte(p) <= 32u8 { p += 1u64 }
-            if p < n && lower.byte(p) == 61u8 { // '='
-                p += 1u64
-                while p < n && lower.byte(p) <= 32u8 { p += 1u64 }
-                if p < n {
-                    let q = raw_tag.byte(p)
-                    if q == 34u8 || q == 39u8 {
-                        let start = p + 1u64
-                        let end = start
-                        while end < n && raw_tag.byte(end) != q { end += 1u64 }
-                        if end <= n && end > start {
-                            return .Some(decode_html_entities(raw_tag[start..end].clone()))
-                        }
+priv fn is_attr_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8
+}
+
+priv fn extract_attr(raw_tag: str, attr_name: str) -> Option<str> {
+    let n = raw_tag.len()
+    let needle = hoofy.core.to_ascii_lower(attr_name)
+    let i: u64 = 0u64
+    // Skip tag name
+    while i < n && !is_attr_ws(raw_tag.byte(i)) && raw_tag.byte(i) != 47u8 {
+        i += 1u64
+    }
+    while i < n {
+        while i < n && (is_attr_ws(raw_tag.byte(i)) || raw_tag.byte(i) == 47u8) {
+            i += 1u64
+        }
+        if i >= n { break }
+        let name_start = i
+        while i < n {
+            let b = raw_tag.byte(i)
+            if is_attr_ws(b) || b == 61u8 || b == 47u8 || b == 62u8 { break }
+            i += 1u64
+        }
+        let attr = hoofy.core.to_ascii_lower(raw_tag[name_start..i].clone())
+        if i == name_start {
+            i += 1u64
+            continue
+        }
+        while i < n && is_attr_ws(raw_tag.byte(i)) {
+            i += 1u64
+        }
+        let value = ""
+        if i < n && raw_tag.byte(i) == 61u8 {
+            i += 1u64
+            while i < n && is_attr_ws(raw_tag.byte(i)) {
+                i += 1u64
+            }
+            if i < n {
+                let q = raw_tag.byte(i)
+                if q == 34u8 || q == 39u8 {
+                    i += 1u64
+                    let v_start = i
+                    while i < n && raw_tag.byte(i) != q {
+                        i += 1u64
                     }
+                    value = raw_tag[v_start..i].clone()
+                    if i < n { i += 1u64 }
+                } else {
+                    let v_start = i
+                    while i < n && !is_attr_ws(raw_tag.byte(i)) && raw_tag.byte(i) != 62u8 {
+                        i += 1u64
+                    }
+                    value = raw_tag[v_start..i].clone()
                 }
             }
         }
-        pos = hit + 1u64
+        if attr == needle {
+            return .Some(decode_html_entities(value))
+        }
     }
     .None
 }
 
+priv fn pct_hex_val(b: u8) -> Option<u8> {
+    if b >= 48u8 && b <= 57u8 { return .Some(b - 48u8) }
+    if b >= 65u8 && b <= 70u8 { return .Some(b - 55u8) }
+    if b >= 97u8 && b <= 102u8 { return .Some(b - 87u8) }
+    .None
+}
+
+/// Decode `%XX` sequences in a URL path into clean UTF-8.
+pub fn percent_decode(input: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(input.len())
+    let i: u64 = 0u64
+    let n = input.len()
+    while i < n {
+        let b = input.byte(i)
+        if b == 37u8 && i + 2u64 < n {
+            let hi_opt = pct_hex_val(input.byte(i + 1u64))
+            let lo_opt = pct_hex_val(input.byte(i + 2u64))
+            if hi_opt is .Some(hi) && lo_opt is .Some(lo) {
+                out.push_byte((hi << 4u8) | lo)
+                i += 3u64
+                continue
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => input.clone() }
+}
+
 priv fn resolve_rel_asset(base_dir: str, href: str) -> str {
-    let clean = href.replace("%20", " ").trim()
+    let clean = percent_decode(href).trim().clone()
     if clean.starts_with("http://") || clean.starts_with("https://") || clean.starts_with("data:") {
         return clean
     }
@@ -201,25 +556,73 @@ priv fn resolve_rel_asset(base_dir: str, href: str) -> str {
     std.text.join(parts, "/")
 }
 
+priv fn append_style_tag(
+    mut styles: StyleState,
+    name: str,
+    closing: bool,
+    raw_tag: str,
+    pos: u64,
+) {
+    if !closing {
+        if name == "b" || name == "strong" {
+            styles.bold_depth += 1u32
+            styles.sync(pos)
+        } else if name == "i" || name == "em" || name == "cite" {
+            styles.italic_depth += 1u32
+            styles.sync(pos)
+        } else if name == "code" {
+            styles.code_depth += 1u32
+            styles.sync(pos)
+        } else if name == "sup" {
+            styles.sup_depth += 1u32
+            styles.sync(pos)
+        } else if name == "a" {
+            styles.hrefs.push(extract_attr(raw_tag, "href") ?? "")
+            styles.sync(pos)
+        }
+    } else {
+        if name == "b" || name == "strong" {
+            if styles.bold_depth > 0u32 { styles.bold_depth -= 1u32 }
+            styles.sync(pos)
+        } else if name == "i" || name == "em" || name == "cite" {
+            if styles.italic_depth > 0u32 { styles.italic_depth -= 1u32 }
+            styles.sync(pos)
+        } else if name == "code" {
+            if styles.code_depth > 0u32 { styles.code_depth -= 1u32 }
+            styles.sync(pos)
+        } else if name == "sup" {
+            if styles.sup_depth > 0u32 { styles.sup_depth -= 1u32 }
+            styles.sync(pos)
+        } else if name == "a" {
+            if !styles.hrefs.is_empty() {
+                let _ = try { styles.hrefs.pop()? } catch { NotFound {} => "" }
+            }
+            styles.sync(pos)
+        }
+    }
+}
+
 /// Convert an HTML/XHTML chapter document into ordered, reflow-safe `ReflowBlock`s.
 pub fn html_to_reflow_blocks(html: str) -> Vec<ReflowBlock> {
     html_to_reflow_blocks_with_base(html, "")
 }
 
-/// Convert HTML/XHTML into `ReflowBlock`s while resolving `<img src="...">` paths against `base_dir`.
+/// Convert HTML/XHTML into `ReflowBlock`s while resolving image paths against `base_dir`.
 pub fn html_to_reflow_blocks_with_base(html: str, base_dir: str) -> Vec<ReflowBlock> {
     let blocks: Vec<ReflowBlock> = []
     let buf = std.bytes.Bytes.new()
+    let styles = StyleState {}
     let cur_kind = ReflowBlockKind.Paragraph
     let skip_depth: u32 = 0u32
     let in_quote = false
+    let cur_anchor_id = ""
+    let table_cells: u32 = 0u32
 
     let i: u64 = 0u64
     let n = html.len()
     while i < n {
         let b = html.byte(i)
-        if b == 60u8 { // '<'
-            // Skip HTML comments <!-- ... -->
+        if b == 60u8 {
             if i + 3u64 < n && html.byte(i + 1u64) == 33u8 && html.byte(i + 2u64) == 45u8 && html.byte(i + 3u64) == 45u8 {
                 let end_c = try { html.find_from("-->", i + 4u64)? } catch { NotFound {} => n }
                 i = if end_c + 3u64 <= n { end_c + 3u64 } else { n }
@@ -231,6 +634,7 @@ pub fn html_to_reflow_blocks_with_base(html: str, base_dir: str) -> Vec<ReflowBl
 
             let raw_tag = html[(i + 1u64)..gt].clone()
             let (closing, name) = extract_tag_name(raw_tag)
+            let self_closing = raw_tag.trim_end().ends_with("/")
 
             if name == "head" || name == "script" || name == "style" || name == "title" {
                 if !closing {
@@ -239,11 +643,34 @@ pub fn html_to_reflow_blocks_with_base(html: str, base_dir: str) -> Vec<ReflowBl
                     skip_depth -= 1u32
                 }
             } else if skip_depth == 0u32 {
+                if !self_closing {
+                    append_style_tag(mut styles, name, closing, raw_tag, buf.len())
+                } else if closing {
+                    append_style_tag(mut styles, name, true, raw_tag, buf.len())
+                }
+
                 if name == "br" {
                     buf.push_byte(32u8)
                 } else if name == "img" && !closing {
-                    flush_block(mut blocks, mut buf, cur_kind)
-                    if extract_src_attr(raw_tag) is .Some(src) {
+                    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
+                    if extract_attr(raw_tag, "src") is .Some(src) {
+                        let resolved = resolve_rel_asset(base_dir, src)
+                        if !resolved.is_empty() {
+                            let idx = blocks.len().to_u32()
+                            blocks.push(ReflowBlock { block_index: idx, kind: .Image, text: resolved })
+                        }
+                    }
+                } else if name == "image" && !closing {
+                    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
+                    let src_opt: Option<str> = .None
+                    if extract_attr(raw_tag, "href") is .Some(h) {
+                        src_opt = .Some(h)
+                    } else if extract_attr(raw_tag, "xlink:href") is .Some(h2) {
+                        src_opt = .Some(h2)
+                    } else if extract_attr(raw_tag, "src") is .Some(h3) {
+                        src_opt = .Some(h3)
+                    }
+                    if src_opt is .Some(src) {
                         let resolved = resolve_rel_asset(base_dir, src)
                         if !resolved.is_empty() {
                             let idx = blocks.len().to_u32()
@@ -251,26 +678,72 @@ pub fn html_to_reflow_blocks_with_base(html: str, base_dir: str) -> Vec<ReflowBl
                         }
                     }
                 } else if name == "hr" {
-                    flush_block(mut blocks, mut buf, cur_kind)
+                    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
+                    cur_anchor_id = ""
                     let idx = blocks.len().to_u32()
                     blocks.push(ReflowBlock { block_index: idx, kind: .Separator, text: "—" })
                 } else if name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6" {
-                    flush_block(mut blocks, mut buf, cur_kind)
-                    let lvl: u8 = (name.byte(1u64) - 48u8)
-                    cur_kind = if closing { if in_quote { .Blockquote } else { .Paragraph } } else { .Heading { level: lvl } }
+                    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
+                    if closing {
+                        cur_anchor_id = ""
+                        cur_kind = if in_quote { .Blockquote } else { .Paragraph }
+                    } else {
+                        let lvl: u8 = (name.byte(1u64) - 48u8)
+                        cur_kind = .Heading { level: lvl }
+                        if extract_attr(raw_tag, "id") is .Some(aid) {
+                            let clean = aid.trim().clone()
+                            if !clean.is_empty() { cur_anchor_id = clean }
+                        }
+                    }
                 } else if name == "blockquote" {
-                    flush_block(mut blocks, mut buf, cur_kind)
+                    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
+                    if closing { cur_anchor_id = "" }
                     in_quote = !closing
                     cur_kind = if in_quote { .Blockquote } else { .Paragraph }
                 } else if name == "li" {
-                    flush_block(mut blocks, mut buf, cur_kind)
-                    cur_kind = if closing { .Paragraph } else { .ListItem }
+                    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
+                    if closing {
+                        cur_anchor_id = ""
+                        cur_kind = if in_quote { .Blockquote } else { .Paragraph }
+                    } else {
+                        cur_kind = .ListItem
+                        if extract_attr(raw_tag, "id") is .Some(aid) {
+                            let clean = aid.trim().clone()
+                            if !clean.is_empty() { cur_anchor_id = clean }
+                        }
+                    }
                 } else if name == "pre" {
-                    flush_block(mut blocks, mut buf, cur_kind)
-                    cur_kind = if closing { .Paragraph } else { .Code }
-                } else if name == "p" || name == "div" || name == "section" || name == "article" || name == "tr" {
-                    flush_block(mut blocks, mut buf, cur_kind)
+                    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
+                    if closing { cur_anchor_id = "" }
+                    cur_kind = if closing { if in_quote { .Blockquote } else { .Paragraph } } else { .Code }
+                } else if name == "td" || name == "th" {
+                    if !closing {
+                        if table_cells > 0u32 {
+                            buf.push_str(" · ")
+                        }
+                        table_cells += 1u32
+                    }
+                } else if name == "tr" {
+                    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
+                    cur_anchor_id = ""
                     cur_kind = if in_quote { .Blockquote } else { .Paragraph }
+                    if !closing {
+                        table_cells = 0u32
+                    }
+                } else if name == "p" || name == "div" || name == "section" || name == "article" || name == "aside" || name == "table" {
+                    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
+                    if closing {
+                        cur_anchor_id = ""
+                        cur_kind = if in_quote { .Blockquote } else { .Paragraph }
+                    } else {
+                        cur_kind = if in_quote { .Blockquote } else { .Paragraph }
+                        if name != "table" {
+                            if extract_attr(raw_tag, "id") is .Some(aid) {
+                                let clean = aid.trim().clone()
+                                if !clean.is_empty() { cur_anchor_id = clean }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -284,6 +757,23 @@ pub fn html_to_reflow_blocks_with_base(html: str, base_dir: str) -> Vec<ReflowBl
         i += 1u64
     }
 
-    flush_block(mut blocks, mut buf, cur_kind)
+    flush_block_spans(mut blocks, mut buf, mut styles, cur_kind, cur_anchor_id)
     blocks
+}
+
+/// Look up a block by its `anchor_id` (stripping a leading `#`) across reflow chapters.
+pub fn find_footnote_block(chapters: [ReflowChapter], target_id: str) -> Option<(u32, u32, str)> {
+    let trimmed = target_id.trim()
+    if trimmed.is_empty() { return .None }
+    let clean = if trimmed.starts_with("#") { trimmed[1u64..trimmed.len()].clone() } else { trimmed.clone() }
+    let clean_t = clean.trim()
+    if clean_t.is_empty() { return .None }
+    for ch in chapters {
+        for blk in ch.blocks {
+            if blk.anchor_id == clean_t {
+                return .Some((ch.spine_index, blk.block_index, blk.text.clone()))
+            }
+        }
+    }
+    .None
 }
