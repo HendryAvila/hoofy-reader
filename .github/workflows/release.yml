@@ -267,6 +267,8 @@ jobs:
         run: |
           ./scripts/fetch-ui.ps1
           ./scripts/fetch-pdfium.ps1
+          # Ensure pure isolated Blood test binaries (which run with stripped PATH) can resolve pdfium.dll
+          Copy-Item -Force "vendor\pdfium\bin\pdfium.dll" (Join-Path $env:SystemRoot "System32\pdfium.dll")
 
       - name: Fetch Blood packages, typecheck, and run workspace test suite
         run: |
